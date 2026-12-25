@@ -3,32 +3,33 @@ namespace ai
 
 pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
+    if m.api == "openai-completions" { return .Some(completions_request(m, a)) }
     .None
 }
 
-priv fn Reply.data(mut r: Reply, api: str, data: str) -> Piece fails { std.json.Bad } {
-    if api == "anthropic-messages" { return r.anthropic(data)? }
-    Piece {}
+priv fn Reply.data(mut r: Reply, api: str, data: str) -> Vec<Piece> fails { std.json.Bad } {
+    if api == "openai-completions" { return r.completions(data)? }
+    [r.anthropic(data)?]
 }
 
 /// Applies one line. A line outside the stream is kept as the error, since a refused request is answered with plain JSON.
-priv fn Reply.line(mut r: Reply, api: str, line: str, mut other: str) -> Piece {
+priv fn Reply.line(mut r: Reply, api: str, line: str, mut other: str) -> Vec<Piece> {
     if line.starts_with(":status ") {
         let status = line[8..line.len()].trim()
         if !status.starts_with("2") && status != "000" { r.error = "$status ${error_text(other)}" }
-        return Piece {}
+        return []
     }
-    if line.is_empty() || line.starts_with("event:") || line.starts_with(":") || line.starts_with("id:") || line.starts_with("retry:") { return Piece {} }
+    if line.is_empty() || line.starts_with("event:") || line.starts_with(":") || line.starts_with("id:") || line.starts_with("retry:") { return [] }
     if !line.starts_with("data:") {
         other.push(line)
-        return Piece {}
+        return []
     }
     let data = line[5..line.len()].trim()
-    if data == "[DONE]" { return Piece {} }
+    if data == "[DONE]" { return [] }
     try { r.data(api, data)? } catch {
         std.json.Bad { .. } => {
             r.error = "the model sent a line that could not be read"
-            Piece {}
+            []
         }
     }
 }
@@ -39,6 +40,19 @@ priv fn error_text(answer: str) -> str {
         let e = std.json.Cursor.new(std.bytes.of_str(answer)).field("error")?
         if e.kind()? is std.json.Kind.Str { e.as_str()? } else { e.field("message")?.as_str()? }
     } catch { std.json.Bad { .. } => answer.clone() }
+}
+
+/// What some providers want with every request, whichever API it uses.
+priv fn provider_headers(m: Model, a: Ask) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.provider.starts_with("opencode") && !a.session.is_empty() { out.push("x-opencode-session: ${a.session}") }
+    if m.provider == "github-copilot" {
+        let by_person = a.messages.is_empty() || a.messages[a.messages.len() - 1].role == "user"
+        out.push("X-Initiator: ${if by_person { "user" } else { "agent" }}")
+        out.push("Openai-Intent: conversation-edits")
+        for one in a.messages { for b in one.blocks { if b.kind == "image" && out.len() == 2 { out.push("Copilot-Vision-Request: true") } } }
+    }
+    out
 }
 
 /// Reads curl's output to the end and hands each new piece of the reply to `show`.
@@ -58,8 +72,7 @@ priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Re
             }
             let line = std.bytes.to_str(pending.view_of()) ?? ""
             pending.clear()
-            let piece = reply.line(api, line.trim(), mut other)
-            if !piece.text.is_empty() { show(piece) }
+            for piece in reply.line(api, line.trim(), mut other) { if !piece.text.is_empty() { show(piece) } }
         }
     }
     let _ = reply.line(api, (std.bytes.to_str(pending.view_of()) ?? "").trim(), mut other)
@@ -83,6 +96,7 @@ pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> 
     let config = "url = ${quoted("${m.base_url}${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
     let auth = if m.api == "anthropic-messages" && m.provider != "github-copilot" { "x-api-key: $key" } else { "authorization: Bearer $key" }
     config.push("header = ${quoted(auth)}\n")
+    for h in provider_headers(m, a) { config.push("header = ${quoted(h)}\n") }
     for h in req.headers { config.push("header = ${quoted(h)}\n") }
     m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -103,7 +117,7 @@ pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> 
             b.input = "{}"
         }
     }
-    reply.usage.cost = m.price(reply.usage)
+    if reply.usage.cost == 0.0 { reply.usage.cost = m.price(reply.usage) }
     reply
 }
 

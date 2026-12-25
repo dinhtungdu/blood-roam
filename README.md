@@ -23,7 +23,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | --- | --- |
 | tools, runner | yes |
 | sessions, transcript, coding, harness, control, sign-in, environments | part |
-| providers | part: models on the Anthropic API, with thinking, images, caching and cost. Keys come from the environment; there is no sign-in or model picker yet |
+| providers | part: models on the Anthropic and OpenAI Chat Completions APIs, with thinking, images, caching and cost. Keys come from the environment; there is no sign-in or model picker yet |
 | prompt (AGENTS.md, skills, templates) | no |
 | files, git, vcs, terminals, ports, ssh, shell-env, secrets | no |
 | subagents, agent-to-agent, context, mentions, search, model-tools, mcp, debug, docs | no |

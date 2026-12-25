@@ -19,12 +19,16 @@ pub struct Ask {
 /// An HTTP request without its key. `path` goes after the model's address.
 pub struct Request { pub path: str, pub headers: Vec<str> = [], pub body: str }
 
+/// Where a streamed tool call landed in the reply, for APIs that number their calls.
+pub struct Slot { pub index: Option<u64>, pub at: u64 }
+
 /// A reply as it arrives. `stop` stays empty until the provider says why it ended.
 pub struct Reply {
     pub blocks: Vec<Block> = []
     pub usage: Usage = Usage {}
     pub stop: str = ""
     pub error: str = ""
+    pub slots: Vec<Slot> = []
 }
 
 /// Words that just arrived, to show at once. `kind` is text or thinking, or empty when there is nothing to show.

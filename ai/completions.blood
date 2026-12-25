@@ -1,0 +1,330 @@
+/// The OpenAI Chat Completions API. Most providers speak it, each with small differences that the model list names.
+namespace ai
+
+/// One piece of OpenRouter's `reasoning_details`, which it wants back unchanged.
+@derive(std.Json)
+struct Detail {
+    @std.Json(rename: "type") pub kind: str
+    @std.Json(omit_empty: true) pub id: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub format: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub index: Option<u64> = Option.None
+    @std.Json(omit_empty: true) pub text: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub summary: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub data: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub signature: Option<str> = Option.None
+}
+
+const REASONING_FIELDS: [str; 3] = ["reasoning_content", "reasoning", "reasoning_text"]
+
+priv fn one_of(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+priv fn Model.word(m: Model, name: str) -> str {
+    match try m.compat.get(name) {
+        .Ok(v) => if v is std.json.Value.Str { value } { value.clone() } else { "" }
+        .Err(_) => ""
+    }
+}
+
+/// OpenAI allows 40 characters in a call's id. Longer ones keep their start and get a short code that tells them apart.
+priv fn completions_id(id: str) -> str {
+    if id.len() <= 40 && !id.contains("|") { return id.clone() }
+    let code = std.text.fmt_hex_u64(std.hash.fnv1a32(std.bytes.of_str(id)).to_u64(), 8)
+    let clean = anthropic_id(id.split("|")[0])
+    "${clean[0..(if clean.len() > 28 { 28 } else { clean.len() })]}_$code"
+}
+
+priv fn completions_image(b: Block) -> str { "{\"type\":\"image_url\",\"image_url\":{\"url\":${quoted("data:${b.mime};base64,${b.text}")}}}" }
+
+/// Message text, as a marked block when the provider caches the way Anthropic does.
+priv fn completions_text(text: str, mark: bool) -> str {
+    if !mark || text.is_empty() { return quoted(text) }
+    "[{\"type\":\"text\",\"text\":${quoted(text)}$CACHE}]"
+}
+
+priv fn joined(blocks: [Block], kind: str, between: str) -> str {
+    let out: Vec<str> = []
+    for b in blocks { if b.kind == kind && !b.text.trim().is_empty() { out.push(b.text.clone()) } }
+    std.text.join(out, between)
+}
+
+/// A reply the model gave earlier. Its reasoning goes back under the name it came with.
+priv fn completions_reply(m: Model, blocks: [Block], mark: bool) -> str {
+    let text = joined(blocks, "text", "")
+    let calls: Vec<str> = []
+    let extra = ""
+    for b in blocks {
+        if b.kind == "call" { calls.push("{\"id\":${quoted(completions_id(b.id))},\"type\":\"function\",\"function\":{\"name\":${quoted(b.name)},\"arguments\":${quoted(b.input)}}}") }
+        if b.kind != "thinking" || !extra.is_empty() { continue }
+        if b.signature.starts_with("[") {
+            extra = ",\"reasoning_details\":${b.signature}"
+        } else if b.signature.starts_with("opaque:") {
+            extra = ",\"reasoning_opaque\":${quoted(b.signature[7..b.signature.len()])}"
+            if !b.text.is_empty() { extra.push(",\"reasoning_text\":${quoted(b.text)}") }
+        } else if one_of(REASONING_FIELDS, b.signature) && !b.text.trim().is_empty() {
+            extra = ",\"${b.signature}\":${quoted(b.text)}"
+        }
+    }
+    if text.is_empty() && calls.is_empty() { return "" }
+    // DeepSeek refuses a reply without this field once thinking is on.
+    if m.reasoning && m.flag("requiresReasoningContentOnAssistantMessages", m.provider == "deepseek") && !extra.contains("\"reasoning_content\"") {
+        extra.push(",\"reasoning_content\":\"\"")
+    }
+    if !calls.is_empty() { extra.push(",\"tool_calls\":[${std.text.join(calls, ",")}]") }
+    let content = if !text.is_empty() { completions_text(text, mark) } else if m.flag("requiresNonNullAssistantContent", false) { "\"\"" } else { "null" }
+    "{\"role\":\"assistant\",\"content\":$content$extra}"
+}
+
+priv fn completions_messages(m: Model, a: Ask, cached: bool) -> str {
+    let out: Vec<str> = []
+    if !a.system.is_empty() { out.push("{\"role\":\"system\",\"content\":${completions_text(a.system, cached)}}") }
+    let messages = prepare(a.messages, m)
+    // Results hold only text here, so their images follow in a message of their own.
+    let images: Vec<str> = []
+    let i: u64 = 0
+    for one in messages {
+        i += 1
+        let mark = cached && i == messages.len()
+        if one.role == "result" {
+            let text = joined(one.blocks, "text", "\n")
+            for b in one.blocks { if b.kind == "image" { images.push(completions_image(b)) } }
+            let shown = if !text.is_empty() { text } else if one.blocks.len() > 0 && one.blocks[0].kind == "image" { "(see attached image)" } else { "(no tool output)" }
+            out.push("{\"role\":\"tool\",\"tool_call_id\":${quoted(completions_id(one.call_id))},\"content\":${completions_text(shown, mark)}}")
+            if !images.is_empty() && (i == messages.len() || messages[i].role != "result") {
+                out.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Attached image(s) from tool result:\"},${std.text.join(images, ",")}]}")
+                images.clear()
+            }
+        } else if one.role == "assistant" {
+            let reply = completions_reply(m, one.blocks, mark)
+            if !reply.is_empty() { out.push(reply) }
+        } else {
+            let parts: Vec<str> = []
+            for b in one.blocks {
+                if b.kind == "image" { parts.push(completions_image(b)) } else if !b.text.is_empty() { parts.push("{\"type\":\"text\",\"text\":${quoted(b.text)}${if mark { CACHE } else { "" }}}") }
+            }
+            if !parts.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}") }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Turns thinking on or off, in the words this provider uses.
+priv fn completions_thinking(m: Model, level: str, limit: u64) -> str {
+    if !m.reasoning { return "" }
+    let on = level != "off"
+    let style = m.word("thinkingFormat")
+    let can_stop = m.has_level("off")
+    let word = quoted(m.level_word(level))
+    let weak = ["xai", "zai", "zai-coding-cn", "moonshotai", "moonshotai-cn", "together", "cloudflare-ai-gateway", "nvidia", "ant-ling"]
+    let effort = if on && m.flag("supportsReasoningEffort", !one_of(weak, m.provider)) { ",\"reasoning_effort\":$word" } else { "" }
+    let out = match style {
+        "zai" => if on { ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}$effort" } else { ",\"thinking\":{\"type\":\"disabled\"}" }
+        "deepseek" => if on { ",\"thinking\":{\"type\":\"enabled\"}$effort" } else if can_stop { ",\"thinking\":{\"type\":\"disabled\"}" } else { "" }
+        "qwen" => ",\"enable_thinking\":$on$effort"
+        "together" => ",\"reasoning\":{\"enabled\":$on}$effort"
+        "baseten" => ",\"chat_template_args\":{\"enable_thinking\":$on}$effort"
+        "openrouter" => if on { ",\"reasoning\":{\"effort\":$word}" } else if can_stop { ",\"reasoning\":{\"effort\":\"none\"}" } else { "" }
+        // OpenAI's own way has no switch: some models list a word that means off, and the rest just think.
+        _ => if on { effort } else if m.level_word("off") != "off" && can_stop { ",\"reasoning_effort\":$word" } else { "" }
+    }
+    let field = m.word("thinkingTokenBudgetField")
+    let budget: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+    if on && !field.is_empty() && limit > 1024 { out.push(",\"$field\":${if budget + 1024 <= limit { budget } else { limit - 1024 }}") }
+    out
+}
+
+pub fn completions_request(m: Model, a: Ask) -> Request {
+    let level = m.level(a.level)
+    let limit = a.limit(m)
+    let cached = m.word("cacheControlFormat") == "anthropic"
+    let limit_name = if m.word("maxTokensField") == "max_tokens" { "max_tokens" } else { "max_completion_tokens" }
+    let body = "{\"model\":${quoted(m.id)},\"stream\":true,\"$limit_name\":$limit"
+    if m.flag("supportsUsageInStreaming", true) { body.push(",\"stream_options\":{\"include_usage\":true}") }
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"type\":\"function\",\"function\":{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"parameters\":${t.schema}}") }
+    if !tools.is_empty() {
+        body.push(",\"tools\":[${std.text.join(tools, "},")}${if cached { CACHE } else { "" }}}]")
+        if m.flag("zaiToolStream", false) { body.push(",\"tool_stream\":true") }
+    }
+    body.push("${completions_thinking(m, level, limit)},\"messages\":${completions_messages(m, a, cached)}}")
+    let headers: Vec<str> = []
+    if !a.session.is_empty() {
+        if m.provider == "openrouter" {
+            headers.push("x-session-id: ${a.session}")
+        } else if m.flag("sendSessionAffinityHeaders", false) {
+            for name in ["session_id", "x-client-request-id", "x-session-affinity"] { headers.push("$name: ${a.session}") }
+        }
+    }
+    Request { path: "/chat/completions", headers, body }
+}
+
+/// Providers put cached tokens in different places. OpenAI counts them inside the prompt; we keep them apart.
+priv fn completions_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad } {
+    let prompt = c.u64_or("prompt_tokens", 0)?
+    let read = c.opt_u64("prompt_cache_hit_tokens")? ?? c.u64_or("cached_tokens", 0)?
+    let write: u64 = 0
+    if c.opt_field("prompt_tokens_details")? is .Some(d) {
+        read = d.u64_or("cached_tokens", read)?
+        write = d.u64_or("cache_write_tokens", 0)?
+    }
+    u.cache_read = read
+    u.cache_write = write
+    u.input = if prompt > read + write { prompt - read - write } else { 0 }
+    u.output = c.u64_or("completion_tokens", 0)?
+    u.reasoning = c.u64_or("reasoning_tokens", 0)?
+    if c.opt_field("completion_tokens_details")? is .Some(d) { u.reasoning = d.u64_or("reasoning_tokens", u.reasoning)? }
+    // OpenRouter says what it charged, unless the person's own key at the provider paid part of it.
+    if c.opt_bool("is_byok")? == .Some(false) { u.cost = c.f64_or("cost", 0.0)? }
+}
+
+/// The reply's only block of this kind, added when it isn't there yet.
+priv fn Reply.only(mut r: Reply, kind: str) -> u64 {
+    let i: u64 = 0
+    for b in r.blocks {
+        if b.kind == kind { return i }
+        i += 1
+    }
+    r.blocks.push(Block { kind: kind.clone() })
+    i
+}
+
+/// Joins a detail onto the last one when both are parts of the same text.
+priv fn add_detail(mut all: Vec<Detail>, d: Detail) {
+    if !all.is_empty() {
+        let last = all.len() - 1
+        let same = d.index.is_none() || all[last].index.is_none() || d.index == all[last].index
+        if same && d.kind == all[last].kind && d.kind != "reasoning.encrypted" {
+            if d.text is .Some(t) { all[last].text = .Some("${all[last].text ?? ""}$t") }
+            if d.summary is .Some(t) { all[last].summary = .Some("${all[last].summary ?? ""}$t") }
+            if all[last].signature.is_none() { all[last].signature = d.signature.clone() }
+            return
+        }
+    }
+    let one = d.clone()
+    if one.kind == "reasoning.text" && one.text.is_none() { one.text = .Some("") }
+    all.push(one)
+}
+
+/// Applies one chunk of the stream and returns the words it added.
+pub fn Reply.completions(mut r: Reply, data: str) -> Vec<Piece> fails { std.json.Bad } {
+    let shown: Vec<Piece> = []
+    let c = std.json.Cursor.new(std.bytes.of_str(data))
+    if c.opt_field("error")? is .Some(_) {
+        r.stop = "error"
+        r.error = error_text(data)
+        return shown
+    }
+    if c.opt_field("usage")? is .Some(u) { completions_usage(mut r.usage, u)? }
+    let choices = c.opt_field("choices")? ?? return shown
+    let choice = choices.next_elem()? ?? return shown
+    if choice.opt_field("usage")? is .Some(u) { completions_usage(mut r.usage, u)? }
+    if choice.opt_str("finish_reason")? is .Some(why) {
+        r.stop = match why {
+            "stop" | "end" => "stop"
+            "length" => "length"
+            "tool_calls" | "function_call" => "tools"
+            _ => "error"
+        }
+        if r.stop == "error" { r.error = "the model stopped: $why" }
+    }
+    let d = choice.opt_field("delta")? ?? return shown
+    // Reasoning comes first: some proxies send it in one chunk with the answer. Some send it under two names.
+    for name in REASONING_FIELDS {
+        let text = d.str_or(name, "")?
+        if text.is_empty() { continue }
+        let at = r.only("thinking")
+        r.blocks[at].text.push(text)
+        if r.blocks[at].signature.is_empty() { r.blocks[at].signature = name.clone() }
+        shown.push(Piece { kind: "thinking", text })
+        break
+    }
+    if d.opt_str("reasoning_opaque")? is .Some(secret) {
+        let at = r.only("thinking")
+        r.blocks[at].signature = "opaque:$secret"
+    }
+    if d.opt_field("reasoning_details")? is .Some(details) {
+        let at = r.only("thinking")
+        let all: Vec<Detail> = if r.blocks[at].signature.starts_with("[") { std.json.decode<Vec<Detail>>(r.blocks[at].signature)? } else { [] }
+        for one in details.decode<Vec<Detail>>()? { add_detail(mut all, one) }
+        if !all.is_empty() { r.blocks[at].signature = std.json.encode(all) }
+    }
+    let text = d.str_or("content", "")?
+    if !text.is_empty() {
+        let at = r.only("text")
+        r.blocks[at].text.push(text)
+        shown.push(Piece { kind: "text", text })
+    }
+    if d.opt_field("tool_calls")? is .Some(list) {
+        let calls = list
+        while calls.next_elem()? is .Some(call) {
+            let id = call.str_or("id", "")?
+            let index = call.opt_u64("index")?
+            // A later piece names its call by position, by id, or not at all, which means the last one.
+            let at: Option<u64> = Option.None
+            for s in r.slots { if (index.is_some() && s.index == index) || (index.is_none() && !id.is_empty() && r.blocks[s.at].id == id) { at = .Some(s.at) } }
+            if index.is_none() && id.is_empty() && !r.slots.is_empty() { at = .Some(r.slots[r.slots.len() - 1].at) }
+            let place = at ?? r.blocks.len()
+            if at.is_none() {
+                r.blocks.push(Block { kind: "call", id })
+                r.slots.push(Slot { index, at: place })
+            }
+            if call.opt_field("function")? is .Some(f) {
+                if r.blocks[place].name.is_empty() { r.blocks[place].name = f.str_or("name", "")? }
+                r.blocks[place].input.push(f.str_or("arguments", "")?)
+            }
+        }
+    }
+    shown
+}
+
+priv fn open_model(compat: str) -> Model {
+    Model { id: "m", name: "", api: "openai-completions", provider: "p", base_url: "", reasoning: true, input: ["image"], max_tokens: 9000, compat: std.json.decode<std.json.Value>(compat) ?? std.json.Value.Null }
+}
+
+test "results, their images and long ids fit the OpenAI shape" {
+    let long = "call_1|${"x".repeat(400)}"
+    let log: Vec<Message> = [
+        Message { role: "assistant", api: "openai-completions", provider: "p", model: "m", stop: "tools", blocks: [Block { kind: "thinking", text: "hm", signature: "reasoning" }, Block { kind: "call", id: long.clone(), name: "f", input: "{\"x\":1}" }] },
+        Message { role: "result", call_id: long.clone(), blocks: [Block { kind: "image", text: "QQ==", mime: "image/png" }] },
+        Message { role: "user", blocks: [text_block("ok?")] },
+    ]
+    let body = completions_request(open_model("{}"), Ask { messages: log, system: "S" }).body
+    let id = completions_id(long)
+    assert id.len() <= 40 && id != completions_id("$long.") && completions_id("call_1") == "call_1"
+    assert body.contains("{\"role\":\"assistant\",\"content\":null,\"reasoning\":\"hm\",\"tool_calls\":[{\"id\":\"$id\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"x\\\":1}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"$id\",\"content\":\"(see attached image)\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Attached image(s) from tool result:\"},")
+    assert (try std.json.decode<std.json.Value>(body)).ok().is_some()
+}
+
+test "each provider gets thinking in its own words" {
+    let ask = Ask { level: "high" }
+    assert completions_request(open_model("{}"), ask).body.contains(r#""reasoning_effort":"high""#)
+    assert completions_request(open_model(r#"{"thinkingFormat":"deepseek","maxTokensField":"max_tokens"}"#), ask).body.contains(r#""max_tokens":9000,"stream_options":{"include_usage":true},"thinking":{"type":"enabled"},"reasoning_effort":"high""#)
+    assert completions_request(open_model(r#"{"thinkingFormat":"openrouter"}"#), Ask {}).body.contains(r#""reasoning":{"effort":"none"}"#)
+    assert completions_request(open_model(r#"{"thinkingFormat":"qwen","supportsReasoningEffort":false,"thinkingTokenBudgetField":"thinking_budget"}"#), ask).body.contains(r#""enable_thinking":true,"thinking_budget":7976,"#)
+}
+
+test "two calls sent in mixed pieces stay apart, and cached tokens are taken out of the input" {
+    let r = Reply {}
+    for line in [
+        r#"{"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":"hm","reasoning":"hm"}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"f","arguments":""}},{"index":1,"id":"b","function":{"name":"g","arguments":"{\"y\""}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":":2}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":60},"completion_tokens_details":{"reasoning_tokens":4}}}"#,
+    ] { let _ = r.completions(line)? }
+    assert r.blocks[0].text == "hm" && r.blocks[0].signature == "reasoning_content"
+    assert r.blocks[1].id == "a" && r.blocks[1].input == "{}" && r.blocks[2].name == "g" && r.blocks[2].input == r#"{"y":2}"#
+    assert r.stop == "tools" && r.usage.input == 40 && r.usage.cache_read == 60 && r.usage.output == 9 && r.usage.reasoning == 4
+}
+
+test "OpenRouter's reasoning comes back whole" {
+    let r = Reply {}
+    for line in [
+        r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"a"}]}}]}"#,
+        r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"b"},{"type":"reasoning.text","index":0,"signature":"S"}]}}]}"#,
+        r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","index":1,"id":"e","data":"D"}]}}]}"#,
+    ] { let _ = r.completions(line)? }
+    assert r.blocks[0].signature == r#"[{"type":"reasoning.text","index":0,"text":"ab","signature":"S"},{"type":"reasoning.encrypted","id":"e","index":1,"data":"D"}]"#
+}
