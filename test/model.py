@@ -1,10 +1,16 @@
-"""A stand-in for the Anthropic API, for tests without a key.
+"""A stand-in for the Anthropic API and for OpenRouter's image and classifier APIs, for tests without a key.
 
 It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
 The first message with BUSY in it gets an "overloaded" error once.
 """
-import json, sys, time
+import base64, json, struct, sys, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def png(color, size=120):
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(color) * size) * size
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 class Model(BaseHTTPRequestHandler):
@@ -12,6 +18,8 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path in ("/images", "/systemone"):
+            return self.media(body)
         if self.headers.get("x-api-key") != "test-key":
             self.send_response(401)
             self.end_headers()
@@ -54,6 +62,25 @@ class Model(BaseHTTPRequestHandler):
             for at in range(0, len(raw), 7):
                 self.send({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": raw[at : at + 7]}})
         self.send({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}, "usage": {"output_tokens": 200}})
+
+    def media(self, body):
+        """Draws two pictures, or answers yes to every question. What it was asked is in the answer's words or numbers."""
+        status, answer = 200, {}
+        if self.headers.get("authorization") != "Bearer media-key":
+            status, answer = 401, {"error": {"message": "bad media key"}}
+        elif self.path == "/images" and "forbidden" in body["prompt"]:
+            answer = {"error": {"message": "that prompt is not allowed"}, "usage": {"cost": 0.01}}
+        elif self.path == "/images":
+            blue = base64.b64encode(png((40, 90, 200))).decode()
+            svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" width="120" height="120"><script>parent.hacked=1</script><circle cx="4.5" cy="4.5" r="4" fill="#a3222e"/></svg>'
+            answer = {"data": [{"b64_json": blue, "media_type": "image/png"}, {"b64_json": base64.b64encode(svg.encode()).decode(), "media_type": "image/svg+xml"}], "usage": {"cost": 0.04}}
+        else:
+            pictures = len(body["state"]) - 1 if isinstance(body["state"], list) else 0
+            answers = {id: {"type": "noul", "noul": 0.5 + pictures / 4} for id in body["questions"]}
+            answer = {"answers": answers, "usage": {"input_tokens": 1000, "output_tokens": 0}}
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(answer).encode())
 
     def send(self, event):
         self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())

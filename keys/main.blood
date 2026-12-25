@@ -19,7 +19,7 @@ struct Start { provider: str, back: str }
 @derive(std.Json)
 struct Finish { provider: str, sign_in: ai.SignIn, address: str }
 
-/// The providers with something to chat with.
+/// The providers Roam can use. Only their chat models are listed, because the agent finds the others with a tool.
 fn list_providers() -> Vec<ProviderLine> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let saved = ai.saved_keys()?
     let all = ai.models()
@@ -31,9 +31,9 @@ fn list_providers() -> Vec<ProviderLine> needs { std.sys.Clock, std.sys.Env, std
         let models: Vec<ModelLine> = []
         let any = false
         for m in all.lookup(id) ?? [] {
-            if m.kind != "chat" || !ai.can_use(m.api) { continue }
+            if !ai.can_use(m.api) { continue }
             any = true
-            if key == "none" { continue }
+            if m.kind != "chat" || key == "none" { continue }
             let levels: Vec<str> = []
             for l in ai.LEVELS { if m.has_level(l) { levels.push(l.clone()) } }
             models.push(ModelLine { id: m.id.clone(), name: m.name.clone(), levels, input: m.cost.input, output: m.cost.output })

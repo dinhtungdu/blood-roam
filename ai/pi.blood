@@ -44,15 +44,18 @@ priv fn Reply.pi_end(mut r: Reply, c: std.json.Cursor) fails { std.json.Bad } {
     let why = c.field("reason")?.as_str()?
     r.stop = if why == "toolUse" { "tools" } else if why == "stop" || why == "length" { why } else { "error" }
     if r.stop == "error" { r.error = c.str_or("errorMessage", "Radius gave no reason")? }
-    if c.opt_field("usage")? is .Some(u) {
-        r.usage.input = u.u64_or("input", 0)?
-        r.usage.output = u.u64_or("output", 0)?
-        r.usage.cache_read = u.u64_or("cacheRead", 0)?
-        r.usage.cache_write = u.u64_or("cacheWrite", 0)?
-        r.usage.cache_write_1h = u.u64_or("cacheWrite1h", 0)?
-        r.usage.reasoning = u.u64_or("reasoning", 0)?
-        if u.opt_field("cost")? is .Some(cost) { r.usage.cost = cost.f64_or("total", 0.0)? }
-    }
+    if c.opt_field("usage")? is .Some(u) { pi_usage(mut r.usage, u)? }
+}
+
+priv fn pi_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad } {
+    u.input = c.u64_or("input", 0)?
+    u.output = c.u64_or("output", 0)?
+    u.cache_read = c.u64_or("cacheRead", 0)?
+    u.cache_write = c.u64_or("cacheWrite", 0)?
+    u.cache_write_1h = c.u64_or("cacheWrite1h", 0)?
+    u.reasoning = c.u64_or("reasoning", 0)?
+    u.image_output = c.opt_u64("imageOutput")?
+    if c.opt_field("cost")? is .Some(cost) { u.cost = cost.f64_or("total", 0.0)? }
 }
 
 /// Applies one event of the stream and returns the words it added.

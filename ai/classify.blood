@@ -1,0 +1,262 @@
+/// Models that answer questions with a fixed set of answers: yes or no, one of some labels, or a place on a scale.
+namespace ai
+
+/// `state` is the JSON object to judge and `questions` a JSON object with a question under each id, both as text.
+/// A question has a `type` (bool, choice or score), `instructions` and `criteria`.
+pub struct Judging { pub state: str, pub questions: str, pub images: Vec<Block> = [], pub session: str = "" }
+
+/// `answers` is a JSON object with an answer under each question's id. It is the same for every API.
+pub struct Judged { pub answers: str = "{}", pub usage: Usage = Usage {}, pub error: str = "" }
+
+/// `criteria` is the JSON as it was asked. `options` holds the same as names with their meanings.
+priv struct Question { id: str, kind: str, instructions: str, criteria: str, options: Vec<(str, str)> }
+
+priv fn raw(c: std.json.Cursor) -> str fails { std.json.Bad } { std.bytes.to_str(c.raw()?) ?? "" }
+
+priv fn questions(text: str) -> Vec<Question> fails { std.json.Bad, CallFailed } {
+    let out: Vec<Question> = []
+    let all = std.json.Cursor.new(std.bytes.of_str(text))
+    while all.next_field()? is .Some(f) {
+        let id = f.key_str()?
+        let q = f.value
+        let kind = q.field("type")?.as_str()?
+        let criteria = q.field("criteria")?
+        let options: Vec<(str, str)> = []
+        let list = criteria
+        if kind == "score" {
+            while list.next_elem()? is .Some(level) { options.push((level.as_str()?, "")) }
+        } else if kind == "choice" {
+            while list.next_field()? is .Some(o) { options.push((o.key_str()?, o.value.as_str()?)) }
+        } else if kind == "bool" {
+            for name in ["true", "false"] { options.push((name.clone(), criteria.field(name)?.as_str()?)) }
+        } else {
+            fail CallFailed { message: "$id has the type $kind, but it can only be bool, choice or score" }
+        }
+        if options.is_empty() { fail CallFailed { message: "$id has no criteria" } }
+        out.push(Question { id, kind, instructions: q.field("instructions")?.as_str()?, criteria: raw(criteria)?, options })
+    }
+    if out.is_empty() { fail CallFailed { message: "there are no questions" } }
+    out
+}
+
+/// What an API calls a yes-or-no question, and the field its answer is in.
+priv fn yes_or_no(api: str) -> (str, str) {
+    if api == "openai-decisions" { return ("predicate", "probability") }
+    if api == "pi-decision" { ("bool", "probability") } else { ("noul", "noul") }
+}
+
+priv fn decision_question(q: Question) -> str {
+    let head = "\"name\":${quoted(q.id)},\"instructions\":"
+    let list: Vec<str> = []
+    if q.kind == "bool" {
+        // This API has no place for what yes and no mean, so the question says it.
+        let words = q.instructions.clone()
+        let first = true
+        for (name, meaning) in q.options {
+            if meaning.is_empty() { continue }
+            words.push("${if first { "\n\n" } else { "\n" }}${if name == "true" { "True" } else { "False" }} means: $meaning")
+            first = false
+        }
+        return "{\"type\":\"predicate\",$head${quoted(words)}}"
+    }
+    if q.kind == "score" {
+        for (name, _) in q.options { list.push("{\"label\":${quoted(name)}}") }
+        return "{\"type\":\"score\",$head${quoted(q.instructions)},\"levels\":[${std.text.join(list, ",")}]}"
+    }
+    for (name, meaning) in q.options { list.push("{\"value\":${quoted(name)}${if meaning.is_empty() { "" } else { ",\"description\":${quoted(meaning)}" }}}") }
+    "{\"type\":\"choice\",$head${quoted(q.instructions)},\"choices\":[${std.text.join(list, ",")}]}"
+}
+
+priv fn classify_request(m: Model, j: Judging, asked: [Question]) -> Request fails { CallFailed } {
+    let pictures: Vec<str> = []
+    if m.api == "openai-decisions" {
+        let list: Vec<str> = []
+        for q in asked { list.push(decision_question(q)) }
+        for b in j.images { pictures.push(",{\"type\":\"input_image\",\"image_url\":${quoted("data:${b.mime};base64,${b.text}")}}") }
+        let input = if pictures.is_empty() { quoted(j.state) } else { "[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${quoted(j.state)}}${std.text.join(pictures, "")}]}]" }
+        return Request { path: "/decisions", body: "{\"model\":${quoted(m.id)},\"input\":$input,\"questions\":[${std.text.join(list, ",")}]}" }
+    }
+    let (yes, _) = yes_or_no(m.api)
+    let list: Vec<str> = []
+    for q in asked { list.push("${quoted(q.id)}:{\"type\":\"${if q.kind == "bool" { yes } else { q.kind }}\",\"instructions\":${quoted(q.instructions)},\"criteria\":${q.criteria}}") }
+    let ending = "\"questions\":{${std.text.join(list, ",")}}"
+    if m.api == "pi-decision" {
+        for b in j.images { pictures.push(pi_block(b)) }
+        let images = if pictures.is_empty() { "" } else { "\"images\":[${std.text.join(pictures, ",")}]," }
+        return Request { path: "/decision", body: "{\"model\":${quoted(m.id)},\"context\":{\"state\":${j.state},$images$ending},\"options\":{${fields([("sessionId", j.session.clone())])}}}" }
+    }
+    let cloudflare = m.api == "cloudflare-workers-ai-system-one"
+    let headers: Vec<str> = []
+    let body = "\"state\":${j.state},$ending"
+    if !j.images.is_empty() {
+        let own = m.word("imageInput")
+        let way = if !own.is_empty() { own } else if m.provider == "openrouter" { "state-image-urls" } else if cloudflare && m.id.starts_with("@cf/cloudflare/clef") { "images" } else { "assets" }
+        let assets: Vec<str> = []
+        for b in j.images {
+            if way == "state-image-urls" { pictures.push(completions_image(b)) }
+            if way == "images" { pictures.push(quoted("data:${b.mime};base64,${b.text}")) }
+            if way != "assets" { continue }
+            if b.mime != "image/png" && b.mime != "image/jpeg" { fail CallFailed { message: "${m.id} takes PNG and JPEG pictures, not ${b.mime}" } }
+            let name = "<image-${pictures.len() + 1}>"
+            pictures.push(quoted(name))
+            assets.push("${quoted(name)}:{\"type\":\"image\",\"format\":\"${b.mime[6..b.mime.len()]}\",\"data_base64\":${quoted(b.text)}}")
+        }
+        let all = std.text.join(pictures, ",")
+        body = if way == "images" { "$body,\"images\":[$all]" } else { "\"state\":[$all,${j.state}],$ending" }
+        if !assets.is_empty() { body.push(",\"assets\":{${std.text.join(assets, ",")}}") }
+        if m.flag("sendImageOptInHeader", !cloudflare && way == "assets") { headers.push("TypeSafe-Danger-Zone-Images: true") }
+    }
+    if cloudflare { return Request { path: "/run", headers, body: "{\"model\":${quoted(m.id)},\"input\":{$body}}" } }
+    Request { path: "/systemone", headers, body: "{\"model\":${quoted(m.id)},$body}" }
+}
+
+/// A number as the provider wrote it.
+priv fn number(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let _ = c.as_f64()?
+    raw(c)?
+}
+
+/// One answer in the shape Roam gives for every API.
+priv fn one_answer(api: str, q: Question, a: std.json.Cursor) -> str fails { std.json.Bad, CallFailed } {
+    let (yes, field) = yes_or_no(api)
+    let kind = a.field("type")?.as_str()?
+    if kind == "refusal" { fail CallFailed { message: "the model refused to answer ${q.id}" } }
+    if kind != (if q.kind == "bool" { yes } else { q.kind }) { fail CallFailed { message: "the model gave ${q.id} an answer of the wrong type" } }
+    if q.kind == "bool" { return "{\"type\":\"bool\",\"probability\":${number(a.field(field)?)?}}" }
+    let sure = number(a.field("confidence")?)?
+    if q.kind == "score" { return "{\"type\":\"score\",\"score\":${number(a.field("score")?)?},\"confidence\":$sure}" }
+    let parts: Vec<str> = []
+    let list = a.field("probabilities")?
+    if api == "openai-decisions" {
+        while list.next_elem()? is .Some(p) { parts.push("${quoted(p.field("value")?.as_str()?)}:${number(p.field("probability")?)?}") }
+    } else {
+        while list.next_field()? is .Some(p) { parts.push("${quoted(p.key_str()?)}:${number(p.value)?}") }
+    }
+    "{\"type\":\"choice\",\"choice\":${quoted(a.field("choice")?.as_str()?)},\"probabilities\":{${std.text.join(parts, ",")}},\"confidence\":$sure}"
+}
+
+/// The part of the answer with the answers and the usage. Cloudflare wraps it once, or twice for models it doesn't run itself.
+priv fn unwrapped(api: str, c: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad, CallFailed } {
+    if api != "cloudflare-workers-ai-system-one" { return c }
+    if !c.bool_or("success", true)? { fail CallFailed { message: "Cloudflare said no: ${raw(c.field("errors")?)?}" } }
+    let result = c.field("result")?
+    if result.opt_field("answers")?.is_some() { return result }
+    let state = result.str_or("state", "unknown")?
+    if state != "Completed" { fail CallFailed { message: "the model did not finish (state: $state)" } }
+    result.field("result")?
+}
+
+priv fn Judged.read(mut j: Judged, api: str, asked: [Question], text: str) fails { std.json.Bad, CallFailed } {
+    let c = unwrapped(api, std.json.Cursor.new(std.bytes.of_str(text)))?
+    // Read first: a request with answers that make no sense is still charged for.
+    if c.opt_field("usage")? is .Some(u) {
+        if api == "pi-decision" { pi_usage(mut j.usage, u)? } else { responses_usage(mut j.usage, u)? }
+        if u.opt_bool("is_byok")? == .Some(false) { j.usage.cost = u.f64_or("cost", 0.0)? }
+    }
+    let all = c.field("answers")?
+    let out: Vec<str> = []
+    for q in asked {
+        let found = ""
+        if api == "openai-decisions" {
+            let list = all
+            while list.next_elem()? is .Some(a) { if a.str_or("name", "")? == q.id { found = raw(a)? } }
+        } else if all.opt_field(q.id)? is .Some(a) {
+            found = raw(a)?
+        }
+        if found.is_empty() { fail CallFailed { message: "the model did not answer ${q.id}" } }
+        out.push("${quoted(q.id)}:${one_answer(api, q, std.json.Cursor.new(std.bytes.of_str(found)))?}")
+    }
+    j.answers = "{${std.text.join(out, ",")}}"
+}
+
+/// Asks all questions at once. A busy provider is tried again twice, because these answers cost very little.
+pub fn classify(m: Model, j: Judging, access: Access, body_file: str) -> Judged needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out = Judged {}
+    try {
+        let asked = try { questions(j.questions)? } catch {
+            std.json.Bad { .. } => fail CallFailed { message: "a question is missing its type, instructions or criteria, or has them in the wrong form" }
+            _ => ?
+        }
+        let req = classify_request(m, j, asked)?
+        let tries: i64 = 0
+        let text = loop {
+            let got = try { post(m, req, j.session, access, body_file)? } catch {
+                CallFailed { message } => {
+                    // OpenAI answers 504 when the input is too large, and it will be too large again.
+                    if tries == 2 || !may_pass(message) || m.api == "openai-decisions" && message.starts_with("504 ") { fail CallFailed { message: message.clone() } }
+                    tries += 1
+                    std.sys.Clock.sleep(std.time.seconds(tries * 2))
+                    continue
+                }
+                _ => ?
+            }
+            break got
+        }
+        out.read(m.api, asked, text)?
+    } catch {
+        CallFailed { message } => { out.error = message.clone() }
+        std.json.Bad { .. } => { out.error = "the model's answer could not be read" }
+        _ => ?
+    }
+    if out.usage.cost == 0.0 { out.usage.cost = m.price(out.usage) }
+    out
+}
+
+priv fn judge(api: str, provider: str, compat: str) -> Model { Model { id: "m", name: "", api: api.clone(), provider: provider.clone(), base_url: "", compat: std.json.decode<std.json.Value>(compat) ?? std.json.Value.Null } }
+
+priv const ASKED: str = r#"{"spam":{"type":"bool","instructions":"Spam?","criteria":{"true":"an ad","false":"mail"}},"kind":{"type":"choice","instructions":"Which?","criteria":{"b":"bill","a":""}},"mood":{"type":"score","instructions":"Mood?","criteria":["bad","good"]}}"#
+
+priv fn body_for(m: Model, images: Vec<Block>) -> Request fails { std.json.Bad, CallFailed } {
+    classify_request(m, Judging { state: r#"{"t":"hi"}"#, questions: "", images: images.clone(), session: "7" }, questions(ASKED)?)?
+}
+
+test "each classifier API gets the questions in its own words" {
+    let system_one = r#""questions":{"spam":{"type":"noul","instructions":"Spam?","criteria":{"true":"an ad","false":"mail"}},"kind":{"type":"choice","instructions":"Which?","criteria":{"b":"bill","a":""}},"mood":{"type":"score","instructions":"Mood?","criteria":["bad","good"]}}"#
+    assert body_for(judge("typesafe-system-one", "typesafe", "{}"), [])?.body == "{\"model\":\"m\",\"state\":{\"t\":\"hi\"},$system_one}"
+    assert body_for(judge("cloudflare-workers-ai-system-one", "c", "{}"), [])?.body == "{\"model\":\"m\",\"input\":{\"state\":{\"t\":\"hi\"},$system_one}}"
+    assert body_for(judge("openai-decisions", "openai", "{}"), [])?.body == r#"{"model":"m","input":"{\"t\":\"hi\"}","questions":[{"type":"predicate","name":"spam","instructions":"Spam?\n\nTrue means: an ad\nFalse means: mail"},{"type":"choice","name":"kind","instructions":"Which?","choices":[{"value":"b","description":"bill"},{"value":"a"}]},{"type":"score","name":"mood","instructions":"Mood?","levels":[{"label":"bad"},{"label":"good"}]}]}"#
+    let pi = body_for(judge("pi-decision", "radius", "{}"), [])?.body
+    assert pi.starts_with(r#"{"model":"m","context":{"state":{"t":"hi"},"questions":{"spam":{"type":"bool","#) && pi.ends_with(r#""options":{"sessionId":"7"}}"#)
+}
+
+test "pictures go where each service looks for them" {
+    let png = Block { kind: "image", text: "QQ==", mime: "image/png" }
+    let own = body_for(judge("typesafe-system-one", "typesafe", "{}"), [png.clone(), png.clone()])?
+    assert own.headers.len() == 1 && own.body.contains(r#""state":["<image-1>","<image-2>",{"t":"hi"}]"#) && own.body.contains(r#""assets":{"<image-1>":{"type":"image","format":"png","data_base64":"QQ=="},"<image-2>":"#)
+    let router = body_for(judge("typesafe-system-one", "openrouter", "{}"), [png.clone()])?
+    assert router.headers.is_empty() && router.body.contains(r#""state":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QQ=="}},{"t":"hi"}]"#)
+    let clef = body_for(judge("cloudflare-workers-ai-system-one", "c", r#"{"imageInput":"images"}"#), [png.clone()])?
+    assert clef.headers.is_empty() && clef.body.contains(r#""state":{"t":"hi"}"#) && clef.body.ends_with(r#","images":["data:image/png;base64,QQ=="]}}"#)
+    assert body_for(judge("openai-decisions", "openai", "{}"), [png])?.body.contains(r#""input":[{"role":"user","content":[{"type":"input_text","text":"{\"t\":\"hi\"}"},{"type":"input_image","image_url":"data:image/png;base64,QQ=="}]}]"#)
+}
+
+test "every API's answers come out in one shape" {
+    let want = r#"{"spam":{"type":"bool","probability":0.9},"kind":{"type":"choice","choice":"b","probabilities":{"b":0.75,"a":0.25},"confidence":0.5},"mood":{"type":"score","score":1,"confidence":0.25}}"#
+    let rest = r#""kind":{"type":"choice","choice":"b","probabilities":{"b":0.75,"a":0.25},"confidence":0.5},"mood":{"type":"score","score":1,"confidence":0.25}}"#
+    let one = "{\"answers\":{\"spam\":{\"type\":\"noul\",\"noul\":0.9},$rest,\"usage\":{\"input_tokens\":50,\"output_tokens\":2}}"
+    let list = r#"{"answers":[{"name":"mood","type":"score","score":1,"confidence":0.25},{"name":"spam","type":"predicate","probability":0.9},{"name":"kind","type":"choice","choice":"b","probabilities":[{"value":"b","probability":0.75},{"value":"a","probability":0.25}],"confidence":0.5}],"usage":{"input_tokens":50,"output_tokens":2}}"#
+    for (api, text) in [
+        ("typesafe-system-one", one.clone()), ("cloudflare-workers-ai-system-one", "{\"success\":true,\"result\":$one}")
+        ("cloudflare-workers-ai-system-one", "{\"success\":true,\"result\":{\"state\":\"Completed\",\"result\":$one}}"), ("openai-decisions", list)
+        ("pi-decision", "{\"answers\":{\"spam\":{\"type\":\"bool\",\"probability\":0.9},$rest,\"usage\":{\"input\":50,\"output\":2}}")
+    ] {
+        let j = Judged {}
+        j.read(api, questions(ASKED)?, text)?
+        assert j.answers == want && j.usage.input == 50 && j.usage.output == 2
+    }
+}
+
+priv fn why_not(api: str, text: str) -> str {
+    let j = Judged {}
+    let why = try { j.read(api, questions(r#"{"q":{"type":"bool","instructions":"","criteria":{"true":"","false":""}}}"#)?, text)?; "" } catch {
+        CallFailed { message } => message.clone()
+        std.json.Bad { .. } => "bad"
+    }
+    "$why ${j.usage.input}"
+}
+
+test "a missing, refused or unfinished answer says so and still counts its price" {
+    assert why_not("typesafe-system-one", r#"{"answers":{},"usage":{"input_tokens":3}}"#) == "the model did not answer q 3"
+    assert why_not("openai-decisions", r#"{"answers":[{"name":"q","type":"refusal"}],"usage":{"input_tokens":3}}"#) == "the model refused to answer q 3"
+    assert why_not("cloudflare-workers-ai-system-one", r#"{"success":true,"result":{"state":"Failed"}}"#) == "the model did not finish (state: Failed) 0"
+}

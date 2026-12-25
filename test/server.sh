@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 port=8797
 work=$(mktemp -d)
+sed 's/:1"/:8096"/g' test/models.json > "$work/models.json"
 python3 test/model.py 8096 & model=$!
-export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8096 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test
+export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8096 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json OPENROUTER_API_KEY=media-key ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
 trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
 sleep 1
@@ -47,6 +48,12 @@ want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
 me -X POST -d '{"model":"anthropic/test","level":"high"}' $url/api/sessions/$id/model
 want "$(log | tail -1)" '"text":"high"' "the choice is in the log"
 want "$(me -X POST -d '{}' $url/api/sessions | jq -r .id | xargs -I{} curl -s -b "roam=$token" $url/api/sessions/{}/log/0)" '"text":"high"' "a new session starts with the last choice"
+
+say 'RUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"a cat"}}'
+sleep 3
+for name in $(log | jq -r 'select(.images).images[]'); do want "$(me -D - -o /dev/null "$url/api/sessions/$id/images/$name")" "sandbox; default-src 'none'" "a picture that can't run programs"; done
+want "$(status "$url/api/sessions/$id/images/$name")" 401 "a picture without a sign-in"
+want "$(status -b "roam=$token" "$url/api/sessions/$id/images/..%2Flog.jsonl")$(status -b "roam=$token" "$url/api/sessions/$id/images/request.json")" 404 "a file that is not a picture"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 77 & sleep 78"}}'
 sleep 2

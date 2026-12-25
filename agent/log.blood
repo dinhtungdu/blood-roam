@@ -14,9 +14,11 @@ pub struct Event {
     @std.Json(omit_empty: true) pub call_id: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
     pub failed: bool = false
+    /// For a result: the pictures it made or read, as file names in the session's `images` folder.
+    @std.Json(omit_empty: true) pub images: Vec<str> = []
     /// For a reply: how many events the model had been given. Messages after that are still unanswered.
     pub seen: u64 = 0
-    /// For a reply: who wrote it, why it ended and what it cost.
+    /// For a reply: who wrote it, why it ended and what it cost. A result has a cost too when its tool used another model.
     @std.Json(omit_empty: true) pub api: str = ""
     @std.Json(omit_empty: true) pub provider: str = ""
     @std.Json(omit_empty: true) pub model: str = ""

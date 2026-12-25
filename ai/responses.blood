@@ -129,6 +129,18 @@ priv fn Reply.finish_item(mut r: Reply, at: u64, item: std.json.Cursor) fails { 
     }
 }
 
+priv fn responses_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad } {
+    let input = c.u64_or("input_tokens", 0)?
+    if c.opt_field("input_tokens_details")? is .Some(d) {
+        u.cache_read = d.u64_or("cached_tokens", 0)?
+        u.cache_write = d.u64_or("cache_write_tokens", 0)?
+    }
+    let cached = u.cache_read + u.cache_write
+    u.input = if input > cached { input - cached } else { 0 }
+    u.output = c.u64_or("output_tokens", 0)?
+    if c.opt_field("output_tokens_details")? is .Some(d) { u.reasoning = d.u64_or("reasoning_tokens", 0)? }
+}
+
 priv fn Reply.end_response(mut r: Reply, done: std.json.Cursor) fails { std.json.Bad } {
     // Azure may give a reasoning item's hidden part only here, so the last version of each item wins.
     if done.opt_field("output")? is .Some(list) {
@@ -139,17 +151,7 @@ priv fn Reply.end_response(mut r: Reply, done: std.json.Cursor) fails { std.json
             for b in mut r.blocks { if b.kind == "thinking" && b.signature.contains(quoted(id)) { b.signature = std.bytes.to_str(item.raw()?) ?? "" } }
         }
     }
-    if done.opt_field("usage")? is .Some(u) {
-        let input = u.u64_or("input_tokens", 0)?
-        if u.opt_field("input_tokens_details")? is .Some(d) {
-            r.usage.cache_read = d.u64_or("cached_tokens", 0)?
-            r.usage.cache_write = d.u64_or("cache_write_tokens", 0)?
-        }
-        let cached = r.usage.cache_read + r.usage.cache_write
-        r.usage.input = if input > cached { input - cached } else { 0 }
-        r.usage.output = u.u64_or("output_tokens", 0)?
-        if u.opt_field("output_tokens_details")? is .Some(d) { r.usage.reasoning = d.u64_or("reasoning_tokens", 0)? }
-    }
+    if done.opt_field("usage")? is .Some(u) { responses_usage(mut r.usage, u)? }
     r.stop = "stop"
     for b in r.blocks { if b.kind == "call" { r.stop = "tools" } }
     if done.str_or("status", "")? == "incomplete" {

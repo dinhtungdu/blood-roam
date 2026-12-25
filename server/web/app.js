@@ -15,16 +15,45 @@ function add(kind, text) {
   return el
 }
 
+const LABELS = {
+  models: (input) => `List ${input.type ?? ""} models`,
+  classify: (input) => `Classify with ${input.model}`,
+  generate_images: (input) => `Generate images with ${input.model}`,
+}
+
 function addCall(s, c) {
   const box = document.createElement("details")
   const input = JSON.parse(c.input)
   const summary = document.createElement("summary")
-  summary.textContent = `${c.name} ${input.command ?? input.path ?? ""}`.slice(0, 120)
+  summary.textContent = (LABELS[c.name]?.(input) ?? `${c.name} ${input.command ?? input.path ?? ""}`).slice(0, 120)
   const output = document.createElement("pre")
   output.textContent = "Running…"
   box.append(summary, output)
   $("log").append(box)
-  s.calls.set(c.id, { summary, output, running: true })
+  s.calls.set(c.id, { box, summary, output, running: true })
+}
+
+// Pictures a tool made stand below its line, and ones the agent only looked at are inside it.
+function addPictures(s, call, e) {
+  const row = document.createElement("div")
+  row.className = "pictures"
+  for (const name of e.images) {
+    const link = document.createElement("a")
+    link.href = `/api/sessions/${s.id}/images/${name}`
+    link.target = "_blank"
+    const img = document.createElement("img")
+    img.alt = e.tool === "read" ? "Picture the agent looked at" : "Picture the agent made"
+    img.src = link.href
+    // A picture gets its height late, so the end of the chat has to be kept in view again.
+    img.onload = () => {
+      const log = $("log")
+      if (log.scrollHeight - log.scrollTop - log.clientHeight < 80 + img.offsetHeight) log.scrollTop = log.scrollHeight
+    }
+    link.append(img)
+    row.append(link)
+  }
+  if (e.tool === "read") call.box.append(row)
+  else call.box.after(row)
 }
 
 function addThinking(text) {
@@ -73,6 +102,7 @@ function draw(s, e) {
     call.running = false
     call.output.textContent = e.text || "(no output)"
     if (e.failed) call.summary.append(" · failed")
+    if (e.images) addPictures(s, call, e)
   } else if (e.kind === "error" || e.kind === "stopped") {
     s.reply = s.thinking = null
     s.busy = false

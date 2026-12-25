@@ -27,6 +27,7 @@ const SIGN_IN: u32 = 15
 const SIGNED_IN: u32 = 16
 const CHOOSE: u32 = 17
 const RETURNED: u32 = 18
+const PICTURE: u32 = 19
 
 /// Where a provider sends the person back to. The browser hides the sign-in cookie on a visit from another site,
 /// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
@@ -52,6 +53,14 @@ priv fn stop_agent(setup: Setup, id: str) needs { std.sys.Fs, std.sys.Process } 
 priv fn file(path: str, kind: str) -> http.Response needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) ?? return http.Response.status(404)
     http.Response.bytes(200, bytes).with_content_type(kind).with_header("Cache-Control", "no-cache")
+}
+
+/// A picture of a session. An SVG can hold a program, and the sandbox keeps it from running when it is opened by itself.
+priv fn picture(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '.') { return http.Response.status(404) } }
+    let end = std.path.extension(name) ?? ""
+    let kind = if end == "svg" { "image/svg+xml" } else if end == "jpg" { "image/jpeg" } else if end == "png" || end == "gif" || end == "webp" { "image/$end" } else { return http.Response.status(404) }
+    file("$dir/images/$name", kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
 }
 
 /// The log from byte `from` on. The page asks again whenever it hears the log grew, so it never misses an event.
@@ -83,6 +92,7 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     let dir = session_dir(setup.data, id)
     if !std.sys.Fs.exists("$dir/session.json")? { return http.Response.status(404) }
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
+    if req.route_id == PICTURE { return picture(dir, req.param(1) ?? "") }
     if req.route_id == STOP {
         stop_agent(setup, id)?
         return http.Response.no_content()
@@ -144,6 +154,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Get, "/api/sessions", SESSIONS)?
         b.add(.Post, "/api/sessions", NEW)?
         b.add(.Get, "/api/sessions/{id}/log/{from}", LOG)?
+        b.add(.Get, "/api/sessions/{id}/images/{name}", PICTURE)?
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Get, "/api/changes", CHANGES)?

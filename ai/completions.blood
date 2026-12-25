@@ -167,7 +167,10 @@ priv fn completions_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad
     u.input = if prompt > read + write { prompt - read - write } else { 0 }
     u.output = c.u64_or("completion_tokens", 0)?
     u.reasoning = c.u64_or("reasoning_tokens", 0)?
-    if c.opt_field("completion_tokens_details")? is .Some(d) { u.reasoning = d.u64_or("reasoning_tokens", u.reasoning)? }
+    if c.opt_field("completion_tokens_details")? is .Some(d) {
+        u.reasoning = d.u64_or("reasoning_tokens", u.reasoning)?
+        u.image_output = d.opt_u64("image_tokens")?
+    }
     // OpenRouter says what it charged, unless the person's own key at the provider paid part of it.
     if c.opt_bool("is_byok")? == .Some(false) { u.cost = c.f64_or("cost", 0.0)? }
 }

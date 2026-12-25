@@ -1,0 +1,57 @@
+/// Pictures in a session. They are kept as files in its `images` folder, and the log holds their names.
+namespace agent
+
+/// Providers refuse a whole conversation over one picture that is too large. The smallest limit is 5 MB in base64.
+const MAX_PICTURE: u64 = 3_700_000
+
+/// A picture's type, told from its first bytes. Empty when it isn't one that models can see.
+priv fn picture_type(bytes: [u8]) -> str {
+    if std.bytes.starts_with(bytes, [0x89, 'P', 'N', 'G']) { return "image/png" }
+    if std.bytes.starts_with(bytes, [0xff, 0xd8, 0xff]) { return "image/jpeg" }
+    if std.bytes.starts_with(bytes, std.bytes.of_str("GIF8")) { return "image/gif" }
+    if bytes.len() > 12 && std.bytes.starts_with(bytes, std.bytes.of_str("RIFF")) && std.bytes.starts_with(bytes[8..bytes.len()], std.bytes.of_str("WEBP")) { return "image/webp" }
+    ""
+}
+
+priv fn ending(mime: str) -> str {
+    match mime {
+        "image/png" => ".png"
+        "image/jpeg" => ".jpg"
+        "image/gif" => ".gif"
+        "image/webp" => ".webp"
+        "image/svg+xml" => ".svg"
+        _ => ".bin"
+    }
+}
+
+/// The picture in a file as a model takes it. None when the file is something else.
+priv fn picture(path: str) -> Option<ai.Block> needs { std.sys.Fs } fails { ToolFailed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" } }
+    let mime = picture_type(bytes.view_of())
+    if mime.is_empty() { return .None }
+    if bytes.len() > MAX_PICTURE { fail ToolFailed { message: "$path is ${bytes.len() / 1000} kB, and models take at most ${MAX_PICTURE / 1000} kB. Make a smaller copy first." } }
+    .Some(ai.Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) })
+}
+
+/// Keeps a picture in the session and returns its file name. The name starts with a few random letters, so no two are the same.
+priv fn keep(dir: str, name: str, b: ai.Block) -> str needs { std.sys.Fs, std.sys.Random } fails { ToolFailed } {
+    try {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(b.text), .Standard)?
+        let file = ""
+        std.enc.push_hex_in(mut file, std.sys.Random.bytes(4)?.view_of(), 4, .Lower)
+        file.push("-$name${ending(b.mime)}")
+        std.sys.Fs.make_dir_all("$dir/images")?
+        std.sys.Fs.write_atomic("$dir/images/$file", bytes.view_of())?
+        file
+    } catch {
+        std.Malformed { .. } => fail ToolFailed { message: "the model sent a picture that could not be read" }
+        std.sys.IoError { kind, path } => fail ToolFailed { message: "the picture could not be saved: $kind: $path" }
+        std.os.Errno { .. } => fail ToolFailed { message: "the system gave no random numbers" }
+    }
+}
+
+test "a picture is known by its first bytes, not its name" {
+    assert picture_type([0x89, 'P', 'N', 'G', 13]) == "image/png" && picture_type([0xff, 0xd8, 0xff, 0xe0]) == "image/jpeg"
+    assert picture_type(std.bytes.of_str("RIFF....WEBPVP8 ")) == "image/webp" && picture_type(std.bytes.of_str("RIFF....WAVEfmt ")).is_empty()
+    assert picture_type([]).is_empty()
+}

@@ -4,17 +4,20 @@ namespace agent
 
 struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, dir: str, cwd: str }
 
+/// The conversation's id.
+fn Settings.session(s: Settings) -> str { std.path.file_name(s.dir) ?? "" }
+
 /// Waits before each new try of a request that failed for a passing reason.
 const WAITS: [i64; 3] = [2, 4, 8]
 
-priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
     let tries: u64 = 0
     loop {
         let events = read(log)?
         if !needs_reply(events) { return }
         // Looked up for every request, so another model or a new key works in the middle of the work.
         let (name, level) = chosen(events)
-        let model = match ai.find(s.models, name) {
+        let model = match ai.find(s.models, name, "chat") {
             .Some(m) => m.located()
             .None => {
                 append(log, Event { kind: "error", text: "There is no model called $name in the model list." })?
@@ -26,7 +29,7 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             append(log, Event { kind: "error", text: access.problem.clone() })?
             return
         }
-        let ask = ai.Ask { system: s.system.clone(), messages: messages(events), tools: tools(), level, session: std.path.file_name(s.dir) ?? "" }
+        let ask = ai.Ask { system: s.system.clone(), messages: messages(events, s.dir), tools: tools(), level, session: s.session() }
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
@@ -51,9 +54,12 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         if !has_calls(blocks) { append(log, Event { kind: "done" })? }
         for c in blocks {
             if c.kind != "call" { continue }
-            let result = try { Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), text: run_tool(s.cwd, c.name, c.input)? } } catch {
-                ToolFailed { message } => Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), text: message.clone(), failed: true }
+            let result = try { call_tool(s, c.name, c.input)? } catch {
+                ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
+                _ => ?
             }
+            result.call_id = c.id.clone()
+            result.tool = c.name.clone()
             append(log, result)?
         }
     }

@@ -57,4 +57,29 @@ want "$(last)" 'bad key'
 ANTHROPIC_BASE_URL=http://127.0.0.1:1 bin/agent "$work" "$work"
 [ "$(last 4 | grep -c '"retry"')" = 3 ] || { echo "FAIL: a lost connection is tried again three times"; exit 1; }
 want "$(last)" 'could not reach the model'
+
+# Image and classifier models.
+export OPENROUTER_API_KEY=media-key
+sed "s/:1\"/:$port\"/g" test/models.json > "$work/models.json"; export ROAM_MODELS=$work/models.json
+say 'RUN {"name":"models","input":{"type":"image","query":"pai"}}'
+bin/agent "$work" "$work"
+want "$(last 3)" '[{\"provider\":\"openrouter\",\"models\":[{\"model\":\"lab/painter\"'
+say 'RUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"a cat","name":"My Cat"}}'
+bin/agent "$work" "$work"
+want "$(last 3)" '"cost":0.04'
+made=$(jq -rc 'select(.kind=="result" and .images).images[]' "$log")
+want "$made" '-my-cat.png'; want "$made" '-my-cat.svg'
+cp "$work/images/$(head -1 <<< "$made")" "$work/cat.dat"
+say 'RUN {"name":"classify","input":{"provider":"openrouter","model":"lab/judge","state":{"a":1},"images":["cat.dat"],"questions":{"ok":{"type":"bool","instructions":"Is it?","criteria":{"true":"yes","false":"no"}}}}}'
+bin/agent "$work" "$work"
+want "$(last 3)" '{\"ok\":{\"type\":\"bool\",\"probability\":0.75}}'
+want "$(last 3)" '"cost":0.001'
+say 'RUN {"name":"read","input":{"path":"cat.dat"}}'
+bin/agent "$work" "$work"
+want "$(last 2)" "ErkJggg=='}}]" # the end of a PNG
+say $'RUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"forbidden"}}\nRUN {"name":"classify","input":{"provider":"openrouter","model":"lab/painter","state":{},"questions":{}}}'
+bin/agent "$work" "$work"
+want "$(last 4)" '"text":"that prompt is not allowed"'
+want "$(last 4)" '"cost":0.01'
+want "$(last 4)" 'openrouter has no classifier model called lab/painter'
 echo "agent: ok"

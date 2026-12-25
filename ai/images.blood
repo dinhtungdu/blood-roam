@@ -1,0 +1,148 @@
+/// Models that make pictures.
+namespace ai
+
+/// `images` are pictures to change or to take ideas from. `aspect` (16:9) and `size` (2K) go to the provider as they are.
+pub struct Drawing {
+    pub prompt: str
+    pub images: Vec<Block> = []
+    pub aspect: str = ""
+    pub size: str = ""
+    pub session: str = ""
+}
+
+/// `blocks` holds the pictures and any words with them. `error` says why there are none.
+/// The usage counts even then, because the provider may charge for it.
+pub struct Drawn { pub blocks: Vec<Block> = [], pub usage: Usage = Usage {}, pub error: str = "" }
+
+/// The fields that have a value, as the parts of a JSON object.
+priv fn fields(all: [(str, str)]) -> str {
+    let out: Vec<str> = []
+    for (name, value) in all { if !value.is_empty() { out.push("\"$name\":${quoted(value)}") } }
+    std.text.join(out, ",")
+}
+
+pub fn image_request(m: Model, d: Drawing) -> Request {
+    let pictures: Vec<str> = []
+    if m.api == "pi-image" {
+        for b in d.images { pictures.push(",${pi_block(b)}") }
+        return Request { path: "/image", body: "{\"model\":${quoted(m.id)},\"context\":{\"input\":[${pi_block(text_block(d.prompt))}${std.text.join(pictures, "")}]},\"options\":{${fields([("aspectRatio", d.aspect.clone()), ("size", d.size.clone()), ("sessionId", d.session.clone())])}}}" }
+    }
+    for b in d.images { pictures.push(",${completions_image(b)}") }
+    let after = std.text.join(pictures, "")
+    if m.api == "openrouter-images" {
+        let more = fields([("aspect_ratio", d.aspect.clone()), ("resolution", d.size.clone())])
+        if !more.is_empty() { more = ",$more" }
+        if !after.is_empty() { more.push(",\"input_references\":[${after[1..after.len()]}]") }
+        return Request { path: "/images", body: "{\"model\":${quoted(m.id)},\"prompt\":${quoted(d.prompt)},\"response_format\":\"b64_json\"$more}" }
+    }
+    let shape = fields([("aspect_ratio", d.aspect.clone()), ("image_size", d.size.clone())])
+    let kinds = if m.output.contains("text") { "\"image\",\"text\"" } else { "\"image\"" }
+    Request { path: "/chat/completions", body: "{\"model\":${quoted(m.id)},\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${quoted(d.prompt)}}$after]}],\"stream\":false,\"modalities\":[$kinds]${if shape.is_empty() { "" } else { ",\"image_config\":{$shape}" }}}" }
+}
+
+/// The picture in a `data:` address, or none for any other address.
+priv fn from_data_url(url: str) -> Option<Block> {
+    let head = url.split(",")[0].clone()
+    if !head.starts_with("data:") || !head.ends_with(";base64") || head.len() + 1 >= url.len() { return .None }
+    let kind = head[5..head.len() - 7].clone()
+    let kinds = kind.split(";")
+    .Some(Block { kind: "image", mime: kinds[0].clone(), text: url[head.len() + 1..url.len()].clone() })
+}
+
+/// The error inside an answer that came with a good status. Empty when there is none.
+priv fn inner_error(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let e = c.opt_field("error")? ?? return ""
+    if e.kind()? is std.json.Kind.Str { return e.as_str()? }
+    e.opt_str("message")? ?? "the provider gave an error without words"
+}
+
+priv fn Drawn.from_images_api(mut d: Drawn, c: std.json.Cursor) fails { std.json.Bad } {
+    if c.opt_field("usage")? is .Some(u) {
+        completions_usage(mut d.usage, u)?
+        // This API says what it charged without saying whose key paid.
+        if u.opt_bool("is_byok")?.is_none() { d.usage.cost = u.f64_or("cost", 0.0)? }
+    }
+    d.error = inner_error(c)?
+    let list = c.opt_field("data")? ?? return
+    while list.next_elem()? is .Some(one) {
+        let data = one.str_or("b64_json", "")?
+        if data.is_empty() { continue }
+        d.blocks.push(from_data_url(data) ?? Block { kind: "image", mime: one.str_or("media_type", "")?, text: data })
+    }
+}
+
+priv fn Drawn.from_chat(mut d: Drawn, c: std.json.Cursor) fails { std.json.Bad } {
+    if c.opt_field("usage")? is .Some(u) { completions_usage(mut d.usage, u)? }
+    d.error = inner_error(c)?
+    let choices = c.opt_field("choices")? ?? return
+    let choice = choices.next_elem()? ?? return
+    if d.error.is_empty() { d.error = inner_error(choice)? }
+    let why = choice.str_or("finish_reason", "stop")?
+    if d.error.is_empty() && why != "stop" && why != "end" { d.error = "the model stopped: $why${if choice.opt_str("native_finish_reason")? is .Some(own) { " ($own)" } else { "" }}" }
+    let message = choice.opt_field("message")? ?? return
+    let words = message.str_or("content", "")?
+    if !words.is_empty() { d.blocks.push(text_block(words)) }
+    let list = message.opt_field("images")? ?? return
+    while list.next_elem()? is .Some(one) {
+        let at = one.opt_field("image_url")? ?? continue
+        let url = if at.kind()? is std.json.Kind.Str { at.as_str()? } else { at.str_or("url", "")? }
+        if from_data_url(url) is .Some(b) { d.blocks.push(b.clone()) }
+    }
+}
+
+priv fn Drawn.from_pi(mut d: Drawn, c: std.json.Cursor) fails { std.json.Bad } {
+    if c.opt_field("usage")? is .Some(u) { pi_usage(mut d.usage, u)? }
+    let list = c.field("output")?
+    while list.next_elem()? is .Some(one) {
+        d.blocks.push(if one.field("type")?.as_str()? == "text" { text_block(one.field("text")?.as_str()?) } else { Block { kind: "image", text: one.field("data")?.as_str()?, mime: one.field("mimeType")?.as_str()? } })
+    }
+}
+
+pub fn image_answer(m: Model, text: str) -> Drawn {
+    let d = Drawn {}
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let read = try { if m.api == "pi-image" { d.from_pi(c)? } else if m.api == "openrouter-images" { d.from_images_api(c)? } else { d.from_chat(c)? } }
+    if read is .Err(_) { d.error = "the model's answer could not be read" }
+    let any = false
+    for b in d.blocks { if b.kind == "image" { any = true } }
+    if d.error.is_empty() && !any { d.error = "the model made no picture${if d.blocks.is_empty() { "" } else { ". It said: ${joined(d.blocks, "text", "\n")}" }}" }
+    if d.usage.cost == 0.0 { d.usage.cost = m.price(d.usage) }
+    d
+}
+
+/// Asks for pictures and waits for them. It never tries again by itself, because each picture costs money.
+pub fn draw(m: Model, d: Drawing, access: Access, body_file: str) -> Drawn needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    try { image_answer(m, post(m, image_request(m, d), d.session, access, body_file)?) } catch {
+        CallFailed { message } => Drawn { error: message.clone() }
+        _ => ?
+    }
+}
+
+priv fn painter(api: str, output: Vec<str>) -> Model { Model { id: "a/b", name: "", api: api.clone(), provider: "p", base_url: "", output: output.clone(), cost: Price { image_output: 30.0 } } }
+
+test "each image API gets the prompt, the pictures and the shape in its own words" {
+    let d = Drawing { prompt: "a \"cat\"", images: [Block { kind: "image", text: "QQ==", mime: "image/png" }], aspect: "16:9", size: "2K", session: "7" }
+    assert image_request(painter("openrouter-images", ["image"]), d).body == r#"{"model":"a/b","prompt":"a \"cat\"","response_format":"b64_json","aspect_ratio":"16:9","resolution":"2K","input_references":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QQ=="}}]}"#
+    assert image_request(painter("openrouter-chat-images", ["image", "text"]), d).body == r#"{"model":"a/b","messages":[{"role":"user","content":[{"type":"text","text":"a \"cat\""},{"type":"image_url","image_url":{"url":"data:image/png;base64,QQ=="}}]}],"stream":false,"modalities":["image","text"],"image_config":{"aspect_ratio":"16:9","image_size":"2K"}}"#
+    assert image_request(painter("pi-image", ["image"]), d).body == r#"{"model":"a/b","context":{"input":[{"type":"text","text":"a \"cat\""},{"type":"image","data":"QQ==","mimeType":"image/png"}]},"options":{"aspectRatio":"16:9","size":"2K","sessionId":"7"}}"#
+    let plain = Drawing { prompt: "x" }
+    assert image_request(painter("openrouter-images", ["image"]), plain).body == r#"{"model":"a/b","prompt":"x","response_format":"b64_json"}"#
+    assert image_request(painter("openrouter-chat-images", ["image"]), plain).body.ends_with(r#""stream":false,"modalities":["image"]}"#)
+}
+
+test "pictures and their price are read from each image API" {
+    let a = image_answer(painter("openrouter-images", []), r#"{"data":[{"b64_json":"QQ==","media_type":"image/webp"},{"b64_json":"data:image/png;base64,Qg=="}],"usage":{"prompt_tokens":5,"completion_tokens":1000,"cost":0.04}}"#)
+    assert a.error.is_empty() && a.blocks.len() == 2 && a.blocks[0].mime == "image/webp" && a.blocks[1].mime == "image/png" && a.blocks[1].text == "Qg==" && a.usage.cost == 0.04
+    let b = image_answer(painter("openrouter-chat-images", []), r#"{"choices":[{"finish_reason":"stop","message":{"content":"here","images":[{"image_url":{"url":"data:image/jpeg;base64,QQ=="}}]}}],"usage":{"completion_tokens":1000,"completion_tokens_details":{"image_tokens":500}}}"#)
+    assert b.error.is_empty() && b.blocks[0].text == "here" && b.blocks[1].mime == "image/jpeg" && (b.usage.cost - 0.015).abs() < 0.0000001
+    let c = image_answer(painter("pi-image", []), r#"{"output":[{"type":"image","data":"QQ==","mimeType":"image/png"}],"usage":{"input":1,"cost":{"total":0.03}}}"#)
+    assert c.error.is_empty() && c.blocks[0].text == "QQ==" && c.usage.cost == 0.03
+}
+
+test "a refused picture says why and still counts its price" {
+    let a = image_answer(painter("openrouter-chat-images", []), r#"{"choices":[{"finish_reason":"content_filter","native_finish_reason":"SAFETY","message":{"content":""}}],"usage":{"is_byok":false,"cost":0.01}}"#)
+    assert a.error == "the model stopped: content_filter (SAFETY)" && a.usage.cost == 0.01
+    assert image_answer(painter("openrouter-chat-images", []), r#"{"choices":[{"message":{"content":"I can't draw that"}}]}"#).error == "the model made no picture. It said: I can't draw that"
+    assert image_answer(painter("openrouter-images", []), r#"{"error":{"message":"no credit"}}"#).error == "no credit"
+    assert image_answer(painter("pi-image", []), "{}").error == "the model's answer could not be read"
+}

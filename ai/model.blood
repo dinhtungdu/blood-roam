@@ -19,6 +19,8 @@ pub struct Price {
     pub output: f64 = 0.0
     pub cache_read: f64 = 0.0
     pub cache_write: f64 = 0.0
+    /// For an image model: the price of the tokens that make up a picture.
+    pub image_output: f64 = 0.0
     pub tiers: Vec<Tier> = []
 }
 
@@ -34,6 +36,8 @@ pub struct Model {
     @std.Json(rename: "type") pub kind: str = "chat"
     pub reasoning: bool = false
     pub input: Vec<str> = []
+    /// What an image model answers with: image, and sometimes text. Empty for other models.
+    pub output: Vec<str> = []
     pub cost: Price = Price {}
     pub context_window: u64 = 0
     pub max_tokens: u64 = 0
@@ -52,6 +56,8 @@ pub struct Usage {
     pub cache_write: u64 = 0
     pub cache_write_1h: u64 = 0
     pub reasoning: u64 = 0
+    /// The part of `output` that is pictures, when the provider says so.
+    @std.Json(omit_empty: true) pub image_output: Option<u64> = Option.None
     /// Dollars.
     pub cost: f64 = 0.0
 }
@@ -76,7 +82,10 @@ pub fn Model.price(m: Model, u: Usage) -> f64 {
         }
     }
     let short = u.cache_write - u.cache_write_1h
-    (input * u.input.to_f64() + output * u.output.to_f64() + read * u.cache_read.to_f64()
+    // An image model that doesn't split its output is charged as if all of it were pictures, so the price is never too low.
+    let drawn = if m.cost.image_output == 0.0 { 0 } else { u.image_output ?? u.output }
+    let drawn = if drawn < u.output { drawn } else { u.output }
+    (input * u.input.to_f64() + output * (u.output - drawn).to_f64() + m.cost.image_output * drawn.to_f64() + read * u.cache_read.to_f64()
         + write * short.to_f64() + input * 2.0 * u.cache_write_1h.to_f64()) / 1_000_000.0
 }
 
@@ -118,6 +127,12 @@ test "a long request costs the tier's price for every token, and only above the 
     assert (above - 0.0345005).abs() < 0.0000001
     let hour = m.price(Usage { cache_write: 3000, cache_write_1h: 1000 })
     assert (hour - 0.00045).abs() < 0.0000001
+}
+
+test "pictures cost the image price, and output that isn't split counts as pictures" {
+    let m = Model { id: "i", name: "", api: "", provider: "", base_url: "", cost: Price { input: 1.0, output: 2.0, image_output: 30.0 } }
+    assert (m.price(Usage { input: 1000, output: 1500, image_output: .Some(1000) }) - 0.032).abs() < 0.0000001
+    assert (m.price(Usage { output: 1500 }) - 0.045).abs() < 0.0000001
 }
 
 test "a level the model lacks moves up first, then down" {

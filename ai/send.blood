@@ -6,7 +6,8 @@ const CUT_SHORT: str = "the model's reply was cut short"
 
 /// Whether Roam speaks this API.
 pub fn can_use(api: str) -> bool {
-    has_any(api, ["anthropic-messages", "openai-completions", "openai-responses", "mistral-conversations", "bedrock-converse-stream", "google-generative-ai", "google-vertex", "pi-messages"])
+    has_any(api, ["anthropic-messages", "openai-completions", "openai-responses", "mistral-conversations", "bedrock-converse-stream", "google-generative-ai", "google-vertex", "pi-messages"
+        "openrouter-images", "openrouter-chat-images", "pi-image", "typesafe-system-one", "cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"])
 }
 
 pub fn request(m: Model, a: Ask) -> Option<Request> {
@@ -101,6 +102,18 @@ priv fn provider_headers(m: Model, a: Ask) -> Vec<str> {
     out
 }
 
+/// Everything curl needs to know to send `req`. The answer ends with a line that says its status.
+priv fn settings(m: Model, req: Request, a: Ask, access: Access, body_file: str) -> str {
+    // Some addresses in the list end with a slash.
+    let base = if m.base_url.ends_with("/") { m.base_url[0..m.base_url.len() - 1].clone() } else { m.base_url.clone() }
+    let config = "url = ${quoted("$base${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
+    config.push(access_settings(m, access))
+    for h in provider_headers(m, a) { config.push("header = ${quoted(h)}\n") }
+    for h in req.headers { config.push("header = ${quoted(h)}\n") }
+    m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })
+    config
+}
+
 /// Reads curl's output to the end and hands each new piece of the reply to `show`.
 priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Reply, show: (Piece) -> ()) needs { std.sys.Process } fails { std.sys.IoError } {
     child.write_all(std.bytes.of_str(config))?
@@ -149,11 +162,7 @@ pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> (
     let cmd = std.sys.command("curl")
     for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
     // The settings, with the key, go through stdin so other programs can't see them in the process list.
-    let config = "url = ${quoted("${m.base_url}${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
-    config.push(access_settings(m, access))
-    for h in provider_headers(m, a) { config.push("header = ${quoted(h)}\n") }
-    for h in req.headers { config.push("header = ${quoted(h)}\n") }
-    m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })
+    let config = settings(m, req, a, access, body_file)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     if (try receive(mut child, config, m.api, mut reply, show)) is .Err(e) {
         std.sys.IoChild.abort(move child)

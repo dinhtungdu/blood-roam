@@ -28,12 +28,12 @@ pub fn models() -> std.Map<str, Vec<Model>> needs { std.sys.Clock, std.sys.Env, 
     decode_list(std.sys.Fs.read_text(path) ?? "") ?? std.Map.new()
 }
 
-/// Finds a chat model by "provider/id". The id may hold slashes of its own.
-pub fn find(all: std.Map<str, Vec<Model>>, name: str) -> Option<Model> {
+/// Finds a model of one kind (chat, image or classifier) by "provider/id". The id may hold slashes of its own.
+pub fn find(all: std.Map<str, Vec<Model>>, name: str, kind: str) -> Option<Model> {
     let provider = name.split("/")[0].clone()
     if provider.len() == name.len() { return .None }
     let id = name[provider.len() + 1..name.len()]
-    for m in (try all.get(provider)).ok() ?? [] { if m.id == id && m.kind == "chat" { return .Some(m.clone()) } }
+    for m in (try all.get(provider)).ok() ?? [] { if m.id == id && m.kind == kind { return .Some(m.clone()) } }
     .None
 }
 
@@ -109,15 +109,15 @@ test "Azure addresses end where the API answers" {
     assert azure_address("https://proxy.example/x/") == "https://proxy.example/x"
 }
 
-test "an id may hold slashes, and only chat models are found" {
+test "an id may hold slashes, and only models of the asked kind are found" {
     let all: std.Map<str, Vec<Model>> = std.Map.new()
     let one = Model { id: "openai/gpt", name: "", api: "a", provider: "openrouter", base_url: "" }
     let picture = one.clone()
     picture.id = "pic"
     picture.kind = "image"
     all.insert("openrouter", [one, picture])
-    assert find(all, "openrouter/openai/gpt").is_some()
-    assert find(all, "openrouter/pic").is_none() && find(all, "openai/gpt").is_none() && find(all, "openrouter").is_none()
+    assert find(all, "openrouter/openai/gpt", "chat").is_some() && find(all, "openrouter/pic", "image").is_some()
+    assert find(all, "openrouter/pic", "chat").is_none() && find(all, "openai/gpt", "chat").is_none() && find(all, "openrouter", "chat").is_none()
 }
 
 test "keys are found under Pi's names" {

@@ -1,0 +1,24 @@
+/// Requests that get one whole answer instead of a stream. Image and classifier models work this way.
+namespace ai
+
+pub struct CallFailed { pub message: str }
+
+/// Sends `req` and returns the answer's JSON. `body_file` holds the request while curl reads it.
+priv fn post(m: Model, req: Request, session: str, access: Access, body_file: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, CallFailed } {
+    std.sys.write_text(body_file, req.body)?
+    let cmd = std.sys.command("curl")
+    // A large picture can take minutes.
+    for arg in ["-sS", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    // If curl is already gone, its own error says why.
+    child.write_all(std.bytes.of_str(settings(m, req, Ask { session: session.clone() }, access, body_file))) ?? ()
+    child.close_stdin()
+    let end = std.sys.IoChild.close(move child)?
+    let mark = "\n:status 200\n".len()
+    if !(end.status is std.sys.Exit.Code { code: 0 }) || end.stdout.len() < mark { fail CallFailed { message: "could not reach the model: ${end.stderr.trim()}" } }
+    let at = end.stdout.len() - mark
+    let text = end.stdout[0..at].clone()
+    let status = end.stdout[at + 9..at + 12].clone()
+    if !status.starts_with("2") { fail CallFailed { message: "$status ${error_text(text)}" } }
+    text
+}
