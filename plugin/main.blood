@@ -1,19 +1,59 @@
-/// The command agents and people use: `plugin new NAME` or `plugin apply NAME`.
+/// The command agents and people use.
 namespace plugin
+
+const USAGE: str = """
+plugin new NAME    make a plugin of your own
+plugin edit NAME   copy a built-in plugin, to change it
+plugin apply NAME  build it and put it live
+plugin undo NAME   stop using your version
+plugin app NAME    make an app with a page of its own
+"""
+
+/// An open page tries the new code at once. This waits for what it says: how the parts look, or what broke.
+fn on_page(builds: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let tries: u64 = 0
+    while tries < 30 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let why = std.sys.Fs.read_text("$builds/problem") ?? ""
+        if !why.is_empty() { fail Refused { message: "it built, but it broke on the open page, so the version before it is back: $why" } }
+        let drawn = std.sys.Fs.read_text("$builds/drawn") ?? ""
+        if !drawn.is_empty() { return ". The open page draws its parts like this:\n${drawn.trim()}" }
+        tries += 1
+    }
+    ". No page is open, so nobody has seen it yet"
+}
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let root = std.sys.Env.var("ROAM_DATA") ?? "${std.sys.Env.var("HOME") ?? "/"}/.local/share/blood-roam"
+        // The folder with the built-in plugins, two above this program.
+        let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
         let done = try {
-            if args.len() == 2 && args[0] == "new" {
-                create(root, args[1])?
-                "made $root/plugins/${args[1]}/main.blood. Edit it, then run: plugin apply ${args[1]}"
-            } else if args.len() == 2 && args[0] == "apply" {
-                apply(root, args[1], std.sys.Clock.wall().ns / 1_000_000)?
-                "${args[1]} is live"
-            } else {
-                fail Refused { message: "usage: plugin new NAME | plugin apply NAME" }
+            if args.len() != 2 { fail Refused { message: USAGE.trim() } }
+            let name = args[1].clone()
+            let now = std.sys.Clock.wall().ns / 1_000_000
+            match args[0] {
+                "new" => "made ${create(root, home, name)?}. It works as it is. Change it, then run: plugin apply $name"
+                "app" => {
+                    create_app(root, name)?
+                    "made $root/plugins/$name/main.blood. Edit it, then run: plugin apply $name"
+                }
+                "edit" => "your copy of $name is in ${edit(root, home, name)?}. Change it, then run: plugin apply $name"
+                "undo" => {
+                    undo(root, name)?
+                    "your $name is no longer in use. Its source is still in $root/plugins/$name"
+                }
+                "apply" => {
+                    if changes_roam(root, name)? {
+                        apply(root, home, name, now)?
+                        "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}"
+                    } else {
+                        apply_app(root, name, now)?
+                        "$name is live"
+                    }
+                }
+                _ => fail Refused { message: USAGE.trim() }
             }
         } catch {
             Refused { message } => {

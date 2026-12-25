@@ -1,113 +1,105 @@
-// The page. It draws a session from its log and reads the new part whenever the server says the log grew.
-const $ = (id) => document.getElementById(id)
+import { createPage } from "/core.js"
+
+// The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
 const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
-let current = null // the session on screen
+const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
 let apps = []
-let providers = [] // each with its models, when there is a key for it
+let current = null // the session on screen, as far as its log has been read
+let signIn = { step: "", url: "", problem: "" }
 
-function add(kind, text) {
-  const el = document.createElement("div")
-  el.className = kind
-  el.textContent = text
-  $("log").append(el)
-  return el
-}
-
-const LABELS = {
-  models: (input) => `List ${input.type ?? ""} models`,
-  classify: (input) => `Classify with ${input.model}`,
-  generate_images: (input) => `Generate images with ${input.model}`,
-}
-
-function addCall(s, c) {
-  const box = document.createElement("details")
-  const input = JSON.parse(c.input)
-  const summary = document.createElement("summary")
-  summary.textContent = (LABELS[c.name]?.(input) ?? `${c.name} ${input.command ?? input.path ?? ""}`).slice(0, 120)
-  const output = document.createElement("pre")
-  output.textContent = "Running…"
-  box.append(summary, output)
-  $("log").append(box)
-  s.calls.set(c.id, { box, summary, output, running: true })
-}
-
-// Pictures a tool made stand below its line, and ones the agent only looked at are inside it.
-function addPictures(s, call, e) {
-  const row = document.createElement("div")
-  row.className = "pictures"
-  for (const name of e.images) {
-    const link = document.createElement("a")
-    link.href = `/api/sessions/${s.id}/images/${name}`
-    link.target = "_blank"
-    const img = document.createElement("img")
-    img.alt = e.tool === "read" ? "Picture the agent looked at" : "Picture the agent made"
-    img.src = link.href
-    // A picture gets its height late, so the end of the chat has to be kept in view again.
-    img.onload = () => {
-      const log = $("log")
-      if (log.scrollHeight - log.scrollTop - log.clientHeight < 80 + img.offsetHeight) log.scrollTop = log.scrollHeight
-    }
-    link.append(img)
-    row.append(link)
+const failed = async (res) => ({ ok: false, value: (await res?.text()) || "The server can't be reached" })
+// Sends something and answers how it went. An answer that isn't JSON is only text.
+async function ask(path, body) {
+  const res = await post(path, body).catch(() => null)
+  if (!res?.ok) return failed(res)
+  const text = await res.text()
+  try {
+    return { ok: true, answer: text ? JSON.parse(text) : null }
+  } catch {
+    return { ok: true, answer: text }
   }
-  if (e.tool === "read") call.box.append(row)
-  else call.box.after(row)
+}
+async function get(path, old) {
+  const res = await fetch(path).catch(() => null)
+  return res?.ok ? res.json() : old
 }
 
-function addThinking(text) {
-  const box = document.createElement("details")
-  const summary = document.createElement("summary")
-  summary.textContent = "Thinking"
-  const words = document.createElement("div")
-  words.className = "thinking"
-  words.textContent = text
-  box.append(summary, words)
-  $("log").append(box)
-  return box
-}
+const versions = new Map()
+const broken = new Set()
+const page = createPage(document.getElementById("page"), {
+  call,
+  need: load,
+  report(plugin, error) {
+    const version = versions.get(plugin) ?? ""
+    if (broken.has(`${plugin} ${version}`)) return
+    broken.add(`${plugin} ${version}`)
+    console.error(plugin, error)
+    post("/api/broke", { plugin, version, error: String(error) }).catch(() => {})
+  },
+  // What parts remember, such as a half-written message, survives a reload of the page.
+  saved: safe ? [] : JSON.parse(sessionStorage.getItem("states") ?? "[]"),
+})
+addEventListener("pagehide", () => {
+  if (!safe) sessionStorage.setItem("states", JSON.stringify([...page.states]))
+})
 
-function draw(s, e) {
+// ---- The session on screen
+
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, model: s.model, level: s.level, busy: s.busy }
+
+// Puts one event of the log into the session's items. `changed` collects the data that must be drawn again.
+function take(s, e, changed) {
+  const add = (item) => {
+    const key = String(s.next++)
+    s.items.push((changed[`item/${key}`] = { key, session: s.id, ...item }))
+    return s.items.at(-1)
+  }
+  const more = (kind) => {
+    const old = s.items.at(-1)
+    const item = old?.live && old.kind === kind ? old : add({ kind, text: "", live: true })
+    item.text += e.text
+    changed[`item/${item.key}`] = item
+  }
+  // The whole reply replaces its pieces, so pieces from a run that was cut off can't stay behind.
+  const dropPieces = () => {
+    while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
+  }
   if (e.kind === "user") {
-    add("user", e.text)
+    add({ kind: "user", text: e.text })
     s.busy = true
   } else if (e.kind === "delta") {
-    s.reply ??= add("reply", "")
-    s.reply.append(e.text)
+    more("reply")
   } else if (e.kind === "thinking") {
-    s.thinking ??= addThinking("")
-    s.thinking.lastChild.append(e.text)
+    more("thinking")
   } else if (e.kind === "assistant") {
-    // The whole reply replaces its pieces, so pieces from a run that was cut off can't stay behind.
-    s.reply?.remove()
-    s.thinking?.remove()
-    s.reply = s.thinking = null
+    dropPieces()
     for (const b of e.blocks ?? []) {
-      if (b.kind === "text" && b.text.trim()) add("reply", b.text)
-      if (b.kind === "thinking" && b.text.trim()) addThinking(b.text)
-      if (b.kind === "call") addCall(s, b)
+      if (b.kind === "text" && b.text.trim()) add({ kind: "reply", text: b.text })
+      if (b.kind === "thinking" && b.text.trim()) add({ kind: "thinking", text: b.text })
+      if (b.kind === "call") s.calls.set(b.id, add({ kind: "tool", tool: b.name, input: JSON.parse(b.input), live: true }))
     }
   } else if (e.kind === "model") {
-    s.model = { model: e.model, level: e.text }
-    showModel()
+    s.model = e.model
+    s.level = e.text
   } else if (e.kind === "retry") {
-    s.reply?.remove()
-    s.thinking?.remove()
-    s.reply = s.thinking = null
-    add("note", e.text)
+    dropPieces()
+    add({ kind: "note", text: e.text })
   } else if (e.kind === "result") {
-    const call = s.calls.get(e.call_id)
-    if (!call) return
-    call.running = false
-    call.output.textContent = e.text || "(no output)"
-    if (e.failed) call.summary.append(" · failed")
-    if (e.images) addPictures(s, call, e)
+    const item = s.calls.get(e.call_id)
+    if (!item) return
+    Object.assign(item, { live: false, text: e.text ?? "", failed: e.failed, images: e.images ?? [] })
+    changed[`item/${item.key}`] = item
   } else if (e.kind === "error" || e.kind === "stopped") {
-    s.reply = s.thinking = null
     s.busy = false
-    add(e.kind === "error" ? "error" : "note", e.text || "Stopped")
-    for (const call of s.calls.values()) if (call.running) call.output.textContent = "Stopped"
+    for (const item of s.items) {
+      if (!item.live) continue
+      item.live = false
+      if (item.kind === "tool") Object.assign(item, { failed: true, text: "Stopped" })
+      changed[`item/${item.key}`] = item
+    }
+    add({ kind: e.kind === "error" ? "error" : "note", text: e.text || "Stopped" })
   } else if (e.kind === "done") {
     s.busy = false
   }
@@ -126,246 +118,177 @@ async function read(s) {
     if (s !== current) break
     const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
     s.at += end
-    const log = $("log")
-    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80
-    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) draw(s, JSON.parse(line))
-    if (atEnd) log.scrollTop = log.scrollHeight
-    $("stop").hidden = !s.busy
+    const changed = {}
+    const before = JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)])
+    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) take(s, JSON.parse(line), changed)
+    if (JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)]) !== before) Object.assign(changed, view())
+    page.setData(changed)
   }
   s.reading = false
 }
 
-function links(items, address, name, now) {
-  return items.map((item) => {
-    const a = document.createElement("a")
-    a.href = address(item)
-    a.textContent = name(item)
-    if (item === now) a.setAttribute("aria-current", "page")
-    return a
-  })
+const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool }) => ({ key, kind, tool })) ?? [] })
+
+function placeNow() {
+  const [kind, name] = location.hash.slice(1).split("/")
+  if (name && ["app", "view"].includes(kind)) return { kind, name }
+  return sessions.some((s) => s.id === kind) ? { kind: "session", name: kind } : { kind: "", name: "" }
 }
 
 function show() {
-  const id = location.hash.slice(1)
-  const now = sessions.find((s) => s.id === id)
-  const app = apps.find((a) => `app/${a.name}` === id)
-  $("list").replaceChildren(...links(sessions, (s) => `#${s.id}`, (s) => s.title, now))
-  $("apps").replaceChildren(...links(apps, (a) => `#app/${a.name}`, (a) => a.name, app))
-  $("apps-title").hidden = !apps.length
-  document.body.classList.toggle("open", !!(now || app))
-  $("form").hidden = !now
-  $("log").hidden = !!app
-  $("app").hidden = !app
-  // The version is part of the address, so a new build reloads the frame and nothing else does.
-  const address = app ? `/p/${app.name}/${app.key}/?v=${app.live}` : "about:blank"
-  if ($("app").getAttribute("src") !== address) $("app").setAttribute("src", address)
-  $("app").title = app?.name ?? ""
-  $("title").textContent = now?.title ?? app?.name ?? "Pick a session or make a new one"
-  $("cwd").textContent = now?.cwd ?? ""
-  if (current?.id === now?.id) return
-  $("log").replaceChildren()
-  $("stop").hidden = $("open-models").hidden = true
-  current = now ? { id, at: 0, calls: new Map(), reply: null, thinking: null, busy: false } : null
+  const place = placeNow()
+  const known = place.kind === "session" ? sessions.find((s) => s.id === place.name) : null
+  if (current?.id !== known?.id) {
+    page.forget("item/")
+    current = known ? { ...known, at: 0, next: 1, items: [], calls: new Map(), model: "", level: "", busy: false } : null
+  } else if (current) Object.assign(current, known)
+  document.title = known?.title ?? "Roam"
+  page.setData({ place, sessions, apps, ...view() })
   if (current) read(current)
 }
 
-async function load() {
-  const get = async (path, old) => {
-    const res = await fetch(path).catch(() => null)
-    return res?.ok ? res.json() : old
+// ---- Data that is only fetched when a part reads it
+
+async function load(name) {
+  if (name === "now") {
+    const tick = () => page.setData({ now: { ms: Date.now(), offset: -new Date().getTimezoneOffset() } })
+    setInterval(tick, 1000)
+    return setTimeout(tick)
   }
-  ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
-  show()
-}
-
-const nameOf = (id) => providers.flatMap((p) => p.models.map((m) => [`${p.id}/${m.id}`, m.name])).find(([full]) => full === id)?.[1] ?? id
-
-function showModel() {
-  const now = current?.model
-  $("open-models").hidden = !now
-  if (now) $("open-models").textContent = now.level === "off" ? nameOf(now.model) : `${nameOf(now.model)} · ${now.level}`
+  if (name === "providers") return loadProviders()
+  if (name === "sign-in") return setTimeout(() => page.setData({ "sign-in": signIn }))
+  if (name === "problem") return
+  const [plugin, method] = name.split("/")
+  if (!method || method.startsWith("..")) return
+  const got = await ask(`/api/ask/${plugin}/${method}`)
+  page.setData(got.ok ? { [name]: got.answer } : { problem: `${name}: ${got.value}` })
 }
 
 async function loadProviders() {
   const res = await fetch("/api/models").catch(() => null)
-  if (!res?.ok) return (await res?.text()) || "The server can't be reached"
-  providers = await res.json()
-  showModel()
-  return ""
+  if (!res?.ok) return failed(res)
+  page.setData({ providers: await res.json() })
+  return { ok: true, answer: null }
 }
 
-function drawModels() {
-  const now = current.model
-  const words = $("find").value.toLowerCase().split(/\s+/)
-  const all = providers.flatMap((p) => p.models.map((m) => ({ ...m, provider: p.id, full: `${p.id}/${m.id}` })))
-  const found = all.filter((m) => words.every((w) => `${m.full} ${m.name}`.toLowerCase().includes(w)))
-  $("choices").replaceChildren(
-    ...found.slice(0, 100).map((m) => {
-      const button = document.createElement("button")
-      const about = document.createElement("small")
-      about.textContent = `${m.provider} · $${m.input} in, $${m.output} out per million tokens`
-      button.append(m.name, about)
-      button.setAttribute("aria-pressed", m.full === now.model)
-      button.onclick = () => choose(m.full, m.levels.includes(now.level) ? now.level : m.levels.includes("low") ? "low" : m.levels[0])
-      return button
-    }),
-  )
-  if (found.length > 100) $("choices").append(note(`${found.length - 100} more. Type to narrow it down.`))
-  if (!found.length) $("choices").append(note(all.length ? "No model has that name." : "There are no keys yet. Add one with the Keys button."))
-  const levels = all.find((m) => m.full === now.model)?.levels ?? [now.level]
-  $("level").replaceChildren(...levels.map((l) => new Option(l, l, false, l === now.level)))
+async function refresh() {
+  ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
+  show()
 }
 
-function note(text) {
-  const p = document.createElement("p")
-  p.className = "note"
-  p.textContent = text
-  return p
-}
+// ---- What parts can ask for, as "roam/NAME"
 
-async function choose(model, level) {
-  const s = current
-  const res = await post(`/api/sessions/${s.id}/model`, { model, level }).catch(() => null)
-  if (!res?.ok) return $("choices").prepend(note("Not changed: the server can't be reached"))
-  s.model = { model, level }
-  showModel()
-  drawModels()
-}
+const setSignIn = (now) => page.setData({ "sign-in": (signIn = { step: "", url: "", problem: "", ...now }) })
 
-function drawKeys() {
-  $("have").replaceChildren(
-    ...providers.filter((p) => p.key !== "none").map((p) => {
-      const li = document.createElement("li")
-      const where = document.createElement("small")
-      where.textContent = p.key === "saved" ? "saved here" : "from the environment"
-      li.append(p.id, where)
-      if (p.key === "saved") {
-        const remove = document.createElement("button")
-        remove.textContent = "Remove"
-        remove.setAttribute("aria-label", `Remove the key for ${p.id}`)
-        remove.onclick = () => changeKeys("/api/keys", { provider: p.id, key: "" })
-        li.append(remove)
-      }
-      return li
-    }),
-  )
-  const picked = $("provider").value
-  $("provider").replaceChildren(new Option("Pick one", ""), ...providers.map((p) => new Option(p.id, p.id, false, p.id === picked)))
-}
-
-// Sends something about keys, then shows what there is now. Answers whether it worked.
 async function changeKeys(path, body) {
-  $("keys-problem").textContent = ""
-  const res = await post(path, body).catch(() => null)
-  $("keys-problem").textContent = res?.ok ? await loadProviders() : (await res?.text()) || "The server can't be reached"
-  drawKeys()
-  return !!res?.ok
+  const done = await ask(path, body)
+  return done.ok ? loadProviders() : done
 }
 
-async function openKeys() {
-  $("paste").hidden = true
-  $("keys-problem").textContent = ""
-  if (!$("keys").open) $("keys").showModal()
-  drawKeys()
-  $("keys-problem").textContent = await loadProviders()
-  drawKeys()
+const ACTIONS = {
+  say: ({ session, text }) => ask(`/api/sessions/${session}/say`, { text }),
+  stop: ({ session }) => ask(`/api/sessions/${session}/stop`),
+  choose: ({ session, model, level }) => ask(`/api/sessions/${session}/model`, { model, level }),
+  async new({ cwd }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "" })
+    if (!made.ok) return made
+    await refresh()
+    location.hash = made.answer.id
+    return made
+  },
+  go: ({ to }) => void (location.hash = to),
+  copy: ({ text }) => navigator.clipboard.writeText(text),
+  key: ({ provider, key }) => changeKeys("/api/keys", { provider, key }),
+  providers: loadProviders,
+  // The secret half of a sign-in waits in this tab until the person is back.
+  async "sign-in"({ provider }) {
+    setSignIn({})
+    const started = await ask("/api/sign-in", { provider, back: `${location.origin}/signed-in` })
+    if (!started.ok) return started
+    sessionStorage.setItem("sign-in", JSON.stringify({ provider, sign_in: started.answer }))
+    if (provider === "openrouter") location.assign(started.answer.url)
+    else setSignIn({ step: "paste", url: started.answer.url })
+    return started
+  },
+  async "signed-in"({ address }) {
+    const started = JSON.parse(sessionStorage.getItem("sign-in"))
+    if (!started) return { ok: false, value: "That sign-in was started in another tab. Start again." }
+    const done = await changeKeys("/api/signed-in", { ...started, address })
+    if (done.ok) {
+      sessionStorage.removeItem("sign-in")
+      setSignIn({})
+    }
+    return done
+  },
+  "forget-sign-in": () => setSignIn({}),
+  "forget-problem": () => page.setData({ problem: "" }),
 }
 
-$("open-keys").onclick = openKeys
-$("open-models").onclick = async () => {
-  $("find").value = ""
-  $("models").showModal()
-  drawModels()
-  await loadProviders()
-  if (current) drawModels()
-}
-$("find").oninput = drawModels
-$("level").onchange = () => choose(current.model.model, $("level").value)
-for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close()
-$("add-key").onsubmit = async (event) => {
-  event.preventDefault()
-  if (await changeKeys("/api/keys", { provider: $("provider").value, key: $("key").value })) $("key").value = ""
-}
+// The texts an action can't do without.
+const NEEDS = { say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
-// The secret half of a sign-in waits in this tab until the person is back.
-for (const button of document.querySelectorAll("[data-sign-in]")) {
-  button.onclick = async () => {
-    const provider = button.dataset.signIn
-    $("keys-problem").textContent = ""
-    const res = await post("/api/sign-in", { provider, back: `${location.origin}/signed-in` }).catch(() => null)
-    if (!res?.ok) return ($("keys-problem").textContent = (await res?.text()) || "The server can't be reached")
-    const started = await res.json()
-    sessionStorage.setItem("sign-in", JSON.stringify({ provider, sign_in: started }))
-    if (provider === "openrouter") return location.assign(started.url)
-    $("go").href = started.url
-    $("paste").hidden = false
-    $("address").value = ""
-    $("address").scrollIntoView()
+async function call(to, args) {
+  const [plugin, name] = to.split("/")
+  const missing = plugin === "roam" ? (NEEDS[name] ?? []).filter((one) => typeof args?.[one] !== "string") : []
+  if (missing.length) return { ok: false, value: `${to} needs ${missing.join(" and ")} in its args` }
+  let done
+  try {
+    done = plugin === "roam" ? ((await (ACTIONS[name] ?? (() => ({ ok: false, value: `there is no ${to}` })))(args ?? {})) ?? { ok: true, answer: null }) : await ask(`/api/ask/${plugin}/${name}`, args)
+  } catch (error) {
+    done = { ok: false, value: String(error.message ?? error) }
   }
-}
-async function finishSignIn(address) {
-  const started = JSON.parse(sessionStorage.getItem("sign-in"))
-  if (!started) return ($("keys-problem").textContent = "That sign-in was started in another tab. Start again.")
-  if (!(await changeKeys("/api/signed-in", { ...started, address }))) return
-  sessionStorage.removeItem("sign-in")
-  $("paste").hidden = true
-}
-$("paste").onsubmit = (event) => {
-  event.preventDefault()
-  finishSignIn($("address").value)
+  return done
 }
 
-$("form").onsubmit = async (event) => {
-  event.preventDefault()
-  const text = $("text").value
-  if (!current || !text.trim()) return
-  $("text").value = ""
-  const res = await post(`/api/sessions/${current.id}/say`, { text }).catch(() => null)
-  if (res?.ok) return
-  $("text").value = text // keeps what they wrote
-  add("error", `Not sent: ${(await res?.text()) || "the server can't be reached"}`)
-}
-$("text").onkeydown = (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
-  event.preventDefault()
-  $("form").requestSubmit()
-}
-$("stop").onclick = () => post(`/api/sessions/${current.id}/stop`)
-$("back").onclick = () => (location.hash = "")
-$("new").onclick = () => {
-  $("problem").textContent = ""
-  $("make").showModal()
-}
-$("cancel").onclick = () => $("make").close()
-$("make").firstElementChild.onsubmit = async (event) => {
-  event.preventDefault()
-  const res = await post("/api/sessions", { cwd: $("folder").value.trim() }).catch(() => null)
-  if (!res?.ok) {
-    $("problem").textContent = (await res?.text()) || "The server can't be reached"
-    return
+// ---- Plugins. Each one is swapped by itself, only when its version changed.
+
+let loading = Promise.resolve()
+async function loadPlugins() {
+  const list = await get(safe ? "/api/page/built-in" : "/api/page", null)
+  if (!list) return
+  const gone = [...versions.keys()].filter((name) => !list.some((p) => p.name === name))
+  for (const name of gone) {
+    versions.delete(name)
+    page.remove(name)
   }
-  const made = await res.json()
-  $("make").close()
-  await load()
-  location.hash = made.id
+  const next = await Promise.all(
+    list
+      .filter(({ name, version }) => versions.get(name) !== version)
+      .map(async ({ name, version }) => {
+        const code = await fetch(`/code/${name}/${version}`).catch(() => null)
+        return code?.ok ? { name, version, bytes: await code.arrayBuffer() } : null
+      }),
+  )
+  const got = next.filter(Boolean)
+  for (const { name, version } of got) versions.set(name, version)
+  if (got.length || gone.length) await page.swap(got)
+  await Promise.all(got.flatMap(({ name }) => page.names(`${name}/`).map(load)))
+  // Tells the agent what its change looks like, because it can't see the page.
+  for (const { name, version } of got) if (/^\d/.test(version)) post("/api/drawn", { plugin: name, version, parts: page.drawn(name) }).catch(() => {})
 }
+const pluginsChanged = () => (loading = loading.then(loadPlugins))
 
 onhashchange = show
-loadProviders()
 if (location.hash.startsWith("#signed-in?")) {
   const address = location.href.replace("#signed-in", "")
   history.replaceState(null, "", "/") // the code works once, but it needn't stay in the address bar
-  openKeys().then(() => finishSignIn(address))
+  signIn = { step: "back", url: "", problem: "" }
+  ACTIONS["signed-in"]({ address }).then((done) => setSignIn({ step: "back", problem: done.ok ? "" : done.value }))
 }
 const changes = new EventSource("/api/changes")
 // Also runs after a lost connection, so nothing written meanwhile is missed.
-changes.onopen = async () => {
-  await load()
-  if (current) read(current)
+changes.onopen = () => {
+  refresh()
+  pluginsChanged()
+  for (const name of page.names("")) if (name.includes("/")) load(name)
 }
 changes.onmessage = (event) => {
   const known = sessions.find((s) => s.id === event.data)
-  if (!known || known.title === "New session") load()
+  if (!known || known.title === "New session") refresh()
   if (event.data === current?.id) read(current)
 }
-changes.addEventListener("plugin", load)
+changes.addEventListener("plugin", refresh)
+changes.addEventListener("page", pluginsChanged)
+changes.addEventListener("data", (event) => {
+  for (const name of page.names(`${event.data}/`)) load(name)
+})

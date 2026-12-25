@@ -72,7 +72,7 @@ want "$(log)" survived "the agent outlives a server restart"
 # Apps. The agent makes one, then breaks it in two ways.
 app=$work/data/plugins/counter/main.blood
 # Without Blood in PATH, as in a background service.
-say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin new counter && $PWD/bin/plugin apply counter\"}}"
+say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin app counter && $PWD/bin/plugin apply counter\"}}"
 sleep 12
 key=$(me $url/api/plugins | jq -r '.[0].key')
 page=$url/p/counter/$key/
@@ -95,4 +95,30 @@ want "$(curl -s -X POST "$page")" "crashed" "crash while saving is reported"
 echo 3 > "$work/data/plugin-data/counter/clicks"
 want "$(curl -s "$page")" "Pressed" "a crash while reading falls back to the previous version"
 want "$(status -b "roam=$token" $url/)" 200 "the server survived every crash"
+
+# Plugins. One that is made, used by the page and the agent, and then breaks.
+want "$(me $url/api/page)" '{"name":"chat","version":"b' "the built-in plugins are listed"
+version=$(me $url/api/page | jq -r '.[] | select(.name=="chat").version')
+want "$(me $url/code/chat/$version | head -c 4 | tail -c 3)" asm "a plugin's page code"
+want "$(status $url/code/chat/$version)$(status -X POST $url/api/ask/notes/lines)" 401401 "plugins without a sign-in"
+bin/plugin new notes 2> /dev/null; bin/plugin apply notes 2> /dev/null || { echo "FAIL: the starter does not work"; bin/plugin apply notes; exit 1; }
+want "$(me $url/api/page)" '{"name":"notes","version":"1' "the new plugin is in use"
+curl -sN -b "roam=$token" $url/api/changes > "$work/changes" & hear=$!
+sleep 0.5; : > "$work/changes"
+want "$(me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/add)" added "the page asks its server side"
+say 'RUN {"name":"notes_add","input":{"text":"from the agent"}}'
+sleep 3; kill $hear
+want "$(me -X POST $url/api/ask/notes/lines)" '[{"text":"from the page","done":false},{"text":"from the agent","done":false}]' "the agent has the plugin's tool"
+want "$(tr '\n' ' ' < "$work/changes")" 'event: data data: notes' "open pages hear that the data changed"
+want "$(me -X POST -d '{"text":""}' $url/api/ask/notes/add)" "the line is empty" "a refusal keeps its reason"
+sed -i 's/if method == "about"/if method == "nothing"/' "$work/data/plugins/notes/server/notes.blood"
+want "$(bin/plugin apply notes 2>&1 || true)" "there is no about" "a server side that can't say what it adds"
+want "$(me -X POST $url/api/ask/notes/lines)" "from the page" "the version before it is still in use"
+want "$(bin/plugin edit chat 2>&1)" "$work/data/plugins/chat" "a copy of a built-in plugin"
+bin/plugin apply chat 2> /dev/null
+version=$(me $url/api/page | jq -r '.[] | select(.name=="chat").version')
+want "$version" 1 "the copy is used instead"
+want "$(me $url/api/page/built-in)" '{"name":"chat","version":"b' "the safe page has the built-in one"
+me -X POST -d "{\"plugin\":\"chat\",\"version\":\"$version\",\"error\":\"boom\"}" $url/api/broke
+want "$(me $url/api/page)" '{"name":"chat","version":"b' "one that broke on the page gives way"
 echo "server: ok"

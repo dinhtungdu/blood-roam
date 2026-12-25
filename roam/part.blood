@@ -1,0 +1,122 @@
+/// Parts: the pieces a page is made of. A plugin draws parts into named slots, and a part can have slots of its own.
+///
+/// A plugin's page code keeps nothing between calls. The page holds each part's `state` and hands it back,
+/// so new code can take over while the page is open and nothing the person did is lost.
+namespace roam
+
+/// One part a plugin offers. Parts in a slot are drawn by `order`, then by name.
+/// `replaces` names a part of another plugin, as "plugin/part", that this one is drawn instead of.
+@derive(std.Json)
+pub struct Part {
+    pub name: str
+    pub slot: str
+    pub order: i64 = 100
+    @std.Json(omit_empty: true) pub replaces: str = ""
+    /// The data the part is drawn from: the page's own, such as "sessions", or a plugin's, as "plugin/method".
+    /// The page draws the part again when that data changes.
+    @std.Json(omit_empty: true) pub reads: Vec<str> = []
+}
+
+/// Something the person did. `name` is what the element's `on-click`, `on-input` or `on-submit` says.
+@derive(std.Json)
+pub struct Happened {
+    pub name: str = ""
+    pub value: str = ""
+    /// A form's fields.
+    pub fields: std.Map<str, str> = std.Map.new()
+    /// For the answer to a `Call`: whether it worked, and what came back. A failed one has the reason in `value`.
+    pub ok: bool = true
+    pub answer: std.json.Value = std.json.Value.Null
+}
+
+/// What the page asks: `parts` (which there are), `draw` or `happened`.
+@derive(std.Json)
+pub struct Asked {
+    pub what: str
+    pub part: str = ""
+    /// What the slot's owner gave this part, such as the message to draw.
+    pub given: std.json.Value = std.json.Value.Null
+    /// The data named in `reads`, by name.
+    pub data: std.json.Value = std.json.Value.Null
+    pub state: std.json.Value = std.json.Value.Null
+    pub happened: Happened = Happened {}
+}
+
+/// Something to do outside the part: `to` is "plugin/method" for a plugin's server side, or "roam/action" for the page itself.
+/// With `then`, the part hears how it went as something that happened with that name.
+@derive(std.Json)
+pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
+
+/// A tool a plugin's server side gives the agent. `schema` is the JSON Schema of its input.
+@derive(std.Json)
+pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Value }
+
+/// What a plugin's server side answers to `about`: what it adds to the agent.
+@derive(std.Json)
+pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "" }
+
+@derive(std.Json)
+pub struct Answer {
+    @std.Json(omit_empty: true) pub parts: Vec<Part> = []
+    @std.Json(omit_empty: true) pub html: str = ""
+    /// The new state. None keeps the old one.
+    @std.Json(omit_empty: true) pub state: Option<std.json.Value> = Option.None
+    @std.Json(omit_empty: true) pub calls: Vec<Call> = []
+}
+
+/// Text made safe to put in HTML, also inside a quoted attribute.
+pub fn safe(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Any value as JSON, for `state`, `args` and `given`.
+pub fn json<T: std.Json>(v: T) -> std.json.Value { std.json.Value.parse(std.json.encode(v)) ?? std.json.Value.Null }
+
+/// JSON as a value of a type. None when it has another shape, which `null` has too.
+pub fn from<T: std.Json>(v: std.json.Value) -> Option<T> { (try std.json.decode<T>(v.encode())).ok() }
+
+/// The data a part `reads`, by name. None until the page has it.
+pub fn data<T: std.Json>(a: Asked, name: str) -> Option<T> { from<T>(a.data.get(name) ?? return .None) }
+
+/// The new state, and nothing else.
+pub fn state<T: std.Json>(v: T) -> Answer { Answer { state: .Some(json(v)) } }
+
+/// A place other plugins can draw in. `given` is JSON every part in it gets.
+/// `name` can hold several names with spaces between them. The first one that has parts is used.
+/// `key` tells apart slots with the same name, such as one for each message.
+pub fn slot(name: str, key: str, given: str) -> str {
+    "<roam-slot name=\"${safe(name)}\" key=\"${safe(key)}\" given=\"${safe(given)}\"></roam-slot>"
+}
+
+/// The same, but its parts get the data called `data`, and only they are drawn again when it changes.
+pub fn slot_from(name: str, key: str, data: str) -> str {
+    "<roam-slot name=\"${safe(name)}\" key=\"${safe(key)}\" from=\"${safe(data)}\"></roam-slot>"
+}
+
+/// The part this one is drawn instead of, for a replacement that only adds something around it.
+pub fn built_in(part: str, given: std.json.Value) -> str { slot("part:$part", "", given.encode()) }
+
+/// Runs a plugin's `answer` for the page. `out` gets as much of the answer as fits, and the result is its whole length,
+/// so the page can ask again with more room.
+pub fn serve(input: [u8], mut out: [u8], answer: (Asked) -> Answer) -> u64 {
+    let asked = std.json.decode<Asked>(std.bytes.to_str(input) ?? "") ?? Asked { what: "" }
+    let text = std.json.encode(answer(asked))
+    let bytes = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < bytes.len() && i < out.len() {
+        out[i] = bytes[i]
+        i += 1
+    }
+    bytes.len()
+}
+
+test "text can't break out of an attribute or become a tag" {
+    assert safe("<a href=\"x\">&") == "&lt;a href=&quot;x&quot;&gt;&amp;"
+    assert slot("chat.message", "\"><script>", "{\"a\":1}") == "<roam-slot name=\"chat.message\" key=\"&quot;&gt;&lt;script&gt;\" given=\"{&quot;a&quot;:1}\"></roam-slot>"
+}
+
+test "an answer that doesn't fit reports the room it needs" {
+    let small: [u8; 4] = [0; 4]
+    let need = serve(std.bytes.of_str("{\"what\":\"draw\",\"part\":\"p\"}"), mut small, { a => Answer { html: "<b>${a.part}</b>" } })
+    assert need == "{\"html\":\"<b>p</b>\"}".len() && small[0] == '{'
+}

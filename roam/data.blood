@@ -1,0 +1,61 @@
+/// The page's own data, as parts get it with `data` and `from`.
+namespace roam
+
+/// "place": what the address asks for. `kind` is session, app, view, or empty for the start.
+@derive(std.Json)
+pub struct Place { pub kind: str = "", pub name: str = "" }
+
+/// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `model`, `level` and `busy`.
+@derive(std.Json)
+pub struct Session {
+    pub id: str
+    pub title: str
+    pub cwd: str = ""
+    pub created: i64 = 0
+    /// "provider/model".
+    pub model: str = ""
+    /// How much the model thinks.
+    pub level: str = ""
+    /// Whether the agent is working.
+    pub busy: bool = false
+}
+
+/// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
+@derive(std.Json)
+pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "" }
+
+/// `kind` is user, reply, thinking, tool, note or error.
+@derive(std.Json)
+pub struct Item {
+    pub key: str
+    pub kind: str
+    pub session: str = ""
+    /// What was said. For a tool, what it answered.
+    pub text: str = ""
+    /// Whether more of it is still coming. For a tool, whether it is still running.
+    pub live: bool = false
+    pub tool: str = ""
+    pub input: std.json.Value = std.json.Value.Null
+    pub failed: bool = false
+    pub images: Vec<str> = []
+}
+
+/// "apps" is a list of these.
+@derive(std.Json)
+pub struct App { pub name: str, pub key: str, pub live: str }
+
+/// `input` and `output` are dollars per million tokens.
+@derive(std.Json)
+pub struct Model { pub id: str, pub name: str, pub levels: Vec<str>, pub input: f64, pub output: f64 }
+
+/// "providers" is a list of these. `key` is saved, environment or none.
+@derive(std.Json)
+pub struct Provider { pub id: str, pub key: str, pub models: Vec<Model> }
+
+/// "sign-in": a sign-in that is under way. `step` is paste when the person must paste an address, and back when they came back.
+@derive(std.Json)
+pub struct SignIn { pub step: str = "", pub url: str = "", pub problem: str = "" }
+
+/// "now": the time, once a second. `offset` is what to add for the person's own clock, in minutes.
+@derive(std.Json)
+pub struct Now { pub ms: i64, pub offset: i64 }

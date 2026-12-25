@@ -1,0 +1,43 @@
+/// The box to write in. What is written there is this part's state, one for each session.
+namespace composer.page
+
+@derive(std.Json)
+struct Draft { pub text: str = "", pub sending: str = "", pub problem: str = "" }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "composer", slot: "composer", reads: ["session"] }] } }
+    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    let d = roam.from<Draft>(a.state) ?? Draft {}
+    if a.what == "happened" { return happened(a.happened, s, d) }
+    let problem = if d.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
+    let stop = if s.busy { "<button type=\"button\" on-click=\"stop\">Stop</button>" } else { "" }
+    roam.Answer { html: """
+<form class="composer" on-submit="send">
+<textarea name="text" rows="1" placeholder="Ask Pi to do something" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" enter-sends></textarea>
+${roam.slot("composer.controls", "", "null")}$stop<button class="primary">Send</button>
+</form>$problem${roam.slot("composer.below", "", "null")}
+""".trim() }
+}
+
+fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
+    if h.name == "typed" { return roam.state(Draft { text: h.value.clone() }) }
+    if h.name == "stop" { return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { session: s.id.clone() }) }] } }
+    if h.name == "sent" {
+        // What they wrote comes back when it wasn't sent.
+        if h.ok { return roam.Answer {} }
+        return roam.state(Draft { text: if d.text.is_empty() { d.sending.clone() } else { d.text.clone() }, problem: h.value.clone() })
+    }
+    if d.text.trim().is_empty() { return roam.Answer {} }
+    let out = roam.state(Draft { sending: d.text.clone() })
+    out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { session: s.id.clone(), text: d.text.clone() }), then: "sent" }]
+    out
+}
+
+@derive(std.Json)
+struct Stop { pub session: str }
+
+@derive(std.Json)
+struct Say { pub session: str, pub text: str }
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

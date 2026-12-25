@@ -1,0 +1,277 @@
+// The page's core. It knows nothing about chats or sessions: plugins draw everything, in slots.
+// A plugin's code is WebAssembly built from Blood. It keeps nothing itself, so the core can swap it while the page is open.
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+// Turns a build into a function that asks it something. A crash can leave its memory broken, so the next call gets a fresh copy.
+async function load(bytes) {
+  const code = await WebAssembly.compile(bytes)
+  let e
+  const start = () => {
+    e = new WebAssembly.Instance(code).exports
+    e.__wasm_call_ctors?.()
+  }
+  start()
+  return (question) => {
+    const text = encoder.encode(JSON.stringify(question))
+    try {
+      for (let room = 65536; ; ) {
+        const from = e.blood_alloc(text.length, 16) >>> 0
+        const to = e.blood_alloc(room, 16) >>> 0
+        if (!from || !to) throw new Error("the plugin is out of memory")
+        new Uint8Array(e.memory.buffer).set(text, from)
+        const size = Number(e.part(from, text.length, to, room))
+        const answer = size <= room ? decoder.decode(new Uint8Array(e.memory.buffer, to, size)) : null
+        e.blood_free(from, text.length)
+        e.blood_free(to, room)
+        if (answer !== null) return JSON.parse(answer)
+        room = size
+      }
+    } catch (error) {
+      start()
+      throw error
+    }
+  }
+}
+
+// What the person sees of these is a property, which stops following the attribute once they touched the field.
+function follow(el, name, value) {
+  if (name === "value" && el.value !== undefined && el.value !== value) el.value = value ?? ""
+  if (name === "selected") el.selected = value !== null
+  if (name === "checked") el.checked = value !== null
+}
+
+// What tells an element apart from its neighbors. A slot is known by its name too.
+const keyOf = (n) => n.id || (n.nodeName === "ROAM-SLOT" ? `${n.getAttribute("name")}:${n.getAttribute("key")}` : n.getAttribute?.("key")) || ""
+
+// Changes `old` into `next` and keeps what is the same, so focus, scrolling and what the person typed stay.
+// A slot belongs to other plugins: only its attributes change here.
+function morph(old, next) {
+  const keyed = new Map([...old.childNodes].filter(keyOf).map((n) => [n.nodeName + keyOf(n), n]))
+  let at = old.firstChild
+  for (const n of [...next.childNodes]) {
+    const key = keyOf(n)
+    let o = key ? keyed.get(n.nodeName + key) : at
+    if (!o || o.nodeName !== n.nodeName || (!key && keyOf(o))) {
+      old.insertBefore(n, at)
+      continue
+    }
+    if (o === at) at = at.nextSibling
+    else old.insertBefore(o, at)
+    if (n.nodeType !== 1) {
+      if (o.data !== n.data) o.data = n.data
+      continue
+    }
+    if (o.nodeName !== "ROAM-SLOT") morph(o, n)
+    // Whether a box or dialog is open is the person's choice once it is there.
+    const kept = (name) => name === "open" && (o.nodeName === "DETAILS" || o.nodeName === "DIALOG")
+    for (const { name } of [...o.attributes]) {
+      if (n.hasAttribute(name) || kept(name)) continue
+      o.removeAttribute(name)
+      follow(o, name, null)
+    }
+    for (const { name, value } of n.attributes) {
+      if (o.getAttribute(name) === value || kept(name)) continue
+      o.setAttribute(name, value)
+      follow(o, name, value)
+    }
+  }
+  while (at) {
+    const gone = at
+    at = at.nextSibling
+    gone.remove()
+  }
+}
+
+const DEEPEST = 60 // boxes inside each other. More than this means a part draws itself.
+
+// `call(to, args)` does what a part asks for outside it and answers { ok, answer } or { ok: false, value }.
+// `need(name)` is asked once for data that a part reads and the page doesn't have yet.
+// `report(plugin, error)` tells the server what broke, so the agent can read it.
+export function createPage(root, { call, need, report, saved }) {
+  const plugins = new Map() // name -> { ask, version, parts }
+  const states = new Map(saved) // place of a part -> its state. It outlives the part's code.
+  const data = {}
+  const asked = new Set()
+  let slots = new Map() // name of a slot -> its parts in order
+  let byName = new Map() // "plugin/part" -> the part
+
+  // Leaves out the parts another plugin replaces. A replacement stands where the replaced part did.
+  function arrange() {
+    const all = [...plugins].flatMap(([plugin, p]) => p.parts.map((part) => ({ ...part, plugin, full: `${plugin}/${part.name}` })))
+    byName = new Map(all.map((p) => [p.full, p]))
+    const replaced = new Set(all.filter((p) => p.replaces !== p.full && byName.has(p.replaces)).map((p) => p.replaces))
+    const place = (p) => byName.get(p.replaces) ?? p
+    const kept = all.filter((p) => !replaced.has(p.full)).sort((a, b) => place(a).order - place(b).order || (a.full < b.full ? -1 : 1))
+    slots = Map.groupBy(kept, (p) => place(p).slot)
+  }
+
+  // "part:plugin/part" is that very part, also when it is replaced.
+  function partsIn(names) {
+    for (const name of names.split(" ")) {
+      const parts = name.startsWith("part:") ? [byName.get(name.slice(5))].filter(Boolean) : slots.get(name)
+      if (parts?.length) return parts
+    }
+    return []
+  }
+
+  function givenTo(box) {
+    const from = box.parentNode.getAttribute("from")
+    return from ? (data[from] ?? null) : JSON.parse(box.parentNode.getAttribute("given") || "null")
+  }
+
+  function question(part, box, rest) {
+    for (const name of part.reads ?? []) {
+      if (name in data || asked.has(name)) continue
+      asked.add(name)
+      need(name)
+    }
+    const known = (part.reads ?? []).filter((name) => name in data)
+    return { part: part.name, given: box.given, data: Object.fromEntries(known.map((name) => [name, data[name]])), state: states.get(box.place) ?? null, ...rest }
+  }
+
+  function draw(box) {
+    const next = document.createElement("template")
+    box.given = givenTo(box)
+    try {
+      next.innerHTML = plugins.get(box.entry.plugin).ask(question(box.entry, box, { what: "draw" })).html ?? ""
+    } catch (error) {
+      report(box.entry.plugin, error)
+      next.innerHTML = `<p class="error" role="alert"></p>`
+      next.content.firstChild.textContent = `${box.entry.full} crashed. The rest of the page still works.`
+    }
+    for (const el of next.content.querySelectorAll("textarea[value]")) el.value = el.getAttribute("value")
+    morph(box, next.content)
+    for (const slot of box.querySelectorAll("roam-slot")) if (slot.closest("roam-part") === box) fill(slot)
+  }
+
+  function fill(slot) {
+    const parts = partsIn(slot.getAttribute("name"))
+    const outer = slot.closest("roam-part")
+    if (outer?.depth > DEEPEST) return report(outer.entry.plugin, `${outer.entry.full} draws itself without end`)
+    const old = new Map([...slot.children].map((box) => [box.entry.full, box]))
+    const path = `${outer?.place ?? ""}>${slot.getAttribute("name")}:${slot.getAttribute("key") ?? ""}`
+    const boxes = parts.map((part) => {
+      const box = old.get(part.full) ?? document.createElement("roam-part")
+      box.entry = part
+      box.place = `${path}/${part.full}`
+      box.depth = (outer?.depth ?? 0) + 1
+      return box
+    })
+    for (const [i, box] of boxes.entries()) if (slot.children[i] !== box) slot.insertBefore(box, slot.children[i] ?? null)
+    while (slot.children.length > boxes.length) slot.lastChild.remove()
+    const given = `${slot.getAttribute("given")} ${slot.getAttribute("from")}`
+    for (const box of boxes) {
+      const seen = `${plugins.get(box.entry.plugin).version} ${given}`
+      if (box.seen === seen) for (const inner of box.querySelectorAll("roam-slot")) inner.closest("roam-part") === box && fill(inner)
+      else {
+        box.seen = seen
+        draw(box)
+      }
+    }
+  }
+
+  const boxes = () => [...root.querySelectorAll("roam-part")]
+
+  // What only the browser can do once everything is drawn.
+  function settle() {
+    for (const dialog of root.querySelectorAll("dialog")) {
+      // One in a hidden place would block the page without being seen.
+      let around = dialog.parentElement
+      while (getComputedStyle(around).display === "contents") around = around.parentElement
+      if (around.checkVisibility() !== dialog.open) dialog.open ? dialog.close() : dialog.showModal()
+    }
+    for (const el of root.querySelectorAll("[keep-end]")) if (!el.away) el.scrollTop = el.scrollHeight
+  }
+  root.addEventListener("scroll", ({ target: el }) => (el.away = el.scrollHeight - el.scrollTop - el.clientHeight > 80), true)
+  root.addEventListener("load", settle, true) // a picture gets its height late
+  addEventListener("resize", settle)
+
+  function happened(box, what) {
+    let answer
+    try {
+      answer = plugins.get(box.entry.plugin).ask(question(box.entry, box, { what: "happened", happened: what }))
+    } catch (error) {
+      return report(box.entry.plugin, error)
+    }
+    if ("state" in answer) {
+      states.set(box.place, answer.state)
+      if (box.isConnected) draw(box)
+      settle()
+    }
+    for (const one of answer.calls ?? []) {
+      call(one.to, one.args).then((result) => {
+        if (one.then && plugins.has(box.entry.plugin)) happened(box, { name: one.then, ...result })
+        else if (!result.ok) setData({ problem: result.value })
+      })
+    }
+  }
+  function heard(event, kind) {
+    const el = event.target.closest?.(`[on-${kind}]`)
+    const box = el?.closest("roam-part")
+    if (!box) return
+    if (kind === "submit") event.preventDefault()
+    const fields = kind === "submit" ? Object.fromEntries([...new FormData(el)].filter(([, v]) => typeof v === "string")) : {}
+    happened(box, { name: el.getAttribute(`on-${kind}`), value: el.getAttribute("data-value") ?? String(el.value ?? ""), fields })
+  }
+  // A dialog tells only itself that it closed, so that is caught on the way down.
+  for (const kind of ["click", "input", "change", "submit", "close"]) root.addEventListener(kind, (event) => heard(event, kind), kind === "close")
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends")) return
+    event.preventDefault()
+    event.target.form.requestSubmit()
+  })
+
+  // Takes a change to several pieces of data at once and draws each part that uses one of them, once.
+  function setData(changes) {
+    Object.assign(data, changes)
+    for (const box of boxes()) {
+      if (box.isConnected && (box.parentNode.getAttribute("from") in changes || box.entry.reads?.some((name) => name in changes))) draw(box)
+    }
+    settle()
+  }
+
+  return {
+    states,
+    setData,
+    // Puts new code in: a list of { name, version, bytes }. Each must first draw every one of its parts that is on the page now.
+    // When one can't, its old code stays.
+    async swap(list) {
+      for (const { name, version, bytes } of list) {
+        try {
+          const ask = await load(bytes)
+          const parts = ask({ what: "parts" }).parts ?? []
+          for (const box of boxes()) {
+            const part = box.entry.plugin === name && parts.find((p) => p.name === box.entry.name)
+            if (part) ask(question(part, box, { what: "draw" }))
+          }
+          plugins.set(name, { ask, version, parts })
+        } catch (error) {
+          report(name, error)
+        }
+      }
+      arrange()
+      fill(root)
+      settle()
+    },
+    remove(name) {
+      plugins.delete(name)
+    },
+    // What each part of a plugin looks like on the page now, without what others drew in it: { "part": html or null }.
+    drawn(plugin) {
+      const out = {}
+      for (const { name } of plugins.get(plugin)?.parts ?? []) {
+        const copy = boxes().find((box) => box.entry.plugin === plugin && box.entry.name === name)?.cloneNode(true)
+        for (const el of copy?.querySelectorAll("roam-slot, style") ?? []) el.replaceChildren()
+        out[name] = copy ? copy.innerHTML.trim() : null
+      }
+      return out
+    },
+    // The data in use whose name starts like this.
+    names: (start) => [...asked].filter((name) => name.startsWith(start)),
+    forget(start) {
+      for (const name of Object.keys(data)) if (name.startsWith(start)) delete data[name]
+    },
+  }
+}

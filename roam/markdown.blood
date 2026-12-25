@@ -1,0 +1,375 @@
+/// Markdown as models write it, turned into HTML. Everything that isn't Markdown is made safe, HTML too.
+namespace roam
+
+/// How many times `c` stands at `at` and right after it.
+priv fn run(s: str, at: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while at + n < s.len() && s.byte(at + n) == c { n += 1 }
+    n
+}
+
+priv fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 128 }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' }
+
+/// Whether an address may become a link. Others, such as `javascript:`, stay text.
+priv fn may_link(url: str) -> bool {
+    for start in ["https://", "http://", "mailto:"] { if url.starts_with(start) { return true } }
+    false
+}
+
+priv fn link(url: str, html: str) -> str { "<a href=\"${safe(url)}\" target=\"_blank\" rel=\"noopener noreferrer\">$html</a>" }
+
+/// Where a mark of `n` times `c` closes, at or after `from`. Code between them is skipped.
+priv fn closing(s: str, from: u64, c: u8, n: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '`' {
+            let ticks = run(s, i, '`')
+            i = (code_end(s, i + ticks, ticks) ?? i) + ticks
+            continue
+        }
+        if b == c {
+            let here = run(s, i, c)
+            let ends_word = c != '_' || i + here >= s.len() || !is_word(s.byte(i + here))
+            if here >= n && (n == 2 || here != 2) && i > from && !is_space(s.byte(i - 1)) && ends_word { return .Some(i + here - n) }
+            i += here
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Where code that began with `n` backticks ends.
+priv fn code_end(s: str, from: u64, n: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        let here = run(s, i, '`')
+        if here == n { return .Some(i) }
+        i += if here == 0 { 1 } else { here }
+    }
+    .None
+}
+
+/// Where the bracket that opened just before `from` closes.
+priv fn bracket_end(s: str, from: u64, open: u8, close: u8) -> Option<u64> {
+    let depth: u64 = 0
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' { i += 1 } else if b == open { depth += 1 } else if b == close {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Where an address without marks around it ends. A full stop or bracket after it isn't part of it.
+priv fn address_end(s: str, from: u64) -> u64 {
+    let end = from
+    while end < s.len() && !is_space(s.byte(end)) && s.byte(end) != '<' && s.byte(end) != '`' && s.byte(end) != '*' { end += 1 }
+    while end > from {
+        let last = s.byte(end - 1)
+        let trims = last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' || last == '"' || last == '\'' || (last == ')' && !s[from..end].contains("("))
+        if !trims { break }
+        end -= 1
+    }
+    end
+}
+
+/// The marks inside a line: code, bold, italic, struck out and links.
+pub fn inline(s: str) -> str {
+    let out = ""
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        // What stands here as HTML, and where the text goes on after it.
+        let html = ""
+        let next = i
+        if b == '\\' && i + 1 < s.len() && !is_word(s.byte(i + 1)) && !is_space(s.byte(i + 1)) {
+            html = safe(s[i + 1..i + 2].clone())
+            next = i + 2
+        } else if b == '\\' && i + 1 < s.len() && s.byte(i + 1) == '\n' || b == ' ' && std.text.matches_at(s, i, "  \n") {
+            html = "<br>"
+            next = i + if b == ' ' { 3 } else { 2 }
+        } else if b == '`' {
+            let n = run(s, i, '`')
+            if code_end(s, i + n, n) is .Some(end) {
+                html = "<code>${safe(s[i + n..end].trim())}</code>"
+                next = end + n
+            } else { i += n - 1 }
+        } else if b == '[' || b == '!' && i + 1 < s.len() && s.byte(i + 1) == '[' {
+            // A picture from elsewhere becomes a link, so reading a reply tells no other site about it.
+            let from = i + if b == '!' { 2 } else { 1 }
+            if bracket_end(s, from, '[', ']') is .Some(end) {
+                if end + 1 < s.len() && s.byte(end + 1) == '(' && bracket_end(s, end + 2, '(', ')') is .Some(close) {
+                    let url = std.text.split_whitespace(s[end + 2..close]).get_cloned(0) ?? ""
+                    if may_link(url) {
+                        html = link(url, inline(s[from..end]))
+                        next = close + 1
+                    }
+                }
+            }
+        } else if b == '<' || b == 'h' && (i == 0 || !is_word(s.byte(i - 1))) {
+            let from = if b == '<' { i + 1 } else { i }
+            if std.text.matches_at(s, from, "https://") || std.text.matches_at(s, from, "http://") {
+                if b == 'h' {
+                    next = address_end(s, i)
+                    html = link(s[i..next].clone(), safe(s[i..next].clone()))
+                } else if std.text.find_byte_from(s, from, { c => c == '>' || is_space(c) }) is .Some(end) {
+                    if s.byte(end) == '>' {
+                        html = link(s[from..end].clone(), safe(s[from..end].clone()))
+                        next = end + 1
+                    }
+                }
+            }
+        } else if b == '*' || b == '_' || b == '~' {
+            let here = run(s, i, b)
+            let n = if here >= 2 { 2 } else { 1 }
+            let opens = i + n < s.len() && !is_space(s.byte(i + n)) && (b != '~' || n == 2) && (b != '_' || i == 0 || !is_word(s.byte(i - 1)))
+            if opens && closing(s, i + n, b, n) is .Some(end) {
+                let tag = if b == '~' { "del" } else if n == 2 { "strong" } else { "em" }
+                html = "<$tag>${inline(s[i + n..end])}</$tag>"
+                next = end + n
+            } else { i += here - 1 }
+        }
+        if next > i {
+            out.push(safe(s[plain..i].clone()))
+            out.push(html)
+            plain = next
+            i = next
+        } else { i += 1 }
+    }
+    if plain < s.len() { out.push(safe(s[plain..s.len()].clone())) }
+    out
+}
+
+priv fn indent(line: str) -> u64 { run(line, 0, ' ') }
+
+/// Where the text of a list item starts, or none when the line isn't one. The flag tells a numbered one.
+priv fn item_start(line: str) -> Option<(u64, bool)> {
+    let at = indent(line)
+    if at >= line.len() { return .None }
+    let b = line.byte(at)
+    let end = at + 1
+    let numbered = b >= '0' && b <= '9'
+    if numbered {
+        while end < line.len() && line.byte(end) >= '0' && line.byte(end) <= '9' { end += 1 }
+        if end >= line.len() || end - at > 9 || line.byte(end) != '.' && line.byte(end) != ')' { return .None }
+        end += 1
+    } else if b != '-' && b != '*' && b != '+' { return .None }
+    if end == line.len() { return .Some((end, numbered)) }
+    if line.byte(end) != ' ' { return .None }
+    .Some((end + 1, numbered))
+}
+
+priv fn is_rule(line: str) -> bool {
+    let bare = line.replace(" ", "")
+    bare.len() >= 3 && (bare.byte(0) == '-' || bare.byte(0) == '*' || bare.byte(0) == '_') && run(bare, 0, bare.byte(0)) == bare.len()
+}
+
+priv fn heading(line: str) -> u64 {
+    let n = run(line, 0, '#')
+    if n >= 1 && n <= 6 && (line.len() == n || line.byte(n) == ' ') { n } else { 0 }
+}
+
+/// The length of the mark that opens or closes a block of code.
+priv fn fence(line: str) -> u64 {
+    let t = line.trim()
+    if t.is_empty() { return 0 }
+    let n = run(t, 0, t.byte(0))
+    if n >= 3 && (t.byte(0) == '`' && !t[n..t.len()].contains("`") || t.byte(0) == '~') { n } else { 0 }
+}
+
+priv fn cells(line: str) -> Vec<str> {
+    let t = line.trim()
+    if t.starts_with("|") { t = t[1..t.len()].clone() }
+    if t.ends_with("|") && !t.ends_with("\\|") { t = t[0..t.len() - 1].clone() }
+    let out: Vec<str> = []
+    // The two halves of an escaped bar belong together again.
+    for part in t.replace("\\|", "\u{1}").split("|") { out.push(part.replace("\u{1}", "|").trim()) }
+    out
+}
+
+/// How a table's columns are aligned, or none when the line isn't the one under a table's head.
+priv fn columns(line: str) -> Option<Vec<str>> {
+    if !line.contains("-") || !line.contains("|") { return .None }
+    let out: Vec<str> = []
+    for c in cells(line) {
+        let dashes = c.replace(":", "")
+        if dashes.is_empty() || run(dashes, 0, '-') != dashes.len() { return .None }
+        out.push(if c.starts_with(":") && c.ends_with(":") { " class=\"center\"" } else if c.ends_with(":") { " class=\"end\"" } else { "" })
+    }
+    .Some(out)
+}
+
+priv fn row(line: str, tag: str, align: [str]) -> str {
+    let out = "<tr>"
+    let all = cells(line)
+    let i: u64 = 0
+    while i < align.len() {
+        out.push("<$tag${align[i]}>${inline(all.get_cloned(i) ?? "")}</$tag>")
+        i += 1
+    }
+    "$out</tr>"
+}
+
+priv fn starts_block(line: str) -> bool {
+    heading(line) > 0 || fence(line) > 0 || is_rule(line) || line.trim().starts_with(">") || item_start(line).is_some()
+}
+
+/// `tight` leaves out the paragraph marks, as in a list without empty lines.
+priv fn blocks(lines: [str], tight: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if line.trim().is_empty() {
+            i += 1
+            continue
+        }
+        let marks = fence(line)
+        if marks > 0 {
+            let mark = line.trim().byte(0)
+            let before = indent(line)
+            let code: Vec<str> = []
+            i += 1
+            while i < lines.len() {
+                let t = lines[i].trim()
+                if t.len() >= marks && run(t, 0, mark) == t.len() { break }
+                let cut = if indent(lines[i]) < before { indent(lines[i]) } else { before }
+                code.push(lines[i][cut..lines[i].len()].clone())
+                i += 1
+            }
+            i += 1
+            out.push("<pre><code>${safe(std.text.join(code, "\n"))}</code></pre>")
+            continue
+        }
+        let level = heading(line)
+        if level > 0 {
+            out.push("<h$level>${inline(line[level..line.len()].trim())}</h$level>")
+            i += 1
+            continue
+        }
+        if is_rule(line) {
+            out.push("<hr>")
+            i += 1
+            continue
+        }
+        if line.trim().starts_with(">") {
+            let inner: Vec<str> = []
+            while i < lines.len() && lines[i].trim().starts_with(">") {
+                let t = lines[i].trim()
+                let after: u64 = if t.starts_with("> ") { 2 } else { 1 }
+                inner.push(t[after..t.len()].clone())
+                i += 1
+            }
+            out.push("<blockquote>${blocks(inner, false)}</blockquote>")
+            continue
+        }
+        if item_start(line) is .Some(first) {
+            let (_, numbered) = first
+            let items: Vec<Vec<str>> = []
+            let loose = false
+            let base = indent(line)
+            let from: u64 = 0
+            while i < lines.len() {
+                let now = lines[i].clone()
+                if now.trim().is_empty() {
+                    // An empty line belongs to the list only when the list goes on after it.
+                    let after = i
+                    while after < lines.len() && lines[after].trim().is_empty() { after += 1 }
+                    if after == lines.len() || indent(lines[after]) <= base && item_start(lines[after]).is_none() { break }
+                    loose = true
+                    items[items.len() - 1].push("")
+                    i = after
+                    continue
+                }
+                let here = item_start(now)
+                if here is .Some(h) && (indent(now) < from || items.is_empty()) && !is_rule(now) {
+                    let (start, also_numbered) = h
+                    if also_numbered != numbered || indent(now) < base { break }
+                    from = start
+                    items.push([now[start..now.len()].clone()])
+                } else {
+                    if indent(now) < from && (starts_block(now) || lines[i - 1].trim().is_empty()) { break }
+                    let cut = if indent(now) < from { indent(now) } else { from }
+                    items[items.len() - 1].push(now[cut..now.len()].clone())
+                }
+                i += 1
+            }
+            let tag = if numbered { "ol" } else { "ul" }
+            let digits = line.trim()
+            let start = if numbered { digits[0..std.text.skip_bytes(digits, 0, { c => c >= '0' && c <= '9' })].clone() } else { "1" }
+            out.push(if start == "1" { "<$tag>" } else { "<$tag start=\"$start\">" })
+            for item in items { out.push("<li>${blocks(item, !loose)}</li>") }
+            out.push("</$tag>")
+            continue
+        }
+        if line.contains("|") && i + 1 < lines.len() && columns(lines[i + 1]) is .Some(align) {
+            out.push("<div class=\"table\"><table>${row(line, "th", align)}")
+            i += 2
+            while i < lines.len() && lines[i].contains("|") {
+                out.push(row(lines[i], "td", align))
+                i += 1
+            }
+            out.push("</table></div>")
+            continue
+        }
+        let words: Vec<str> = [line.trim_start()]
+        i += 1
+        while i < lines.len() && !lines[i].trim().is_empty() && !starts_block(lines[i]) {
+            words.push(lines[i].trim_start())
+            i += 1
+        }
+        let html = inline(std.text.join(words, "\n").trim())
+        out.push(if tight { html } else { "<p>$html</p>" })
+    }
+    out
+}
+
+pub fn markdown(text: str) -> str { blocks(text.replace("\r\n", "\n").replace("\t", "    ").split("\n"), false) }
+
+test "marks inside a line" {
+    assert inline("a **b *c*** `x<y` ~~d~~") == "a <strong>b <em>c</em></strong> <code>x&lt;y</code> <del>d</del>"
+    assert inline("2 * 3 * 4, snake_case_name, 5*") == "2 * 3 * 4, snake_case_name, 5*"
+    assert inline("é \\*no\\* `` a`b ``") == "é *no* <code>a`b</code>"
+    assert inline("an **open mark") == "an **open mark"
+}
+
+priv fn to(url: str, text: str) -> str { "<a href=\"$url\" target=\"_blank\" rel=\"noopener noreferrer\">$text</a>" }
+
+test "only web and mail addresses become links, and HTML stays text" {
+    assert inline("[a](https://x.y/(z)) see http://q.r.") == "${to("https://x.y/(z)", "a")} see ${to("http://q.r", "http://q.r")}."
+    assert inline("[a](javascript:alert(1))") == "[a](javascript:alert(1))"
+    assert inline("<img src=x onerror=alert(1)>") == "&lt;img src=x onerror=alert(1)&gt;"
+    assert inline("[a](https://x\"onclick=1)") == to("https://x&quot;onclick=1", "a")
+}
+
+test "headings, paragraphs, code and quotes" {
+    assert markdown("# T\n\none\ntwo\n\n---") == "<h1>T</h1><p>one\ntwo</p><hr>"
+    assert markdown("```blood\nlet a = \"<b>\"\n\n# no\n```\nend") == "<pre><code>let a = &quot;&lt;b&gt;&quot;\n\n# no</code></pre><p>end</p>"
+    assert markdown("```\nstill coming") == "<pre><code>still coming</code></pre>"
+    assert markdown("> a\n> - b") == "<blockquote><p>a</p><ul><li>b</li></ul></blockquote>"
+}
+
+test "lists" {
+    assert markdown("- a\n  - b\n- c\n\nend") == "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul><p>end</p>"
+    assert markdown("3. a\n4. b\n   ```\n   x\n   ```") == "<ol start=\"3\"><li>a</li><li>b<pre><code>x</code></pre></li></ol>"
+    assert markdown("- a\n\n- b") == "<ul><li><p>a</p></li><li><p>b</p></li></ul>"
+    assert markdown("text\n1. a\n- b") == "<p>text</p><ol><li>a</li></ol><ul><li>b</li></ul>"
+}
+
+test "a table keeps its columns even when a row is short" {
+    assert markdown("| a | b |\n|---|--:|\n| 1 \\| 2 |\nend") == "<div class=\"table\"><table><tr><th>a</th><th class=\"end\">b</th></tr><tr><td>1 | 2</td><td class=\"end\"></td></tr></table></div><p>end</p>"
+    assert markdown("a | b\nc") == "<p>a | b\nc</p>"
+}

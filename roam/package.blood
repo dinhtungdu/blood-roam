@@ -1,0 +1,5 @@
+/// What every plugin's page code uses. It needs nothing from the system, so it also runs in the browser.
+Package {
+    name: "roam"
+    caps: []
+}

@@ -1,0 +1,228 @@
+/// Plugins that change Roam itself. A plugin is a folder with up to two Blood programs:
+/// `page` draws parts of the page and runs in the browser, and `server` does what the page can't and gives the agent tools.
+///
+/// Built-in ones ship in `HOME/plugins`, and the person's own are in `ROOT/plugins`.
+/// An own plugin with a built-in's name is used instead of it, so any part of the page can be changed.
+///
+/// `ROOT/builds/NAME` holds the builds, `VERSION.wasm` and `VERSION.server`. `live` names the version in use and `previous` the one before it.
+/// `problem` says what broke on the page, and `drawn` what the page made of the version in use.
+/// `ROOT/plugin-data/NAME` is the folder the server program runs in. The page hears when a file in it changes.
+/// Built-in plugins are built ahead, to `HOME/bin/page/NAME.wasm`.
+namespace plugin
+
+@derive(std.Json)
+pub struct PagePlugin {
+    pub name: str
+    /// Changes with every build, so a page knows when to fetch the code again.
+    pub version: str
+    /// Whether it is the person's own.
+    pub own: bool
+}
+
+/// Copies every file of a folder, with the folders in it. Each file goes through `change`.
+priv fn copy_tree(from: str, to: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for f in std.sys.Fs.list(from)? {
+        let target = "$to/${f.name.replace("starter", name)}"
+        if std.sys.Fs.stat("$from/${f.name}")?.kind is std.sys.FileKind.Dir { copy_tree("$from/${f.name}", target, name)? } else {
+            // A file that isn't text is copied as it is.
+            let text: Option<str> = try std.sys.Fs.read_text("$from/${f.name}")
+            if text is .Some(t) { std.sys.write_text(target, t.replace("starter", name))? } else { let _ = std.sys.Fs.copy_file("$from/${f.name}", target)? }
+        }
+    }
+}
+
+/// Makes a plugin that works from the start: a view of its own, a server side that keeps notes, and a tool for the agent.
+pub fn create(root: str, home: str, name: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if !is_name(name) { fail Refused { message: "a plugin's name is 1 to 40 lowercase letters" } }
+    let to = "$root/plugins/$name"
+    if std.sys.Fs.exists(to)? { fail Refused { message: "$to already exists" } }
+    if std.sys.Fs.exists("$home/plugins/$name")? { fail Refused { message: "$name is a built-in plugin. To change it, run: plugin edit $name" } }
+    copy_tree("$home/starter", to, name)?
+    to
+}
+
+/// Makes the person's own copy of a built-in plugin, to change. Answers where it is.
+pub fn edit(root: str, home: str, name: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if !is_name(name) || !std.sys.Fs.exists("$home/plugins/$name")? { fail Refused { message: "there is no built-in plugin named $name" } }
+    let to = "$root/plugins/$name"
+    if !std.sys.Fs.exists(to)? { copy_tree("$home/plugins/$name", to, "starter")? }
+    to
+}
+
+/// Whether a plugin has a part that changes Roam, and isn't an app.
+pub fn changes_roam(root: str, name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    is_name(name) && (std.sys.Fs.exists("$root/plugins/$name/page")? || std.sys.Fs.exists("$root/plugins/$name/server")?)
+}
+
+/// Runs a server program and answers what it printed. What it says on stderr is the reason when it fails.
+priv fn run_server(root: str, name: str, program: str, args: [str], input: [u8], seconds: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/plugin-data/$name")?
+    let out = call(program, "$root/plugin-data/$name", args, input, seconds)?
+    if out.status is std.sys.Exit.Code { code: 0 } { return out.stdout.clone() }
+    let why = if out.timed_out { "it took longer than $seconds seconds" } else { out.stderr.trim() }
+    fail Refused { message: if why.is_empty() { "$name failed without a reason" } else { why.clone() } }
+}
+
+/// Asks a plugin's server side for something. `about` is only for Roam itself.
+pub fn ask(root: str, name: str, args: [str], input: [u8], seconds: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let live = if is_name(name) { std.sys.Fs.read_text("$root/builds/$name/live") ?? "" } else { "" }
+    if live.is_empty() || !std.sys.Fs.exists("$root/builds/$name/$live.server")? { fail Refused { message: "no plugin named $name with a server side is in use" } }
+    run_server(root, name, "$root/builds/$name/$live.server", args, input, seconds)?
+}
+
+/// What each plugin adds to the agent, by the plugin's name.
+pub fn additions(root: str) -> Vec<(str, roam.About)> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out: Vec<(str, roam.About)> = []
+    if !std.sys.Fs.exists("$root/builds")? { return out }
+    let names: Vec<str> = []
+    for d in std.sys.Fs.list("$root/builds")? { names.push(d.name.clone()) }
+    names.sort()
+    for name in names {
+        // Applying it already checked this answer, so one that fails now has nothing to add.
+        let text = ask(root, name, ["about"], [], 10) ?? ""
+        if (try std.json.decode<roam.About>(text)).ok() is .Some(a) { out.push((name.clone(), a.clone())) }
+    }
+    out
+}
+
+/// Builds an own plugin. An error leaves the version in use as it is.
+/// The build happens in a workspace of its own, so one broken plugin can't stop another from building.
+pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if !changes_roam(root, name)? { fail Refused { message: "no plugin named $name" } }
+    let builds = "$root/builds/$name"
+    let work = "$builds/work"
+    let members = "\"roam\""
+    std.sys.Fs.make_dir_all(work)?
+    for part in ["roam", "page", "server"] { if std.sys.Fs.exists("$work/$part")? { std.sys.Fs.remove_tree("$work/$part")? } }
+    copy_tree("$home/roam", "$work/roam", "starter")?
+    for part in ["page", "server"] {
+        if !std.sys.Fs.exists("$root/plugins/$name/$part")? { continue }
+        copy_tree("$root/plugins/$name/$part", "$work/$part", "starter")?
+        members.push(", \"$part\"")
+    }
+    std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members] }\n")?
+    let page = ["build", "$name.page", "--dev", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$builds/$now.wasm"]
+    let server = ["build", "$name.server.main", "--dev", "-o", "$builds/$now.server"]
+    if std.sys.Fs.exists("$work/page")? { build(work, page)? }
+    if std.sys.Fs.exists("$work/server")? {
+        build(work, server)?
+        let about = run_server(root, name, "$builds/$now.server", ["about"], [], 10) catch {
+            Refused { message } => fail Refused { message: "it failed when it was asked `about`, so the old version stays live\n$message" }
+            _ => ?
+        }
+        if (try std.json.decode<roam.About>(about)).ok().is_none() { fail Refused { message: "its answer to `about` is not a roam.About, so the old version stays live\n$about" } }
+    }
+    let old = std.sys.Fs.read_text("$builds/live") ?? ""
+    for note in ["problem", "drawn"] { if std.sys.Fs.exists("$builds/$note")? { std.sys.Fs.remove("$builds/$note")? } }
+    if !old.is_empty() { std.sys.Fs.write_atomic("$builds/previous", std.bytes.of_str(old))? }
+    std.sys.Fs.write_atomic("$builds/live", std.bytes.of_str("$now"))?
+    // The last build stays too, for pages and programs that are using it right now.
+    for f in std.sys.Fs.list(builds)? {
+        let version = f.name.replace(".wasm", "").replace(".server", "")
+        if version != f.name && version != "$now" && version != old { std.sys.Fs.remove("$builds/${f.name}")? }
+    }
+}
+
+priv fn build(work: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command(blood_program()?)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, work)
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    let built = std.sys.Process.run_status(cmd)?
+    if !(built.status is std.sys.Exit.Code { code: 0 }) { fail Refused { message: "the build failed, so the old version stays live\n${built.stdout}${built.stderr}" } }
+}
+
+/// Stops using an own plugin. Its source stays, and the built-in one with its name comes back.
+pub fn undo(root: str, name: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if !is_name(name) || !std.sys.Fs.exists("$root/builds/$name/live")? { fail Refused { message: "$name has no version of your own in use" } }
+    std.sys.Fs.remove("$root/builds/$name/live")?
+}
+
+/// Keeps what went wrong with a build on the page, for whoever changed it, and goes back to the version before it.
+/// When that one breaks too, the built-in plugin comes back, so the page always ends up with something that works.
+pub fn note_problem(root: str, name: str, version: str, error: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let builds = "$root/builds/$name"
+    if !is_name(name) || version.is_empty() || (std.sys.Fs.read_text("$builds/live") ?? "") != version { return }
+    std.sys.Fs.write_atomic("$builds/problem", std.bytes.of_str(error[0..error.floor_char_boundary(if error.len() > 2000 { 2000 } else { error.len() })]))?
+    let before = std.sys.Fs.read_text("$builds/previous") ?? ""
+    if std.sys.Fs.exists("$builds/previous")? { std.sys.Fs.remove("$builds/previous")? }
+    if before.is_empty() { std.sys.Fs.remove("$builds/live")? } else { std.sys.Fs.write_atomic("$builds/live", std.bytes.of_str(before))? }
+}
+
+/// Keeps what a new build looks like on the page, for whoever made it.
+pub fn note_drawn(root: str, name: str, version: str, parts: std.Map<str, Option<str>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_name(name) || version.is_empty() || (std.sys.Fs.read_text("$root/builds/$name/live") ?? "") != version { return }
+    let out = ""
+    let names = parts.keys()
+    names.sort()
+    for part in names {
+        let html = (parts.lookup(part) ?? Option.None) ?? "(not on the page now)"
+        let cut = html[0..html.floor_char_boundary(if html.len() > 1500 { 1500 } else { html.len() })].clone()
+        out.push("$name/$part: ${if cut.is_empty() { "(draws nothing)" } else { cut }}${if cut.len() < html.len() { "…" } else { "" }}\n")
+    }
+    std.sys.Fs.write_atomic("$root/builds/$name/drawn", std.bytes.of_str(out))?
+}
+
+/// The page plugins in use, by name. Without `own` only the built-in ones, for when an own one made the page unusable.
+pub fn page_plugins(root: str, home: str, own: bool) -> Vec<PagePlugin> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<PagePlugin> = []
+    if own && std.sys.Fs.exists("$root/builds")? {
+        for d in std.sys.Fs.list("$root/builds")? {
+            let version = std.sys.Fs.read_text("$root/builds/${d.name}/live") ?? ""
+            if std.sys.Fs.exists("$root/builds/${d.name}/$version.wasm")? { out.push(PagePlugin { name: d.name.clone(), version, own: true }) }
+        }
+    }
+    if std.sys.Fs.exists("$home/bin/page")? {
+        for f in std.sys.Fs.list("$home/bin/page")? {
+            let name = f.name.replace(".wasm", "")
+            let has_own = false
+            for p in out { if p.name == name { has_own = true } }
+            if !has_own { out.push(PagePlugin { name, version: "b${std.sys.Fs.stat("$home/bin/page/${f.name}")?.modified.ns}", own: false }) }
+        }
+    }
+    out.sort_by({ a, b => a.name.cmp(b.name) })
+    out
+}
+
+/// The file with a build, or none when the name or version isn't one.
+pub fn page_code(root: str, home: str, name: str, version: str) -> Option<str> {
+    if !is_name(name) || version.is_empty() { return .None }
+    let digits = if version.starts_with("b") { version[1..version.len()].clone() } else { version.clone() }
+    if (try std.num.parse_u64(digits)).ok().is_none() { return .None }
+    .Some(if version.starts_with("b") { "$home/bin/page/$name.wasm" } else { "$root/builds/$name/$version.wasm" })
+}
+
+test "an own plugin is used instead of the built-in one, until it is undone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/bin/page")?
+        std.sys.Fs.make_dir_all("/r/builds/chat")?
+        for n in ["chat", "keys"] { std.sys.write_text("/h/bin/page/$n.wasm", "")? }
+        std.sys.write_text("/r/builds/chat/live", "17")?
+        std.sys.write_text("/r/builds/chat/17.wasm", "")?
+        assert !page_plugins("/r", "/h", false)?[0].own
+        let used = page_plugins("/r", "/h", true)?
+        assert used.len() == 2 && used[0].own && used[0].version == "17" && !used[1].own
+        undo("/r", "chat")?
+        assert !page_plugins("/r", "/h", true)?[0].own
+    }
+}
+
+test "a build that breaks on the page gives way to the one before it, then to the built-in one" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/builds/chat")?
+        std.sys.write_text("/r/builds/chat/live", "18")?
+        std.sys.write_text("/r/builds/chat/previous", "17")?
+        note_problem("/r", "chat", "16", "late news about an old build")?
+        assert std.sys.Fs.read_text("/r/builds/chat/live")? == "18"
+        note_problem("/r", "chat", "18", "boom")?
+        assert std.sys.Fs.read_text("/r/builds/chat/live")? == "17" && std.sys.Fs.read_text("/r/builds/chat/problem")? == "boom"
+        note_problem("/r", "chat", "17", "boom")?
+        assert !std.sys.Fs.exists("/r/builds/chat/live")?
+    }
+}
+
+test "a build's address can't name another file" {
+    assert page_code("/r", "/h", "chat", "17") == .Some("/r/builds/chat/17.wasm") && page_code("/r", "/h", "chat", "b9") == .Some("/h/bin/page/chat.wasm")
+    assert page_code("/r", "/h", "..", "17").is_none() && page_code("/r", "/h", "chat", "../x").is_none() && page_code("/r", "/h", "chat", "b").is_none()
+}

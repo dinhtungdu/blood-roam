@@ -1,0 +1,48 @@
+/// The frame everything else is drawn in: the sidebar next to what the address asks for. Its style is in `style.blood`.
+namespace frame.page
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "frame", slot: "page", reads: ["place"] },
+        roam.Part { name: "home", slot: "home" },
+        roam.Part { name: "app", slot: "app", reads: ["apps", "place"] },
+        roam.Part { name: "problem", slot: "over", reads: ["problem"] },
+    ] } }
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] } }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let html = match a.part {
+        "home" => "<p class=\"note center\">Pick a session or make a new one</p>"
+        "app" => app(roam.data<Vec<roam.App>>(a, "apps") ?? [], place.name)
+        "problem" => problem(roam.data<str>(a, "problem") ?? "")
+        _ => frame(place)
+    }
+    roam.Answer { html }
+}
+
+fn frame(place: roam.Place) -> str {
+    let main = match place.kind {
+        "session" => roam.slot("chat", "", "null")
+        "app" => roam.slot("app", "", "null")
+        "view" => roam.slot("view.${place.name} home", place.name, "null")
+        _ => roam.slot("home", "", "null")
+    }
+    let open = if place.kind.is_empty() { "" } else { " open" }
+    "<style>$STYLE</style><div class=\"frame$open\"><nav>${roam.slot("sidebar", "", "null")}</nav><main>$main</main></div>${roam.slot("over", "", "null")}"
+}
+
+/// An app is a page of its own. The version is part of its address, so a new build reloads it and nothing else does.
+fn app(apps: [roam.App], name: str) -> str {
+    for a in apps {
+        if a.name == name { return "<header><a class=\"button back\" href=\"#\" aria-label=\"Sessions\">‹</a><strong>${roam.safe(name)}</strong></header><iframe title=\"${roam.safe(name)}\" sandbox=\"allow-scripts allow-forms\" src=\"/p/${a.name}/${a.key}/?v=${a.live}\"></iframe>" }
+    }
+    "<p class=\"note center\">There is no app with that name</p>"
+}
+
+/// What went wrong with something a part asked for and didn't show itself.
+fn problem(text: str) -> str {
+    if text.is_empty() { return "" }
+    "<div class=\"problem\" role=\"alert\"><p>${roam.safe(text)}</p><button on-click=\"close\">Close</button></div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

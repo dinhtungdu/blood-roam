@@ -1,0 +1,89 @@
+/// Keys and sign-ins for model providers: a button in the sidebar that opens a dialog.
+namespace keys.page
+
+/// A key itself is never part of the state, because the page remembers states.
+@derive(std.Json)
+struct Keys { pub open: bool = false, pub problem: str = "", pub saved: u64 = 0 }
+
+@derive(std.Json)
+struct Key { pub provider: str, pub key: str = "" }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "sidebar.header", reads: ["providers", "sign-in"] }] } }
+    let k = roam.from<Keys>(a.state) ?? Keys {}
+    if a.what == "happened" { return happened(a.happened, k) }
+    let sign_in = roam.data<roam.SignIn>(a, "sign-in") ?? roam.SignIn {}
+    let open = k.open || sign_in.step == "back"
+    roam.Answer { html: "<button on-click=\"open\">Keys</button>${if open { dialog(roam.data<Vec<roam.Provider>>(a, "providers") ?? [], sign_in, k) } else { "" }}" }
+}
+
+fn with_call(k: Keys, to: str, move args: std.json.Value) -> roam.Answer {
+    let out = roam.state(k)
+    out.calls = [roam.Call { to: "roam/$to", args, then: "done" }]
+    out
+}
+
+fn happened(h: roam.Happened, k: Keys) -> roam.Answer {
+    let quiet = Keys { open: true, saved: k.saved }
+    match h.name {
+        "open" => with_call(quiet, "providers", std.json.Value.Null)
+        "remove" => with_call(quiet, "key", roam.json(Key { provider: h.value.clone() }))
+        "save" => {
+            let out = roam.state(quiet)
+            out.calls = [roam.Call { to: "roam/key", args: roam.json(h.fields), then: "saved" }]
+            out
+        }
+        // Another number makes another form, so the key that was typed is gone.
+        "saved" => roam.state(Keys { open: true, problem: if h.ok { "" } else { h.value.clone() }, saved: k.saved + if h.ok { 1 } else { 0 } })
+        "sign-in" => with_call(quiet, "sign-in", roam.json(Key { provider: h.value.clone() }))
+        "paste" => with_call(quiet, "signed-in", roam.json(h.fields))
+        "done" => roam.state(Keys { open: k.open, problem: if h.ok { "" } else { h.value.clone() }, saved: k.saved })
+        _ => {
+            let out = roam.state(Keys { saved: k.saved })
+            out.calls = [roam.Call { to: "roam/forget-sign-in" }]
+            out
+        }
+    }
+}
+
+fn dialog(all: [roam.Provider], sign_in: roam.SignIn, k: Keys) -> str {
+    let have = ""
+    let options = "<option value=\"\">Pick one</option>"
+    for p in all {
+        let id = roam.safe(p.id)
+        options.push("<option>$id</option>")
+        if p.key == "none" { continue }
+        let saved = p.key == "saved"
+        let remove = if saved { "<button on-click=\"remove\" data-value=\"$id\" aria-label=\"Remove the key for $id\">Remove</button>" } else { "" }
+        have.push("<li key=\"$id\">$id<small>${if saved { "saved here" } else { "from the environment" }}</small>$remove</li>")
+    }
+    let paste = if sign_in.step != "paste" { "" } else {
+        """
+<form on-submit="paste">
+<p>1. <a href="${roam.safe(sign_in.url)}" target="_blank" rel="noopener noreferrer">Open the ChatGPT sign-in</a>.</p>
+<p>2. At the end your browser shows a page that can't be opened. That is expected. Copy its whole address and paste it here.</p>
+<label for="address">Address</label>
+<input id="address" name="address" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…" required autofocus>
+<menu><button>Finish</button></menu>
+</form>
+"""
+    }
+    let problem = if k.problem.is_empty() { sign_in.problem.clone() } else { k.problem.clone() }
+    """
+<dialog class="wide" on-close="close" aria-label="Keys">
+<header><strong>Keys</strong><button on-click="close">Done</button></header>
+<ul class="have">$have</ul>
+<form on-submit="save" key="form${k.saved}">
+<label for="provider">Provider</label><select id="provider" name="provider" required>$options</select>
+<label for="key">Key</label><input id="key" name="key" type="password" autocomplete="off" required>
+<menu><button>Save key</button></menu>
+</form>
+<p class="note">Or use an account instead of a key:</p>
+<div class="row"><button on-click="sign-in" data-value="openai">Sign in with ChatGPT</button><button on-click="sign-in" data-value="openrouter">Sign in with OpenRouter</button></div>
+$paste<p class="error" role="alert">${roam.safe(problem)}</p>
+</dialog>
+"""
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

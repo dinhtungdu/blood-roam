@@ -1,0 +1,91 @@
+/// The model and how much it thinks: a button in the chat's header that opens a list.
+namespace models.page
+
+@derive(std.Json)
+struct Picker { pub open: bool = false, pub find: str = "" }
+
+@derive(std.Json)
+struct Choice { pub session: str, pub model: str, pub level: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "chat.header", reads: ["session", "providers"] }] } }
+    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    let all = roam.data<Vec<roam.Provider>>(a, "providers") ?? []
+    let p = roam.from<Picker>(a.state) ?? Picker {}
+    if a.what == "happened" { return happened(a.happened, s, all, p) }
+    if s.model.is_empty() { return roam.Answer {} }
+    let name = if found(all, s.model) is .Some(m) { m.name.clone() } else { s.model.clone() }
+    let level = if s.level == "off" { "" } else { " · ${s.level}" }
+    roam.Answer { html: "<button class=\"model\" on-click=\"open\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
+}
+
+fn found(all: [roam.Provider], full: str) -> Option<roam.Model> {
+    for p in all { for m in p.models { if "${p.id}/${m.id}" == full { return .Some(m.clone()) } } }
+    .None
+}
+
+fn happened(h: roam.Happened, s: roam.Session, all: [roam.Provider], p: Picker) -> roam.Answer {
+    if h.name == "open" {
+        let out = roam.state(Picker { open: true })
+        out.calls = [roam.Call { to: "roam/providers" }]
+        return out
+    }
+    if h.name == "find" { return roam.state(Picker { open: true, find: h.value.clone() }) }
+    if h.name == "level" { return choose(s.id, s.model, h.value) }
+    if h.name == "pick" {
+        let levels = if found(all, h.value) is .Some(m) { m.levels.clone() } else { [] }
+        // The level stays when the new model has it too.
+        let level = if levels.contains(s.level) { s.level.clone() } else if levels.contains("low") { "low" } else { levels.get_cloned(0) ?? "off" }
+        return choose(s.id, h.value, level)
+    }
+    roam.state(Picker {})
+}
+
+fn choose(session: str, model: str, level: str) -> roam.Answer {
+    roam.Answer { calls: [roam.Call { to: "roam/choose", args: roam.json(Choice { session: session.clone(), model: model.clone(), level: level.clone() }) }] }
+}
+
+/// 5 instead of 5.0.
+fn price(dollars: f64) -> str {
+    let text = "$dollars"
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }
+}
+
+fn dialog(s: roam.Session, all: [roam.Provider], find: str) -> str {
+    let words = std.text.split_whitespace(std.text.lower(find))
+    let list = ""
+    let shown: u64 = 0
+    let hits: u64 = 0
+    let any = false
+    for p in all {
+        for m in p.models {
+            any = true
+            let full = "${p.id}/${m.id}"
+            let text = std.text.lower("$full ${m.name}")
+            let fits = true
+            for w in words { if !text.contains(w) { fits = false } }
+            if !fits { continue }
+            hits += 1
+            if shown == 100 { continue }
+            shown += 1
+            list.push("<button key=\"${roam.safe(full)}\" on-click=\"pick\" data-value=\"${roam.safe(full)}\" aria-pressed=\"${full == s.model}\">${roam.safe(m.name)}<small>${roam.safe(p.id)} · $$${price(m.input)} in, $$${price(m.output)} out per million tokens</small></button>")
+        }
+    }
+    if hits > shown { list.push("<p class=\"note\">${hits - shown} more. Type to narrow it down.</p>") }
+    if hits == 0 { list.push("<p class=\"note\">${if any { "No model has that name." } else { "There are no keys yet. Add one with the Keys button." }}</p>") }
+    let levels = ""
+    let has: Vec<str> = [s.level.clone()]
+    if found(all, s.model) is .Some(m) { has = m.levels.clone() }
+    for l in has { levels.push("<option${if l == s.level { " selected" } else { "" }}>${roam.safe(l)}</option>") }
+    """
+<dialog class="wide" on-close="close" aria-label="Model">
+<header><strong>Model</strong><button on-click="close">Done</button></header>
+<label for="level">Thinking</label><select id="level" on-change="level">$levels</select>
+<label for="find">Find a model</label><input id="find" type="search" placeholder="Name or provider" autocomplete="off" value="${roam.safe(find)}" on-input="find">
+<div class="list choices">$list</div>
+</dialog>
+"""
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

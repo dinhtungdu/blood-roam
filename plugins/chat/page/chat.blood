@@ -1,0 +1,86 @@
+/// The chat: its header, every item of the session, and the place for the composer.
+/// Each item is a slot of its own, so a plugin can change how one kind looks, or one tool, and leave the rest.
+namespace chat.page
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "chat", slot: "chat", reads: ["session", "items"] },
+        roam.Part { name: "user", slot: "chat.user" },
+        roam.Part { name: "reply", slot: "chat.reply" },
+        roam.Part { name: "thinking", slot: "chat.thinking" },
+        roam.Part { name: "tool", slot: "chat.tool" },
+        roam.Part { name: "note", slot: "chat.note" },
+        roam.Part { name: "error", slot: "chat.error" },
+    ] } }
+    if a.part == "chat" {
+        let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+        return roam.Answer { html: chat(s, roam.data<Vec<roam.ItemLine>>(a, "items") ?? []) }
+    }
+    let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
+    let text = roam.safe(item.text)
+    let html = match a.part {
+        "user" => "<div class=\"item user\">$text</div>"
+        "reply" => "<div class=\"item reply\">${roam.markdown(item.text)}</div>${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}"
+        "thinking" => "<details class=\"item\"><summary>Thinking</summary><div class=\"thinking\">$text</div></details>"
+        "tool" => tool(item)
+        "error" => "<div class=\"item error\" role=\"alert\">$text</div>"
+        _ => "<div class=\"item note\">$text</div>"
+    }
+    roam.Answer { html }
+}
+
+fn chat(s: roam.Session, items: [roam.ItemLine]) -> str {
+    let log = ""
+    for i in items {
+        let names = if i.kind == "tool" { "chat.tool.${i.tool} chat.tool" } else { "chat.${i.kind}" }
+        log.push(roam.slot_from(names, i.key, "item/${i.key}"))
+    }
+    """
+<header><a class="button back" href="#" aria-label="Sessions">‹</a><strong class="title">${roam.safe(s.title)}</strong><span class="cwd">${roam.safe(s.cwd)}</span><span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
+<div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div>
+${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}
+""".trim()
+}
+
+/// What a tool call is about, in a few words.
+fn summary(item: roam.Item) -> str {
+    let get = field(item.input, "model")
+    match item.tool {
+        "models" => "List ${field(item.input, "type")} models"
+        "classify" => "Classify with $get"
+        "generate_images" => "Generate images with $get"
+        _ => {
+            let about = field(item.input, "command")
+            if about.is_empty() { about = field(item.input, "path") }
+            let all = "${item.tool} $about"
+            all[0..all.floor_char_boundary(if all.len() > 160 { 160 } else { all.len() })].clone()
+        }
+    }
+}
+
+fn field(input: std.json.Value, name: str) -> str {
+    let v = input.get(name) ?? return ""
+    v.as_str() ?? ""
+}
+
+fn tool(item: roam.Item) -> str {
+    let answer = if item.live { "Running…" } else if item.text.is_empty() { "(no output)" } else { item.text.clone() }
+    let pictures = pictures(item)
+    // Pictures the agent made stand in the chat, and ones it only looked at are inside.
+    let looked = item.tool == "read"
+    "<details class=\"item\"><summary>${roam.safe(summary(item))}${if item.failed { " · failed" } else { "" }}</summary><pre>${roam.safe(answer)}</pre>${if looked { pictures.clone() } else { "" }}</details>${if looked { "" } else { pictures.clone() }}"
+}
+
+fn pictures(item: roam.Item) -> str {
+    if item.images.is_empty() { return "" }
+    let out = "<div class=\"item pictures\">"
+    let alt = if item.tool == "read" { "Picture the agent looked at" } else { "Picture the agent made" }
+    for name in item.images {
+        let url = roam.safe("/api/sessions/${item.session}/images/$name")
+        out.push("<a href=\"$url\" target=\"_blank\"><img src=\"$url\" alt=\"$alt\"></a>")
+    }
+    "$out</div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

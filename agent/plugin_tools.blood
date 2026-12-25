@@ -1,0 +1,29 @@
+/// What plugins add to the agent: tools and words for its instructions.
+namespace agent
+
+struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, prompt: str }
+
+/// All tools, Roam's own first. A plugin's tool with the name of another one takes its place.
+priv fn from_plugins() -> Added needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let out = Added { tools: tools(), owners: std.Map.new(), prompt: "" }
+    for pair in plugin.additions(ai.data_dir())? {
+        let (name, about) = pair
+        for t in about.tools {
+            let tool = ai.Tool { name: t.name.clone(), description: t.description.clone(), schema: t.schema.encode() }
+            let at: u64 = 0
+            while at < out.tools.len() && out.tools[at].name != t.name { at += 1 }
+            if at < out.tools.len() { out.tools[at] = tool } else { out.tools.push(tool) }
+            out.owners.insert(t.name.clone(), name.clone())
+        }
+        if !about.prompt.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n${about.prompt}") }
+    }
+    out
+}
+
+/// The program gets the tool's name, the folder the agent works in and the session's id, with the input on stdin.
+priv fn run_plugin_tool(s: Settings, owner: str, name: str, input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ToolFailed, std.sys.IoError } {
+    plugin.ask(ai.data_dir(), owner, [name.clone(), s.cwd.clone(), s.session()], std.bytes.of_str(input), 600) catch {
+        plugin.Refused { message } => fail ToolFailed { message: message.clone() }
+        _ => ?
+    }
+}

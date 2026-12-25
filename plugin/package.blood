@@ -1,5 +1,6 @@
 Package {
     name: "plugin"
     entry: "plugin.main"
+    deps: [Dep { name: "roam", caps: [] }]
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
 }

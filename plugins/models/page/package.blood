@@ -1,0 +1,6 @@
+Package {
+    name: "models.page"
+    deps: [Dep { name: "roam", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["part"] }
+}

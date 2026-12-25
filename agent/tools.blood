@@ -36,7 +36,8 @@ pub fn run_tool(cwd: str, name: str, input: str) -> str needs { std.sys.Fs, std.
     if name == "bash" {
         let cmd = std.sys.command("bash")
         std.sys.arg(mut cmd, "-c")
-        std.sys.arg(mut cmd, field(input, "command")?)
+        // The agent works on plugins with these, and a server started at boot may not have them in its PATH.
+        std.sys.arg(mut cmd, "export PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n${field(input, "command")?}")
         std.sys.in_dir(mut cmd, cwd)
         std.sys.timeout(mut cmd, BASH_TIMEOUT_NS)
         let out = std.sys.Process.run_status(cmd) catch {

@@ -1,7 +1,7 @@
 /// The server: `server [PORT]`. It keeps no session state in memory, so restarting it loses nothing.
 namespace server
 
-struct Setup { data: str, token: str, host: str, agent: str, web: str }
+struct Setup { data: str, home: str, token: str, host: str, agent: str, web: str }
 
 @derive(std.Json)
 struct NewSession { cwd: str = "" }
@@ -9,9 +9,16 @@ struct NewSession { cwd: str = "" }
 @derive(std.Json)
 struct Say { text: str }
 
+/// Something that went wrong in a plugin's page code, as the page saw it.
+@derive(std.Json)
+struct Broke { plugin: str, version: str, error: str }
+
+/// What a plugin's parts look like on a page. A part that isn't on it has none.
+@derive(std.Json)
+struct Drawn { plugin: str, version: str, parts: std.Map<str, Option<str>> }
+
 const PAGE: u32 = 1
 const SCRIPT: u32 = 2
-const STYLE: u32 = 3
 const SESSIONS: u32 = 4
 const NEW: u32 = 5
 const LOG: u32 = 6
@@ -28,6 +35,17 @@ const SIGNED_IN: u32 = 16
 const CHOOSE: u32 = 17
 const RETURNED: u32 = 18
 const PICTURE: u32 = 19
+const CORE: u32 = 20
+const PAGE_PLUGINS: u32 = 21
+const CODE: u32 = 22
+const BROKE: u32 = 23
+const SAFE_PAGE: u32 = 24
+const BUILT_IN: u32 = 25
+const ASK: u32 = 26
+const DRAWN: u32 = 27
+
+/// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
+const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
 
 /// Where a provider sends the person back to. The browser hides the sign-in cookie on a visit from another site,
 /// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
@@ -74,9 +92,26 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 }
 
 priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, std.Malformed, http.Answered } {
-    if req.route_id == PAGE { return file("${setup.web}/index.html", "text/html; charset=utf-8") }
+    if req.route_id == PAGE || req.route_id == SAFE_PAGE { return file("${setup.web}/index.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", PAGE_RULES) }
     if req.route_id == SCRIPT { return file("${setup.web}/app.js", "text/javascript; charset=utf-8") }
-    if req.route_id == STYLE { return file("${setup.web}/app.css", "text/css; charset=utf-8") }
+    if req.route_id == CORE { return file("${setup.web}/core.js", "text/javascript; charset=utf-8") }
+    if req.route_id == PAGE_PLUGINS { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, true)?) }
+    if req.route_id == BUILT_IN { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, false)?) }
+    if req.route_id == CODE {
+        let path = plugin.page_code(setup.data, setup.home, req.param(0) ?? "", req.param(1) ?? "") ?? return http.Response.status(404)
+        // Another build has another address, so the browser can keep this one.
+        return file(path, "application/wasm").with_header("Cache-Control", "private, max-age=31536000, immutable")
+    }
+    if req.route_id == BROKE {
+        let b = req.json<Broke>()?
+        plugin.note_problem(setup.data, b.plugin, b.version, b.error)?
+        return http.Response.no_content()
+    }
+    if req.route_id == DRAWN {
+        let d = req.json<Drawn>()?
+        plugin.note_drawn(setup.data, d.plugin, d.version, d.parts)?
+        return http.Response.no_content()
+    }
     if req.route_id == SESSIONS { return http.Response.json(200, list_sessions(setup.data)?) }
     if req.route_id == PLUGINS { return http.Response.json(200, plugin.list(setup.data)?) }
     if req.route_id == NEW {
@@ -128,6 +163,14 @@ layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler need
         if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
         if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
             if turned_away(req, token) is .Some(no) { return .Reply(no.clone()) }
+            if meta.route_id == ASK {
+                let method = req.param(1) ?? ""
+                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", [method.clone()], req.body_bytes(), 60)?)).with_content_type("application/json") } catch {
+                    plugin.Refused { message } => http.Response.text(400, message.clone())
+                    _ => http.Response.text(500, "the plugin could not be started")
+                }
+                return .Reply(asked.with_header("Cache-Control", "no-store"))
+            }
             let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
             let out = plugin.call(keys, data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
             if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
@@ -149,8 +192,15 @@ layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler need
 layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
+        b.add(.Get, "/safe", SAFE_PAGE)?
         b.add(.Get, "/app.js", SCRIPT)?
-        b.add(.Get, "/app.css", STYLE)?
+        b.add(.Get, "/core.js", CORE)?
+        b.add(.Get, "/api/page", PAGE_PLUGINS)?
+        b.add(.Get, "/api/page/built-in", BUILT_IN)?
+        b.add_with_plan(.Post, "/api/ask/{name}/{method}", ASK, http.BodyPlan.Worker {})?
+        b.add(.Get, "/code/{name}/{version}", CODE)?
+        b.add(.Post, "/api/broke", BROKE)?
+        b.add(.Post, "/api/drawn", DRAWN)?
         b.add(.Get, "/api/sessions", SESSIONS)?
         b.add(.Post, "/api/sessions", NEW)?
         b.add(.Get, "/api/sessions/{id}/log/{from}", LOG)?
@@ -191,7 +241,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
 }
 
 /// Tells open pages which logs grew. The pages then read the new part themselves.
-layer Watch(data: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
+layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
     let sizes: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex<Map<str, u64>>(Map.new())
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
@@ -215,6 +265,27 @@ layer Watch(data: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
             })
             if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "plugin", data: p.name.clone() }) }
         }
+        for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
+            let files = ""
+            for f in std.sys.Fs.list("$data/plugin-data/${d.name}") ?? [] {
+                if (try std.sys.Fs.stat("$data/plugin-data/${d.name}/${f.name}")).ok() is .Some(s) { files.push("${f.name} ${s.len} ${s.modified.ns}\n") }
+            }
+            let now = std.hash.fnv1a32(std.bytes.of_str(files)).to_u64()
+            let changed = Shared.with_mutex(sizes, { mut known =>
+                let changed = known.lookup("data ${d.name}") != .Some(now)
+                known.insert("data ${d.name}", now)
+                changed
+            })
+            if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "data", data: d.name.clone() }) }
+        }
+        // One text for all of them, so a page plugin that was undone or added is noticed too.
+        let now = std.hash.fnv1a32(std.bytes.of_str(std.json.encode(plugin.page_plugins(data, home, true) ?? []))).to_u64()
+        let changed = Shared.with_mutex(sizes, { mut known =>
+            let changed = known.lookup("page") != .Some(now)
+            known.insert("page", now)
+            changed
+        })
+        if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "page", data: "changed" }) }
         .Continue
     }
 }
@@ -225,7 +296,8 @@ pub fn main() -> u8 {
             let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?
             let root = std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
-            let setup = Setup { data: data.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
+            let home = root.clone()
+            let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
             provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(data, setup.host, setup.token, "$root/bin/keys"), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4 })?
@@ -237,7 +309,7 @@ pub fn main() -> u8 {
                     let workers = fork { pool.run() }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
-                        provide { Roam(setup), Watch(data), http.PipeLane.None } {
+                        provide { Roam(setup), Watch(data, home), http.PipeLane.None } {
                             try {
                                 srv.run()?
                                 ""

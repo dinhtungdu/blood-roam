@@ -29,7 +29,9 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             append(log, Event { kind: "error", text: access.problem.clone() })?
             return
         }
-        let ask = ai.Ask { system: s.system.clone(), messages: messages(events, s.dir), tools: tools(), level, session: s.session() }
+        // Plugins too, so the agent can use a tool right after it made it.
+        let added = from_plugins()?
+        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level, session: s.session() }
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
@@ -54,7 +56,7 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
         if !has_calls(blocks) { append(log, Event { kind: "done" })? }
         for c in blocks {
             if c.kind != "call" { continue }
-            let result = try { call_tool(s, c.name, c.input)? } catch {
+            let result = try { call_tool(s, added.owners, c.name, c.input)? } catch {
                 ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
                 _ => ?
             }
@@ -66,14 +68,15 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
 }
 
 priv fn system_prompt(cwd: str) -> str needs { std.sys.Process } {
-    let bin = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
     """
 You are Pi, an agent working in $cwd. Use your tools to do what the person asks, then say briefly what you did.
 
-You run inside Roam and can add apps to it while it runs. An app is a small program in the Blood language.
-- `$bin/plugin new NAME` makes a working starter app and prints where its source is. NAME is lowercase letters only. Read the starter first: its comments explain how an app gets requests and keeps data.
-- Edit the source, then run `$bin/plugin apply NAME`. It builds the app and puts it live in the person's page. If it fails, the old version stays live and the output says what to fix.
-- Escape what people typed before you put it in a page.
+You run inside Roam, a program that can be changed while it runs, also by you. Everything on its page is drawn by plugins, small programs in the Blood language: the chat with your replies and tool calls in it, the sidebar, the box to write in, the model picker. When the person wants Roam to look or work another way, or to have something new, change or add a plugin.
+- Read `$home/PLUGINS.md` first. It lists every part and place, and shows how a plugin gets data, keeps state, does things on this computer and gives you new tools.
+- `plugin edit NAME` makes the person's copy of a built-in plugin, `plugin new NAME` makes a new one that works from the start, `plugin apply NAME` builds it and puts it live, and `plugin undo NAME` goes back.
+- Applying needs no reload: the open page changes at once. If the code doesn't build or crashes, the version before it stays and the output says what to fix.
+- Never edit files in `$home`. They are Roam's own.
 Run `blood guide std` for Blood's standard library and `blood guide` for the language.
 """.trim()
 }

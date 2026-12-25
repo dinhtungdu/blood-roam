@@ -1,0 +1,65 @@
+/// The sidebar: a new session, the sessions, other views and the apps.
+namespace sidebar.page
+
+@derive(std.Json)
+struct Making { pub open: bool = false, pub problem: str = "" }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "sidebar", slot: "sidebar" },
+        roam.Part { name: "new", slot: "sidebar.header", order: 200 },
+        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place"] },
+        roam.Part { name: "apps", slot: "sidebar.list", order: 300, reads: ["apps", "place"] },
+    ] } }
+    if a.what == "happened" { return happened(a.happened) }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let html = match a.part {
+        "new" => new(roam.from<Making>(a.state) ?? Making {})
+        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place)
+        "apps" => apps(roam.data<Vec<roam.App>>(a, "apps") ?? [], place)
+        _ => "<header><strong>Roam</strong><span class=\"gap\"></span>${roam.slot("sidebar.header", "", "null")}</header>${roam.slot("sidebar.list", "", "null")}<div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"
+    }
+    roam.Answer { html }
+}
+
+fn happened(h: roam.Happened) -> roam.Answer {
+    if h.name == "open" { return roam.state(Making { open: true }) }
+    if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "roam/new", args: roam.json(h.fields), then: "made" }] } }
+    if h.name == "made" && !h.ok { return roam.state(Making { open: true, problem: h.value.clone() }) }
+    roam.state(Making {})
+}
+
+fn new(m: Making) -> str {
+    let dialog = if !m.open { "" } else {
+        """
+<dialog on-close="close"><form on-submit="create">
+<label for="folder">Folder to work in</label>
+<input id="folder" name="cwd" placeholder="Your home folder">
+<p class="error" role="alert">${roam.safe(m.problem)}</p>
+<menu><button type="button" on-click="close">Cancel</button><button class="primary">Create</button></menu>
+</form></dialog>
+"""
+    }
+    "<button on-click=\"open\" aria-label=\"New session\">New</button>$dialog"
+}
+
+/// One line of a list. The address after `#` says what the page shows.
+fn line(to: str, text: str, now: bool) -> str {
+    "<a href=\"#${roam.safe(to)}\" key=\"${roam.safe(to)}\"${if now { " aria-current=\"page\"" } else { "" }}>${roam.safe(text)}</a>"
+}
+
+fn sessions(all: [roam.Session], place: roam.Place) -> str {
+    let out = "<div class=\"list\">"
+    for s in all { out.push(line(s.id, s.title, place.kind == "session" && place.name == s.id)) }
+    "$out</div>"
+}
+
+fn apps(all: [roam.App], place: roam.Place) -> str {
+    if all.is_empty() { return "" }
+    let out = "<h2>Apps</h2><div class=\"list\">"
+    for a in all { out.push(line("app/${a.name}", a.name, place.kind == "app" && place.name == a.name)) }
+    "$out</div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

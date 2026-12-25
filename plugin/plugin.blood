@@ -1,6 +1,6 @@
-/// Plugins: small Blood programs that Roam builds and runs while it stays up.
+/// Apps: small Blood programs with a whole page of their own, which Roam shows in a frame.
 ///
-/// `ROOT/plugins/NAME` holds the source, and next to it:
+/// `ROOT/plugins/NAME` holds the source, `main.blood`, and next to it:
 /// `ROOT/plugin-data/NAME` is the folder the plugin runs in, so what it saves there survives a rebuild.
 /// `ROOT/plugin-builds/NAME` holds the builds. `live` names the one in use and `previous` the one before it.
 namespace plugin
@@ -33,7 +33,7 @@ pub fn main() fails { std.sys.IoError } {
 }
 """
 
-pub fn create(root: str, name: str) needs { std.sys.Fs, std.sys.Random } fails { Refused, std.sys.IoError, std.os.Errno } {
+pub fn create_app(root: str, name: str) needs { std.sys.Fs, std.sys.Random } fails { Refused, std.sys.IoError, std.os.Errno } {
     if !is_name(name) { fail Refused { message: "a plugin's name is 1 to 40 lowercase letters" } }
     let dir = "$root/plugins/$name"
     if std.sys.Fs.exists(dir)? { fail Refused { message: "$dir already exists" } }
@@ -60,13 +60,17 @@ pub fn call(program: str, cwd: str, args: [str], input: [u8], seconds: u64) -> s
     std.sys.IoChild.close(move child)?
 }
 
-/// Builds the plugin and draws its first page. Only a build that manages both goes live.
-pub fn apply(root: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError, std.Malformed } {
-    if !is_name(name) || !std.sys.Fs.exists("$root/plugins/$name")? { fail Refused { message: "no plugin named $name" } }
-    let builds = "$root/plugin-builds/$name"
-    // A server started at boot often lacks Blood's folder in its PATH, so its usual place is tried first.
+/// A server started at boot often lacks Blood's folder in its PATH, so its usual place is tried first.
+priv fn blood_program() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let usual = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
-    let cmd = std.sys.command(if std.sys.Fs.exists(usual)? { usual } else { "blood" })
+    if std.sys.Fs.exists(usual)? { usual } else { "blood" }
+}
+
+/// Builds the app and draws its first page. Only a build that manages both goes live.
+pub fn apply_app(root: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if !is_name(name) || !std.sys.Fs.exists("$root/plugins/$name")? { fail Refused { message: "no plugin or app named $name" } }
+    let builds = "$root/plugin-builds/$name"
+    let cmd = std.sys.command(blood_program()?)
     for a in ["build", "$name.main", "--dev", "-o", "$builds/$now"] { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, "$root/plugins/$name")
     std.sys.timeout(mut cmd, 300_000_000_000)

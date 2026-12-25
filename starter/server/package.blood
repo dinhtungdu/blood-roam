@@ -1,0 +1,6 @@
+Package {
+    name: "starter.server"
+    entry: "starter.server.main"
+    deps: [Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+}
