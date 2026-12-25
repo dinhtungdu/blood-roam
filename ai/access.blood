@@ -1,0 +1,78 @@
+/// What a request shows to be let in, and where it comes from.
+namespace ai
+
+/// Most providers take one key. AWS can take an id with a secret instead, and requests are then signed with them.
+pub struct Access {
+    pub key: str = ""
+    pub aws_id: str = ""
+    pub aws_secret: str = ""
+    /// Only for AWS keys that end by themselves.
+    pub aws_session: str = ""
+    /// Used when the model's address doesn't say the region.
+    pub aws_region: str = ""
+}
+
+/// The value of `name` under `[section]` in one of AWS's settings files.
+priv fn ini_value(text: str, section: str, name: str) -> str {
+    let inside = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            inside = line == "[$section]"
+            continue
+        }
+        let word = line.split("=")[0].clone()
+        if inside && word.len() < line.len() && word.trim() == name { return line[word.len() + 1..line.len()].trim() }
+    }
+    ""
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// AWS keeps two files: `credentials` with the keys, and `config` with the rest, such as the region.
+priv fn aws_file(variable: str, name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = env(variable)
+    std.sys.Fs.read_text(if own.is_empty() { "${env("HOME")}/.aws/$name" } else { own }) ?? ""
+}
+
+/// The AWS region the person chose. Empty when they chose none.
+pub fn aws_region() -> str needs { std.sys.Env, std.sys.Fs } {
+    for name in ["AWS_REGION", "AWS_DEFAULT_REGION"] { if !env(name).is_empty() { return env(name) } }
+    let profile = env("AWS_PROFILE")
+    if profile.is_empty() { return "" }
+    ini_value(aws_file("AWS_CONFIG_FILE", "config"), if profile == "default" { profile } else { "profile $profile" }, "region")
+}
+
+/// AWS keys from the environment, then from the `aws` program, which also knows company sign-ins and roles,
+/// then from AWS's own file for people without that program.
+priv fn aws_access() -> Access needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out = Access { aws_id: env("AWS_ACCESS_KEY_ID"), aws_secret: env("AWS_SECRET_ACCESS_KEY"), aws_session: env("AWS_SESSION_TOKEN"), aws_region: aws_region() }
+    if !out.aws_id.is_empty() && !out.aws_secret.is_empty() { return out }
+    let cmd = std.sys.command("aws")
+    for a in ["configure", "export-credentials", "--format", "process"] { std.sys.arg(mut cmd, a) }
+    if (try std.sys.Process.run_status(cmd)).ok() is .Some(got) {
+        let c = std.json.Cursor.new(std.bytes.of_str(got.stdout))
+        let found = try {
+            Access { aws_id: c.field("AccessKeyId")?.as_str()?, aws_secret: c.field("SecretAccessKey")?.as_str()?, aws_session: c.str_or("SessionToken", "")?, aws_region: aws_region() }
+        } catch { std.json.Bad { .. } => Access {} }
+        if !found.aws_id.is_empty() { return found }
+    }
+    let profile = env("AWS_PROFILE")
+    let section = if profile.is_empty() { "default" } else { profile }
+    let file = aws_file("AWS_SHARED_CREDENTIALS_FILE", "credentials")
+    Access {
+        aws_id: ini_value(file, section, "aws_access_key_id"), aws_secret: ini_value(file, section, "aws_secret_access_key")
+        aws_session: ini_value(file, section, "aws_session_token"), aws_region: aws_region()
+    }
+}
+
+pub fn access(provider: str) -> Access needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    for name in key_names(provider) { if !env(name).is_empty() { return Access { key: env(name) } } }
+    if provider == "amazon-bedrock" { aws_access() } else { Access {} }
+}
+
+test "a value is read from its own section only" {
+    let file = "[default]\nregion = us-east-1\n\n[profile work]\n# region = no\nregion=eu-west-1\nkey = a=b\n"
+    assert ini_value(file, "default", "region") == "us-east-1" && ini_value(file, "profile work", "region") == "eu-west-1"
+    assert ini_value(file, "profile work", "key") == "a=b" && ini_value(file, "work", "region").is_empty()
+}

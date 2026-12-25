@@ -6,6 +6,7 @@ pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "openai-completions" { return .Some(completions_request(m, a)) }
     if m.api == "openai-responses" || m.api == "azure-openai-responses" { return .Some(responses_request(m, a)) }
     if m.api == "mistral-conversations" { return .Some(mistral_request(m, a)) }
+    if m.api == "bedrock-converse-stream" { return .Some(bedrock_request(m, a)) }
     if m.api == "google-generative-ai" || m.api == "google-vertex" { return .Some(google_request(m, a)) }
     .None
 }
@@ -39,12 +40,34 @@ priv fn Reply.line(mut r: Reply, api: str, line: str, mut other: str) -> Vec<Pie
     }
 }
 
+/// Applies one binary frame, which only Bedrock sends.
+priv fn Reply.frame(mut r: Reply, bytes: [u8]) -> Piece {
+    try { r.bedrock(bytes)? } catch {
+        std.json.Bad { .. } => {
+            r.error = "the model sent a frame that could not be read"
+            Piece {}
+        }
+    }
+}
+
 /// The message inside an API's JSON error, or the whole answer when it has another shape.
 priv fn error_text(answer: str) -> str {
     try {
-        let e = std.json.Cursor.new(std.bytes.of_str(answer)).field("error")?
+        let c = std.json.Cursor.new(std.bytes.of_str(answer))
+        // AWS sends the message alone, and sometimes with a capital letter.
+        for name in ["message", "Message"] { if c.opt_str(name)? is .Some(words) { return words } }
+        let e = c.field("error")?
         if e.kind()? is std.json.Kind.Str { e.as_str()? } else { e.field("message")?.as_str()? }
     } catch { std.json.Bad { .. } => answer.clone() }
+}
+
+/// curl's settings for getting in: a header with the key, or the parts it signs the request with for AWS.
+priv fn access_settings(m: Model, access: Access) -> str {
+    if access.aws_id.is_empty() { return if access.key.is_empty() { "" } else { "header = ${quoted(key_header(m, access.key))}\n" } }
+    let place = bedrock_region(m.base_url)
+    let place = if place.is_empty() { access.aws_region.clone() } else { place }
+    let session = if access.aws_session.is_empty() { "" } else { "header = ${quoted("x-amz-security-token: ${access.aws_session}")}\n" }
+    "aws-sigv4 = ${quoted("aws:amz:${if place.is_empty() { "us-east-1" } else { place }}:bedrock")}\nuser = ${quoted("${access.aws_id}:${access.aws_secret}")}\n$session"
 }
 
 priv fn key_header(m: Model, key: str) -> str {
@@ -79,6 +102,16 @@ priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Re
         chunk.clear()
         if child.read_stdout_some(mut chunk)? == 0 { break }
         for b in chunk.view_of() {
+            // A binary frame starts with its length, whose first byte is always 0. No line starts like that.
+            if b == 0 && pending.is_empty() || !pending.is_empty() && pending[0] == 0 {
+                pending.push(b)
+                if pending.len() == frame_len(pending.view_of()) {
+                    let piece = reply.frame(pending.view_of())
+                    if !piece.text.is_empty() { show(piece) }
+                    pending.clear()
+                }
+                continue
+            }
             if b != '\n' {
                 pending.push(b)
                 continue
@@ -93,7 +126,7 @@ priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Re
 
 /// Asks the model and waits for the whole reply. `body_file` holds the request while curl reads it.
 /// curl does the HTTPS, because Blood's own encryption hasn't been audited.
-pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> ()) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let reply = Reply {}
     let req = match request(m, a) {
         .Some(r) => r.clone()
@@ -107,7 +140,7 @@ pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> 
     for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
     // The settings, with the key, go through stdin so other programs can't see them in the process list.
     let config = "url = ${quoted("${m.base_url}${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
-    config.push("header = ${quoted(key_header(m, key))}\n")
+    config.push(access_settings(m, access))
     for h in provider_headers(m, a) { config.push("header = ${quoted(h)}\n") }
     for h in req.headers { config.push("header = ${quoted(h)}\n") }
     m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })

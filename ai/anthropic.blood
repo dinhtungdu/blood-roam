@@ -78,6 +78,12 @@ priv fn anthropic_messages(messages: [Message], empty_signature: bool) -> str {
     "[${std.text.join(out, ",")}]"
 }
 
+/// How many tokens an older Claude may think, with room left to answer. 0 when there is no room to think.
+priv fn thinking_budget(level: str, limit: u64) -> u64 {
+    let wanted: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+    if wanted + 1024 <= limit { wanted } else if limit > 2048 { limit - 1024 } else { 0 }
+}
+
 /// Newer models take an effort word. Older ones take a number of thinking tokens, which must leave room to answer.
 priv fn anthropic_thinking(m: Model, level: str, limit: u64) -> str {
     if !m.reasoning { return "" }
@@ -87,8 +93,7 @@ priv fn anthropic_thinking(m: Model, level: str, limit: u64) -> str {
         let effort = if word == "minimal" { "low" } else { word }
         return ",\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":${quoted(effort)}}"
     }
-    let wanted: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
-    let budget = if wanted + 1024 <= limit { wanted } else if limit > 2048 { limit - 1024 } else { 0 }
+    let budget = thinking_budget(level, limit)
     if budget == 0 { return "" }
     ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":$budget,\"display\":\"summarized\"}"
 }

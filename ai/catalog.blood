@@ -41,6 +41,7 @@ pub fn find(all: std.Map<str, Vec<Model>>, name: str) -> Option<Model> {
 pub fn key_names(provider: str) -> Vec<str> {
     match provider {
         "github-copilot" => ["COPILOT_GITHUB_TOKEN"]
+        "amazon-bedrock" => ["AWS_BEARER_TOKEN_BEDROCK"]
         "azure" => ["AZURE_OPENAI_API_KEY"]
         "google" => ["GEMINI_API_KEY"]
         "google-vertex" => ["GOOGLE_CLOUD_API_KEY"]
@@ -61,7 +62,7 @@ pub fn key_names(provider: str) -> Vec<str> {
 
 /// Fills in the parts of a model's address that belong to the person's own account.
 /// Azure also lets people name their copy of a model: AZURE_OPENAI_DEPLOYMENT_NAME_MAP is "model=name,model=name".
-pub fn Model.located(m: Model) -> Model needs { std.sys.Env } {
+pub fn Model.located(m: Model) -> Model needs { std.sys.Env, std.sys.Fs } {
     let out = m.clone()
     for name in ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"] {
         if m.base_url.contains("{$name}") { out.base_url = out.base_url.replace("{$name}", std.sys.Env.var(name) ?? "") }
@@ -69,6 +70,11 @@ pub fn Model.located(m: Model) -> Model needs { std.sys.Env } {
     if m.provider == "anthropic" { out.base_url = std.sys.Env.var("ANTHROPIC_BASE_URL") ?? out.base_url.clone() }
     // With a key, Vertex answers at one address for every project and place.
     if m.provider == "google-vertex" { out.base_url = "https://aiplatform.googleapis.com/v1/publishers/google" }
+    // An address of your own is kept. A model that is itself an address names its region in the fourth part.
+    if m.api == "bedrock-converse-stream" && !bedrock_region(m.base_url).is_empty() {
+        let place = if m.id.starts_with("arn:") { m.id.split(":").get_cloned(3) ?? "" } else { aws_region() }
+        if !place.is_empty() { out.base_url = "https://bedrock-runtime.$place.amazonaws.com${if place.starts_with("cn-") { ".cn" } else { "" }}" }
+    }
     if m.provider == "azure" {
         if std.sys.Env.var("AZURE_OPENAI_RESOURCE_NAME") is .Some(name) { out.base_url = "https://$name.openai.azure.com/openai/v1" }
         if std.sys.Env.var("AZURE_OPENAI_BASE_URL") is .Some(url) { out.base_url = azure_address(url).clone() }
@@ -78,6 +84,12 @@ pub fn Model.located(m: Model) -> Model needs { std.sys.Env } {
         }
     }
     out
+}
+
+/// The region in one of Amazon's own Bedrock addresses. Empty for any other address.
+pub fn bedrock_region(url: str) -> str {
+    let parts = url.split(".")
+    if parts.len() >= 4 && parts[0].starts_with("https://bedrock-runtime") && parts[2] == "amazonaws" { parts[1].clone() } else { "" }
 }
 
 /// People paste the address the Azure page shows, which often stops before the part that answers.
@@ -95,14 +107,6 @@ test "Azure addresses end where the API answers" {
         assert azure_address(url) == "https://a.openai.azure.com/openai/v1"
     }
     assert azure_address("https://proxy.example/x/") == "https://proxy.example/x"
-}
-
-pub fn key(provider: str) -> str needs { std.sys.Env } {
-    for name in key_names(provider) {
-        let value = std.sys.Env.var(name) ?? ""
-        if !value.is_empty() { return value }
-    }
-    ""
 }
 
 test "an id may hold slashes, and only chat models are found" {

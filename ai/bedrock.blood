@@ -1,0 +1,325 @@
+/// Amazon Bedrock's Converse API. Its replies come in AWS's own binary frames, not in lines.
+namespace ai
+
+/// The id and name in small letters with dashes, because an address of your own says nothing about the model.
+priv fn family(m: Model) -> str {
+    let both = std.text.ascii_lower_str("${m.id} ${m.name}")
+    for c in [" ", "_", ".", ":", "/"] { both = both.replace(c, "-") }
+    both
+}
+
+priv fn has_any(s: str, parts: [str]) -> bool {
+    for p in parts { if s.contains(p) { return true } }
+    false
+}
+
+priv fn bedrock_caches(name: str) -> bool {
+    name.contains("claude") && has_any(name, ["fable-5", "opus-5", "sonnet-5", "haiku-5", "-4-", "claude-3-7-sonnet", "claude-3-5-haiku"])
+}
+
+const CACHE_POINT: str = r#"{"cachePoint":{"type":"default"}}"#
+
+/// One block, or nothing when Bedrock would refuse it for being empty.
+priv fn bedrock_block(b: Block, claude: bool, replay: bool) -> str {
+    if b.kind == "image" {
+        let format = b.mime.replace("image/", "").replace("jpg", "jpeg")
+        return "{\"image\":{\"format\":${quoted(format)},\"source\":{\"bytes\":${quoted(b.text)}}}}"
+    }
+    if b.kind == "call" { return "{\"toolUse\":{\"toolUseId\":${quoted(anthropic_id(b.id))},\"name\":${quoted(b.name)},\"input\":${b.input}}}" }
+    if b.kind == "thinking" {
+        if !replay { return "" }
+        if b.redacted { return if b.signature.is_empty() { "" } else { "{\"reasoningContent\":{\"redactedContent\":${quoted(b.signature)}}}" } }
+        if b.text.trim().is_empty() { return "" }
+        // Only Claude signs its thinking, and the others refuse a signature.
+        if !claude { return "{\"reasoningContent\":{\"reasoningText\":{\"text\":${quoted(b.text)}}}}" }
+        if !b.signature.is_empty() { return "{\"reasoningContent\":{\"reasoningText\":{\"text\":${quoted(b.text)},\"signature\":${quoted(b.signature)}}}}" }
+    }
+    if b.text.trim().is_empty() { "" } else { "{\"text\":${quoted(b.text)}}" }
+}
+
+/// A tool's result. Claude refuses images in a failed one, so those go in `after`, behind all results.
+priv fn bedrock_result(m: Message, claude: bool, mut after: Vec<str>) -> str {
+    let inside: Vec<str> = []
+    let moved = false
+    for b in m.blocks {
+        let one = bedrock_block(b, claude, false)
+        if one.is_empty() { continue }
+        if m.failed && claude && b.kind == "image" {
+            after.push(one)
+            moved = true
+        } else {
+            inside.push(one)
+        }
+    }
+    if moved { inside.push(r#"{"text":"(image attached after the tool results)"}"#) }
+    if inside.is_empty() { inside.push(r#"{"text":"(no output)"}"#) }
+    "{\"toolResult\":{\"toolUseId\":${quoted(anthropic_id(m.call_id))},\"content\":[${std.text.join(inside, ",")}],\"status\":\"${if m.failed { "error" } else { "success" }}\"}}"
+}
+
+/// Neighbouring results and messages from the person share one message, because the two sides must take turns.
+priv fn bedrock_messages(messages: [Message], claude: bool, replay: bool, caches: bool) -> str {
+    let out: Vec<str> = []
+    let mine: Vec<str> = []
+    let after: Vec<str> = []
+    for m in messages {
+        if m.role == "result" {
+            mine.push(bedrock_result(m, claude, mut after))
+            continue
+        }
+        for a in after { mine.push(a.clone()) }
+        after.clear()
+        let blocks: Vec<str> = []
+        for b in m.blocks {
+            let one = bedrock_block(b, claude, replay)
+            if !one.is_empty() { blocks.push(one) }
+        }
+        if m.role == "user" {
+            for b in blocks { mine.push(b.clone()) }
+            continue
+        }
+        if blocks.is_empty() { continue }
+        if !mine.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(mine, ",")}]}") }
+        mine.clear()
+        out.push("{\"role\":\"assistant\",\"content\":[${std.text.join(blocks, ",")}]}")
+    }
+    for a in after { mine.push(a.clone()) }
+    if !mine.is_empty() {
+        if caches { mine.push(CACHE_POINT.clone()) }
+        out.push("{\"role\":\"user\",\"content\":[${std.text.join(mine, ",")}]}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The thinking settings, which Bedrock passes on to the model unread. Each family has its own.
+priv fn bedrock_extra(m: Model, name: str, level: str, limit: u64) -> str {
+    if !m.reasoning { return "" }
+    // Only words from the list are sent, because Bedrock doesn't check them. Off is a word too: without it some models think the most they can.
+    let listed = match try m.thinking_level_map.get(level) {
+        .Ok(word) => word ?? ""
+        .Err(_) => ""
+    }
+    if name.contains("claude") {
+        if level == "off" { return "" }
+        // The government regions don't know these two settings yet.
+        let gov = m.id.starts_with("us-gov.") || m.id.starts_with("arn:aws-us-gov:") || m.base_url.contains(".us-gov-")
+        let display = if gov { "" } else { ",\"display\":\"summarized\"" }
+        if has_any(name, ["opus-4-6", "sonnet-4-6", "opus-4-7", "opus-4-8", "opus-5", "sonnet-5", "haiku-5", "fable-5"]) {
+            let effort = if !listed.is_empty() && listed != "minimal" { listed } else if level == "minimal" { "low" } else if level == "xhigh" || level == "max" { "high" } else { level.clone() }
+            // Old thinking belongs to the instructions and tools of its time. After a change it must be dropped, not refused.
+            let binds = !gov && !has_any(name, ["opus-4-6", "sonnet-4-6"])
+            let binding = if binds { ",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}" } else { "" }
+            let beta = if binds { ",\"anthropic_beta\":[\"thinking-binding-controls-2026-08-01\"]" } else { "" }
+            return "{\"thinking\":{\"type\":\"adaptive\"$display$binding},\"output_config\":{\"effort\":${quoted(effort)}}$beta}"
+        }
+        let budget = thinking_budget(level, limit)
+        if budget == 0 { return "" }
+        return "{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":$budget$display},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}"
+    }
+    if name.contains("gpt-") {
+        if level == "off" { return "" }
+        let low = if level == "minimal" { "low" } else { level.clone() }
+        if name.contains("gpt-oss") { return "{\"reasoning_effort\":${quoted(if low == "xhigh" || low == "max" { "high" } else { low })}}" }
+        return "{\"reasoning\":{\"effort\":${quoted(if listed.is_empty() { low } else { listed })}}}"
+    }
+    if listed.is_empty() { "" } else { "{\"reasoning_effort\":${quoted(listed)}}" }
+}
+
+pub fn bedrock_request(m: Model, a: Ask) -> Request {
+    let name = family(m)
+    let claude = name.contains("claude")
+    let caches = bedrock_caches(name)
+    let limit = a.limit(m)
+    let body = "{\"messages\":${bedrock_messages(prepare(a.messages, m), claude, m.flag("supportsReasoningReplay", true), caches)}"
+    if !a.system.is_empty() { body.push(",\"system\":[{\"text\":${quoted(a.system)}}${if caches { ",$CACHE_POINT" } else { "" }}]") }
+    // Other families have limits of their own that the list doesn't always know, so they are only told a limit that was asked for.
+    if claude || a.max_tokens != 0 { body.push(",\"inferenceConfig\":{\"maxTokens\":$limit}") }
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"toolSpec\":{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":{\"json\":${t.schema}}}}") }
+    if !tools.is_empty() { body.push(",\"toolConfig\":{\"tools\":[${std.text.join(tools, ",")}]}") }
+    let extra = bedrock_extra(m, name, m.level(a.level), limit)
+    if !extra.is_empty() { body.push(",\"additionalModelRequestFields\":$extra") }
+    body.push("}")
+    // An id can be an address with colons and slashes, and it must stay one part of the path.
+    let id = ""
+    std.enc.push_percent(mut id, m.id, std.enc.PercentSet.Component)
+    Request { path: "/model/$id/converse-stream", body }
+}
+
+priv fn big_endian(bytes: [u8], at: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        n = n * 256 + bytes[at + i].to_u64()
+        i += 1
+    }
+    n
+}
+
+/// How long the frame that starts here is. 0 until its first four bytes are there.
+pub fn frame_len(bytes: [u8]) -> u64 { if bytes.len() < 4 { 0 } else { big_endian(bytes, 0, 4) } }
+
+priv struct Frame { kind: str = "", event: str = "", code: str = "", note: str = "", data: str = "" }
+
+/// Reads one whole frame: its length, its headers' length and a checksum, then headers, content and a checksum.
+/// The checksums aren't compared, because HTTPS already refuses damaged bytes.
+priv fn read_frame(bytes: [u8]) -> Option<Frame> {
+    if bytes.len() < 16 { return .None }
+    let end = 12 + big_endian(bytes, 4, 4)
+    if end + 4 > bytes.len() { return .None }
+    let out = Frame { data: std.bytes.to_str(bytes[end..bytes.len() - 4]) ?? return .None }
+    let at: u64 = 12
+    while at < end {
+        let name_end = at + 1 + bytes[at].to_u64()
+        // Bedrock only sends headers that are text, which is type 7.
+        if name_end + 3 > end || bytes[name_end] != 7 { return .None }
+        let value_end = name_end + 3 + big_endian(bytes, name_end + 1, 2)
+        if value_end > end { return .None }
+        let name = std.bytes.to_str(bytes[at + 1..name_end]) ?? ""
+        let value = std.bytes.to_str(bytes[name_end + 3..value_end]) ?? ""
+        if name == ":message-type" { out.kind = value }
+        else if name == ":event-type" { out.event = value }
+        else if name == ":exception-type" || name == ":error-code" { out.code = value }
+        else if name == ":error-message" { out.note = value }
+        at = value_end
+    }
+    .Some(out)
+}
+
+/// The block that a numbered part of the reply belongs to, made when it is new.
+priv fn Reply.open(mut r: Reply, index: u64, kind: str) -> u64 {
+    for s in r.slots { if s.index == .Some(index) { return s.at } }
+    r.blocks.push(Block { kind: kind.clone() })
+    r.slots.push(Slot { index: .Some(index), at: r.blocks.len() - 1 })
+    r.blocks.len() - 1
+}
+
+priv fn bedrock_stop(why: str) -> str {
+    if why == "end_turn" || why == "stop_sequence" { return "stop" }
+    if why == "max_tokens" || why == "model_context_window_exceeded" { return "length" }
+    if why == "tool_use" { return "tools" }
+    "error"
+}
+
+/// Hidden thinking comes in pieces that are each base64, so they are joined as bytes.
+priv fn join_base64(first: str, second: str) -> str {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(first), .Standard) ?? []
+    for b in std.enc.base64_decode_vec(std.bytes.of_str(second), .Standard) ?? [] { bytes.push(b) }
+    std.enc.base64_str(bytes.view_of(), .Standard)
+}
+
+/// Applies one frame of the stream and returns the words it added.
+pub fn Reply.bedrock(mut r: Reply, bytes: [u8]) -> Piece fails { std.json.Bad } {
+    let f = match read_frame(bytes) {
+        .Some(f) => f.clone()
+        .None => {
+            r.stop = "error"
+            r.error = "Bedrock sent something that could not be read"
+            return Piece {}
+        }
+    }
+    if f.kind != "event" {
+        r.stop = "error"
+        r.error = "${f.code}: ${if f.note.is_empty() { error_text(f.data) } else { f.note }}"
+        return Piece {}
+    }
+    let c = std.json.Cursor.new(std.bytes.of_str(f.data))
+    if f.event == "contentBlockStart" {
+        if c.field("start")?.opt_field("toolUse")? is .Some(t) {
+            let at = r.open(c.field("contentBlockIndex")?.as_u64()?, "call")
+            r.blocks[at].id = t.field("toolUseId")?.as_str()?
+            r.blocks[at].name = t.field("name")?.as_str()?
+        }
+    } else if f.event == "contentBlockDelta" {
+        let index = c.field("contentBlockIndex")?.as_u64()?
+        let d = c.field("delta")?
+        if d.opt_str("text")? is .Some(text) {
+            let at = r.open(index, "text")
+            r.blocks[at].text.push(text)
+            return Piece { kind: "text", text }
+        }
+        if d.opt_field("toolUse")? is .Some(t) {
+            let at = r.open(index, "call")
+            r.blocks[at].input.push(t.str_or("input", "")?)
+        }
+        if d.opt_field("reasoningContent")? is .Some(t) {
+            let at = r.open(index, "thinking")
+            if t.opt_str("redactedContent")? is .Some(hidden) {
+                // A block holds a signature or hidden thinking, never both.
+                if !r.blocks[at].redacted { r.blocks[at].signature = "" }
+                r.blocks[at].redacted = true
+                r.blocks[at].signature = join_base64(r.blocks[at].signature, hidden)
+            }
+            if !r.blocks[at].redacted { r.blocks[at].signature.push(t.str_or("signature", "")?) }
+            let text = t.str_or("text", "")?
+            r.blocks[at].text.push(text)
+            return Piece { kind: "thinking", text }
+        }
+    } else if f.event == "messageStop" {
+        let why = c.field("stopReason")?.as_str()?
+        r.stop = bedrock_stop(why)
+        if r.stop == "error" { r.error = "the model stopped: $why" }
+    } else if f.event == "metadata" {
+        if c.opt_field("usage")? is .Some(u) {
+            r.usage.input = u.u64_or("inputTokens", 0)?
+            r.usage.output = u.u64_or("outputTokens", 0)?
+            r.usage.cache_read = u.u64_or("cacheReadInputTokens", 0)?
+            r.usage.cache_write = u.u64_or("cacheWriteInputTokens", 0)?
+        }
+    }
+    Piece {}
+}
+
+priv fn on_bedrock(id: str, name: str, levels: str) -> Model {
+    Model {
+        id: id.clone(), name: name.clone(), api: "bedrock-converse-stream", provider: "amazon-bedrock", base_url: "", reasoning: true, input: ["image"], max_tokens: 9000
+        thinking_level_map: std.json.decode<std.Map<str, Option<str>>>(levels) ?? std.Map.new()
+    }
+}
+
+test "each family on Bedrock gets its own thinking words" {
+    let high = Ask { level: "high" }
+    let new = bedrock_request(on_bedrock("us.anthropic.claude-opus-5-5", "", "{}"), high)
+    assert new.path == "/model/us.anthropic.claude-opus-5-5/converse-stream"
+    assert new.body.contains(r#""thinking":{"type":"adaptive","display":"summarized","block_binding""#) && new.body.contains(r#""effort":"high""#)
+    // An address of your own is known by its name.
+    let old = bedrock_request(on_bedrock("arn:aws:bedrock:us-east-1:1:x/y", "Claude Haiku 4.5", "{}"), high)
+    assert old.path == "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Ax%2Fy/converse-stream"
+    assert old.body.contains(r#""budget_tokens":7976"#) && old.body.contains(r#""maxTokens":9000"#)
+    assert bedrock_request(on_bedrock("openai.gpt-oss-120b", "", "{}"), Ask { level: "minimal" }).body.contains(r#"{"reasoning_effort":"low"}"#)
+    assert bedrock_request(on_bedrock("openai.gpt-6", "", "{}"), high).body.contains(r#"{"reasoning":{"effort":"high"}}"#)
+    let kimi = on_bedrock("moonshot.kimi", "", r#"{"off":"none","high":"max"}"#)
+    assert bedrock_request(kimi, Ask {}).body.contains(r#"{"reasoning_effort":"none"}"#) && bedrock_request(kimi, high).body.contains(r#"{"reasoning_effort":"max"}"#)
+    assert !bedrock_request(on_bedrock("amazon.nova", "", "{}"), high).body.contains("additional")
+}
+
+test "Bedrock gets a failed result's image behind all results and hidden thinking unchanged" {
+    let picture = Block { kind: "image", text: "QQ==", mime: "image/jpg" }
+    let m = on_bedrock("anthropic.claude-haiku-4-5", "", "{}")
+    let log: Vec<Message> = [
+        Message { role: "assistant", stop: "tools", api: m.api.clone(), provider: m.provider.clone(), model: m.id.clone(), blocks: [
+            Block { kind: "thinking", redacted: true, signature: "AQID" }, Block { kind: "call", id: "a|b", name: "f", input: "{}" }, Block { kind: "call", id: "c", name: "f", input: "{}" },
+        ] },
+        Message { role: "result", call_id: "a|b", failed: true, blocks: [picture] },
+        Message { role: "result", call_id: "c" },
+        Message { role: "user", blocks: [text_block("go on")] },
+    ]
+    let body = bedrock_request(m, Ask { messages: log }).body
+    assert body.contains(r#"[{"reasoningContent":{"redactedContent":"AQID"}},{"toolUse":{"toolUseId":"a_b","name":"f","input":{}}}"#)
+    assert body.contains(r#""content":[{"text":"(image attached after the tool results)"}],"status":"error"}},{"toolResult":{"toolUseId":"c","content":[{"text":"(no output)"}],"status":"success"}},{"image":{"format":"jpeg","source":{"bytes":"QQ=="}}},{"text":"go on"},{"cachePoint":{"type":"default"}}]}]"#)
+    assert (try std.json.decode<std.json.Value>(body)).ok().is_some()
+}
+
+test "hidden thinking in pieces is joined as bytes" {
+    assert join_base64("AQ==", "AgM=") == "AQID" && join_base64("", "AQID") == "AQID"
+}
+
+test "real AWS frames are read, and an error frame ends the reply" {
+    let words = "AAAAmgAAAFcLmySPCzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb24NOm1lc3NhZ2UtdHlwZQcABWV2ZW50eyJjb250ZW50QmxvY2tJbmRleCI6IDAsICJkZWx0YSI6IHsidGV4dCI6ICJow6l5In197aNtgw=="
+    let refused = "AAAAZwAAAEA47DWkDzpleGNlcHRpb24tdHlwZQcAE3Rocm90dGxpbmdFeGNlcHRpb24NOm1lc3NhZ2UtdHlwZQcACWV4Y2VwdGlvbnsibWVzc2FnZSI6InNsb3cgZG93biJ9Vpqruw=="
+    let r = Reply {}
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(words), .Standard)?
+    assert frame_len(bytes.view_of()) == bytes.len()
+    assert r.bedrock(bytes.view_of())?.text == "héy" && r.blocks[0].text == "héy"
+    let _ = r.bedrock(std.enc.base64_decode_vec(std.bytes.of_str(refused), .Standard)?.view_of())?
+    assert r.stop == "error" && r.error == "throttlingException: slow down"
+}

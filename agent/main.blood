@@ -2,7 +2,7 @@
 /// Each session has its own process, so a crash here can't take the server down.
 namespace agent
 
-struct Settings { model: ai.Model, key: str, system: str, dir: str, cwd: str }
+struct Settings { model: ai.Model, access: ai.Access, system: str, dir: str, cwd: str }
 
 priv fn turn(s: Settings, log: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     loop {
@@ -10,7 +10,7 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Fs, std.sys.Process } fails 
         if !needs_reply(events) { return }
         let ask = ai.Ask { system: s.system.clone(), messages: messages(events), tools: tools(), level: "low", session: std.path.file_name(s.dir) ?? "" }
         // A lost piece only shows late: the whole reply follows.
-        let reply = ai.send(s.model, ask, s.key, std.path.join(s.dir, "request.json"), { p =>
+        let reply = ai.send(s.model, ask, s.access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
         })?
         if !reply.error.is_empty() {
@@ -63,7 +63,7 @@ pub fn main() -> u8 {
                 return 1
             }
         }
-        let s = Settings { key: ai.key(model.provider), model, system: system_prompt(args[1]), dir: args[0].clone(), cwd: args[1].clone() }
+        let s = Settings { access: ai.access(model.provider), model, system: system_prompt(args[1]), dir: args[0].clone(), cwd: args[1].clone() }
         try {
             // One agent per session at a time. A second one waits, then exits if nothing is left to answer.
             std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {
