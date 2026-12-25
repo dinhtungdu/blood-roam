@@ -9,6 +9,22 @@ plugin undo NAME   stop using your version
 plugin app NAME    make an app with a page of its own
 """
 
+/// Waits until the new server side is up, and stayed up for a moment. Answers why it didn't, or nothing.
+fn starts(root: str, name: str, version: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let since: i64 = 0
+    let tries: i64 = 0
+    // The old program may take 5 seconds to finish its calls.
+    while tries < 400 {
+        let why = std.sys.Fs.read_text("$root/builds/$name/problem") ?? ""
+        if !why.is_empty() { fail Refused { message: "it built, but its server side stopped right after it started. A version before it is back if there was one: $why" } }
+        if since == 0 && (std.sys.Fs.read_text("$root/run/$name.up") ?? "") == version { since = tries }
+        if since > 0 && tries - since > 20 { return }
+        std.sys.Clock.sleep(std.time.millis(25))
+        tries += 1
+    }
+    fail Refused { message: "it built, but nothing started its server side. Is Roam's server up?" }
+}
+
 /// An open page tries the new code at once. This waits for what it says: how the parts look, or what broke.
 fn on_page(builds: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
     let tries: u64 = 0
@@ -47,6 +63,7 @@ pub fn main() -> u8 {
                 "apply" => {
                     if changes_roam(root, name)? {
                         apply(root, home, name, now)?
+                        if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, "$now")? }
                         "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}"
                     } else {
                         apply_app(root, name, now)?

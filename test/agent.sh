@@ -10,7 +10,7 @@ sleep 1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test ROAM_DATA=$work/data
 log=$work/log.jsonl
 say() { jq -nc --arg t "$1" '{kind:"user",text:$t}' >> "$log"; }
-last() { jq -rc 'select(.kind!="delta")' "$log" | tail -"${1:-1}"; }
+last() { jq -rc 'select(.kind!="delta" and .kind!="call")' "$log" | tail -"${1:-1}"; }
 want() { grep -qF -- "$2" <<< "$1" || { echo "FAIL: wanted $2 in: $1"; exit 1; }; }
 
 say $'Make a file\nRUN {"name":"write","input":{"path":"a.txt","content":"héllo \\"x\\"\\n"}}\nRUN {"name":"bash","input":{"command":"cat a.txt; exit 3"}}'
@@ -27,6 +27,18 @@ sleep 2; kill -9 $agent; wait $agent 2>/dev/null || true
 say 'still there?'
 bin/agent "$work" "$work"
 want "$(last 2)" 'Done: still there?'
+
+# The next agent goes on by itself, and a command that was cut off doesn't run twice.
+say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"echo x >> $work/once; sleep 30\"}}"$'\nRUN {"name":"read","input":{"path":"a.txt"}}'
+bin/agent "$work" "$work" & agent=$!
+sleep 2; kill -9 $agent; wait $agent 2>/dev/null || true
+bin/agent "$work" "$work"
+want "$(last 7)" '"resumed"'
+want "$(last 7)" 'cut off while this ran'
+want "$(last 3)" 'héllo'
+want "$(last)" '"done"'
+[ "$(wc -l < "$work/once")" = 1 ] || { echo "FAIL: a command ran twice"; exit 1; }
+[ ! -e "$work/working" ] || { echo "FAIL: a finished agent looks cut off"; exit 1; }
 
 say $'busy\nRUN {"name":"bash","input":{"command":"sleep 2"}}'
 bin/agent "$work" "$work" & first=$!

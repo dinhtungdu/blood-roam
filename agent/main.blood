@@ -2,7 +2,7 @@
 /// Each session has its own process, so a crash here can't take the server down.
 namespace agent
 
-struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, dir: str, cwd: str }
+struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, home: str, dir: str, cwd: str }
 
 /// The conversation's id.
 fn Settings.session(s: Settings) -> str { std.path.file_name(s.dir) ?? "" }
@@ -10,7 +10,7 @@ fn Settings.session(s: Settings) -> str { std.path.file_name(s.dir) ?? "" }
 /// Waits before each new try of a request that failed for a passing reason.
 const WAITS: [i64; 3] = [2, 4, 8]
 
-priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
     let tries: u64 = 0
     loop {
         let events = read(log)?
@@ -30,7 +30,7 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             return
         }
         // Plugins too, so the agent can use a tool right after it made it.
-        let added = from_plugins()?
+        let added = from_plugins(s)?
         let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level, session: s.session() }
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
@@ -54,21 +54,51 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Clock, std.sys.Env, std.sys.
             api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone()
         })?
         if !has_calls(blocks) { append(log, Event { kind: "done" })? }
-        for c in blocks {
-            if c.kind != "call" { continue }
-            let result = try { call_tool(s, added.owners, c.name, c.input)? } catch {
-                ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
-                _ => ?
-            }
-            result.call_id = c.id.clone()
-            result.tool = c.name.clone()
-            append(log, result)?
-        }
+        run_calls(s, log, added, blocks)?
     }
 }
 
-priv fn system_prompt(cwd: str) -> str needs { std.sys.Process } {
-    let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
+/// Runs the calls one after another. Each is written down before it runs, so a later agent knows that it may have done something.
+priv fn run_calls(s: Settings, log: str, added: Added, blocks: [ai.Block]) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    for c in blocks {
+        if c.kind != "call" { continue }
+        append(log, Event { kind: "call", call_id: c.id.clone(), tool: c.name.clone() })?
+        let result = run_call(s, added, c)?
+        result.call_id = c.id.clone()
+        result.tool = c.name.clone()
+        append(log, result)?
+    }
+}
+
+/// How often an agent goes on after it was cut off in the same place.
+const MOST_RESUMES: u64 = 3
+
+/// Goes on where an earlier agent was cut off, by a crash or because the computer went down. Answers false when that keeps happening.
+/// A tool that was running may have done half of its work, so it only runs again when that does no harm.
+priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let events = read(log)?
+    let times = cut_off(events) ?? return true
+    if times >= MOST_RESUMES {
+        append(log, Event { kind: "error", text: "The agent was cut off ${times + 1} times in the same place, so it stopped trying." })?
+        return false
+    }
+    append(log, Event { kind: "resumed" })?
+    let open = open_calls(events)
+    if open.is_empty() { return true }
+    let added = from_plugins(s)?
+    let rest: Vec<ai.Block> = []
+    for c in open {
+        let began = false
+        for e in events { if e.kind == "call" && e.call_id == c.id { began = true } }
+        if !began || added.safe.contains(c.name) { rest.push(c.clone()) } else {
+            append(log, Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), failed: true, text: "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again." })?
+        }
+    }
+    run_calls(s, log, added, rest)?
+    true
+}
+
+priv fn system_prompt(home: str, cwd: str) -> str {
     """
 You are Pi, an agent working in $cwd. Use your tools to do what the person asks, then say briefly what you did.
 
@@ -82,19 +112,23 @@ Run `blood guide std` for Blood's standard library and `blood guide` for the lan
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: agent SESSION_DIR WORK_DIR")
             return 2
         }
         let log = std.path.join(args[0], "log.jsonl")
-        let s = Settings { models: ai.models(), system: system_prompt(args[1]), dir: args[0].clone(), cwd: args[1].clone() }
+        let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
+        let s = Settings { models: ai.models(), system: system_prompt(home, args[1]), home: home.clone(), dir: args[0].clone(), cwd: args[1].clone() }
         try {
             // One agent per session at a time. A second one waits, then exits if nothing is left to answer.
             std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {
                 std.sys.write_text(std.path.join(s.dir, "pid"), "${std.sys.Process.pid()}")?
-                turn(s, log)?
+                // Roam starts another agent as long as this file is there and no agent runs.
+                std.sys.write_text(std.path.join(s.dir, "working"), "")?
+                if resume(s, log)? { turn(s, log)? }
+                std.sys.Fs.remove(std.path.join(s.dir, "working"))?
             }?
             0
         } catch {

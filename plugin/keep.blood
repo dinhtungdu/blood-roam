@@ -1,0 +1,140 @@
+/// Keeps every plugin's server side running, one program each.
+///
+/// New code takes over like this: the old program stops taking calls, gets 5 seconds to finish the ones it has, and closes what it holds.
+/// Then the new one starts, and the calls that came meanwhile go to it. The two never run side by side.
+/// A program that crashes starts again after 1 second, then 2, 4 and so on up to a minute.
+/// Code that crashes before it was up for 10 seconds gives way to the version before it, if there is one.
+namespace plugin
+
+const DRAIN_MS: i64 = 5_000
+const PROVEN_MS: i64 = 10_000
+
+/// A server side that should run.
+pub struct Wanted { name: str, version: str, program: str }
+
+struct Running { name: str, version: str, child: std.sys.IoChild, started: i64, up: bool, ending: i64 }
+
+/// How a plugin's program did lately.
+struct Past { version: str, crashes: u32, again: i64 }
+
+/// What was said last on stderr, where a crash says why. The list of calls after it only names functions of the runtime.
+priv fn last_words(path: str) -> str needs { std.sys.Fs } {
+    let text = (std.sys.Fs.read_text(path) ?? "").split("\nbacktrace:").get_cloned(0) ?? ""
+    let from = if text.len() > 1500 { text.floor_char_boundary(text.len() - 1500) } else { 0 }
+    if text.trim().is_empty() { "it stopped without saying why" } else { text[from..text.len()].trim().clone() }
+}
+
+priv fn start(root: str, w: Wanted, now: i64) -> Running needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let data = "$root/plugin-data/${w.name}"
+    std.sys.Fs.make_dir_all(data)?
+    std.sys.Fs.make_dir_all("$root/run")?
+    let socket = "$root/run/${w.name}.sock"
+    if std.sys.Fs.exists(socket)? { std.sys.Fs.remove(socket)? }
+    let cmd = std.sys.command(w.program)
+    std.sys.arg(mut cmd, "serve")
+    std.sys.arg(mut cmd, socket)
+    std.sys.in_dir(mut cmd, data)
+    // A group of its own, so nothing it started can stay behind when it must be killed.
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .File { path: "$root/run/${w.name}.log" }, own_group: true, reset_sigpipe: true }
+    Running { name: w.name.clone(), version: w.version.clone(), child: std.sys.spawn_io(cmd, how)?, started: now, up: false, ending: 0 }
+}
+
+/// Every server side in use: the person's own, and the built-in ones they didn't replace.
+pub fn wanted(root: str, home: str) -> Vec<Wanted> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Wanted> = []
+    let own: std.Map<str, bool> = std.Map.new()
+    if std.sys.Fs.exists("$root/builds")? {
+        for d in std.sys.Fs.list("$root/builds")? {
+            let version = std.sys.Fs.read_text("$root/builds/${d.name}/live") ?? ""
+            if version.is_empty() { continue }
+            own.insert(d.name.clone(), true)
+            let program = "$root/builds/${d.name}/$version.server"
+            if std.sys.Fs.exists(program)? { out.push(Wanted { name: d.name.clone(), version, program }) }
+        }
+    }
+    if std.sys.Fs.exists("$home/bin/side")? {
+        for f in std.sys.Fs.list("$home/bin/side")? {
+            if !is_name(f.name) || own.contains(f.name) { continue }
+            let program = "$home/bin/side/${f.name}"
+            out.push(Wanted { name: f.name.clone(), version: "b${std.sys.Fs.stat(program)?.modified.ns}", program })
+        }
+    }
+    out
+}
+
+/// Looks after one program. Answers false once it is gone.
+priv fn tend(root: str, home: str, mut r: Running, want: str, mut past: std.Map<str, Past>, now: i64) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let run = "$root/run/${r.name}"
+    let gone = (try r.child.try_wait()) is .Ok(.Some(_))
+    if gone {
+        if std.sys.Fs.exists("$run.sock")? { std.sys.Fs.remove("$run.sock")? }
+        if r.ending > 0 { return false }
+        let why = last_words("$run.log")
+        let old = past.lookup(r.name) ?? Past { version: "", crashes: 0, again: 0 }
+        // A minute without a crash is a fresh start.
+        let crashes = if old.version != r.version || now - r.started > 60_000 { 1 } else { old.crashes + 1 }
+        let wait: i64 = if crashes > 6 { 60_000 } else { (500 << crashes).to_i64() }
+        past.insert(r.name.clone(), Past { version: r.version.clone(), crashes, again: now + wait })
+        let builds = "$root/builds/${r.name}"
+        let proven = (std.sys.Fs.read_text("$builds/proven") ?? "") == r.version
+        if !proven && (std.sys.Fs.exists("$builds/previous")? || std.sys.Fs.exists("$builds/live")? && std.sys.Fs.exists("$home/plugins/${r.name}")?) {
+            // The version before it starts at once, so calls only have to wait a little.
+            note_problem(root, r.name, r.version, why)?
+            return false
+        }
+        if !proven && std.sys.Fs.exists(builds)? { std.sys.Fs.write_atomic("$builds/problem", std.bytes.of_str(why))? }
+        std.sys.Fs.write_atomic("$run.failed", std.bytes.of_str(why))?
+        return false
+    }
+    if !r.up && std.sys.Fs.exists("$run.sock")? {
+        r.up = true
+        if std.sys.Fs.exists("$run.failed")? { std.sys.Fs.remove("$run.failed")? }
+        std.sys.Fs.write_atomic("$run.up", std.bytes.of_str(r.version))?
+    }
+    let proven = "$root/builds/${r.name}/proven"
+    if r.up && r.ending == 0 && now - r.started > PROVEN_MS && !r.version.starts_with("b") && (std.sys.Fs.read_text(proven) ?? "") != r.version { std.sys.Fs.write_atomic(proven, std.bytes.of_str(r.version))? }
+    if r.ending == 0 && want != r.version {
+        r.ending = now
+        r.child.close_stdin()
+    }
+    if r.ending > 0 && now - r.ending > DRAIN_MS { std.sys.Process.kill(r.child.pid().to_u64(), 9) ?? () }
+    true
+}
+
+/// Runs until `closing`, then ends every program the same way as for new code.
+pub fn keep(root: str, home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let running: Vec<Running> = []
+    let past: std.Map<str, Past> = std.Map.new()
+    loop {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let all: Vec<Wanted> = if closing.load(.Acquire) { [] } else { wanted(root, home) ?? [] }
+        let i: u64 = 0
+        while i < running.len() {
+            let want = ""
+            for w in all { if w.name == running[i].name { want = w.version.clone() } }
+            if tend(root, home, mut running[i], want, mut past, now) ?? true { i += 1 } else {
+                let Running { child, .. } = running.swap_remove(i) ?? break
+                child.abort()
+            }
+        }
+        for w in all {
+            let there = false
+            for r in running { if r.name == w.name { there = true } }
+            let waits = match past.lookup(w.name) { .Some(p) => p.version == w.version && now < p.again, .None => false }
+            if there || waits { continue }
+            match (try start(root, w, now)) {
+                .Ok(r) => running.push(r)
+                .Err(e) => {
+                    std.sys.Fs.write_atomic("$root/run/${w.name}.failed", std.bytes.of_str("${e.kind}: ${e.path}")) ?? ()
+                    past.insert(w.name.clone(), Past { version: w.version.clone(), crashes: 7, again: now + 60_000 })
+                }
+            }
+        }
+        if closing.load(.Acquire) && running.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    running.drain_with({ move r =>
+        let Running { child, .. } = move r
+        child.abort()
+    })
+}

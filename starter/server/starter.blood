@@ -1,6 +1,5 @@
-/// What `starter` does on this computer. It runs once for each question: `starter METHOD`, with JSON on stdin and the answer on stdout.
-/// It starts in a data folder of its own. Pages that show its data ask again when a file there changes.
-/// To refuse something, print why to stderr and exit with 1.
+/// What `starter` does on this computer. It is one program that stays up and starts in a data folder of its own.
+/// The page and the agent call it, and `work` runs in the background as long as it is live.
 namespace starter.server
 
 @derive(std.Json)
@@ -9,17 +8,7 @@ struct Line { pub text: str, pub done: bool = false }
 @derive(std.Json)
 struct Which { pub text: str }
 
-struct Refused { message: str }
-
-fn lines() -> Vec<Line> needs { std.sys.Fs } { std.json.decode<Vec<Line>>(std.sys.Fs.read_text("lines.json") ?? "") ?? [] }
-
-fn save(all: [Line]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out: Vec<Line> = []
-    for line in all { out.push(line.clone()) }
-    std.sys.Fs.write_atomic("lines.json", std.bytes.of_str(std.json.encode(out)))?
-}
-
-/// What the agent gets from this plugin. A tool is a method too, called with the tool's input.
+/// What the plugin adds to Roam. A tool is a method too, called with the tool's input.
 fn about() -> roam.About {
     let text = std.json.Value.parse(r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#) ?? std.json.Value.Null
     roam.About { tools: [
@@ -27,40 +16,42 @@ fn about() -> roam.About {
     ] }
 }
 
-fn answer(method: str, input: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    if method == "about" { return std.json.encode(about()) }
-    let all = lines()
-    if method == "lines" { return std.json.encode(all) }
-    if method != "add" && method != "starter_add" && method != "tick" { fail Refused { message: "there is no $method" } }
-    let which = std.json.decode<Which>(input) catch { std.json.Bad { .. } => fail Refused { message: "a line needs a text" } }
-    if method == "tick" {
-        let i: u64 = 0
-        while i < all.len() {
-            if all[i].text == which.text { all[i].done = !all[i].done }
-            i += 1
+fn open_lines() -> std.sync.Mutex<Vec<Line>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("lines", [])? }
+
+fn change(mut all: Vec<Line>, method: str, text: str) needs { std.sys.Fs } fails { host.Refused } {
+    let found = false
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].text == text {
+            found = true
+            if method == "tick" { all[i].done = !all[i].done }
         }
-        save(all)?
-        return "\"ticked\""
+        i += 1
     }
-    if which.text.trim().is_empty() { fail Refused { message: "the line is empty" } }
-    for line in all { if line.text == which.text { fail Refused { message: "that line is there already" } } }
-    all.push(Line { text: which.text.clone() })
-    save(all)?
-    "\"added\""
+    if method != "tick" {
+        if found { fail host.Refused { message: "that line is there already" } }
+        all.push(Line { text: text.clone() })
+    }
+    host.save("lines", all)?
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        let problem = try {
-            let input = std.sys.Stdio.read_all_bytes(10_000_000)?
-            std.sys.Stdio.write_out(std.bytes.of_str(answer(std.sys.Env.arg(0) ?? "", std.bytes.to_str(input.view_of())?)?))?
-            return 0
-        } catch {
-            Refused { message } => message.clone()
-            std.sys.IoError { kind, path } => "$kind: $path"
-            std.Malformed { .. } => "the input is not text"
-        }
-        std.sys.Stdio.eprintln(problem)
-        1
+/// What the plugin holds while it is live. `let` opens things in order and `defer` closes them in reverse.
+layer Starter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines: std.sync.Mutex<Vec<Line>> = open_lines()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "lines" { return lines.with { mut all => std.json.encode(all) } }
+        if c.method != "add" && c.method != "starter_add" && c.method != "tick" { fail host.Refused { message: "there is no ${c.method}" } }
+        let which = std.json.decode<Which>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "a line needs a text" } }
+        if which.text.trim().is_empty() { fail host.Refused { message: "the line is empty" } }
+        lines.with { mut all => change(mut all, c.method, which.text)? }
+        "\"done\""
     }
+
+    /// Nothing to do in the background. To do something every minute, do it here and answer `.Some(60_000)`.
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { host.run(about()) { provide { Starter } { host.serve()? } }? }
 }

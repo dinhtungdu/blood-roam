@@ -83,9 +83,10 @@ function take(s, e, changed) {
   } else if (e.kind === "model") {
     s.model = e.model
     s.level = e.text
-  } else if (e.kind === "retry") {
+  } else if (e.kind === "retry" || e.kind === "resumed") {
     dropPieces()
-    add({ kind: "note", text: e.text })
+    s.busy = true
+    add({ kind: "note", text: e.text || "The agent was cut off and goes on from here" })
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return

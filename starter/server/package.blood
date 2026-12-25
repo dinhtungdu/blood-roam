@@ -1,6 +1,6 @@
 Package {
     name: "starter.server"
     entry: "starter.server.main"
-    deps: [Dep { name: "roam", caps: [] }]
-    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
 }

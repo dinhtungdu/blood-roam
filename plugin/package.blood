@@ -1,6 +1,6 @@
 Package {
     name: "plugin"
     entry: "plugin.main"
-    deps: [Dep { name: "roam", caps: [] }]
-    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    deps: [Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
 }

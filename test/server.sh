@@ -69,6 +69,12 @@ bin/server $port 2>> "$work/err" & server=$!
 sleep 3
 want "$(log)" survived "the agent outlives a server restart"
 
+say 'RUN {"name":"bash","input":{"command":"sleep 79"}}'
+sleep 2; pkill -KILL -s "$(cat "$work/data/sessions/$id/pid")"
+sleep 4
+want "$(log)" '"resumed"' "the server brings back an agent that was cut off"
+want "$(log | tail -1)" done "and it finishes"
+
 # Apps. The agent makes one, then breaks it in two ways.
 app=$work/data/plugins/counter/main.blood
 # Without Blood in PATH, as in a background service.
@@ -105,14 +111,40 @@ bin/plugin new notes 2> /dev/null; bin/plugin apply notes 2> /dev/null || { echo
 want "$(me $url/api/page)" '{"name":"notes","version":"1' "the new plugin is in use"
 curl -sN -b "roam=$token" $url/api/changes > "$work/changes" & hear=$!
 sleep 0.5; : > "$work/changes"
-want "$(me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/add)" added "the page asks its server side"
+want "$(me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/add)" done "the page asks its server side"
 say 'RUN {"name":"notes_add","input":{"text":"from the agent"}}'
 sleep 3; kill $hear
 want "$(me -X POST $url/api/ask/notes/lines)" '[{"text":"from the page","done":false},{"text":"from the agent","done":false}]' "the agent has the plugin's tool"
 want "$(tr '\n' ' ' < "$work/changes")" 'event: data data: notes' "open pages hear that the data changed"
 want "$(me -X POST -d '{"text":""}' $url/api/ask/notes/add)" "the line is empty" "a refusal keeps its reason"
-sed -i 's/if method == "about"/if method == "nothing"/' "$work/data/plugins/notes/server/notes.blood"
-want "$(bin/plugin apply notes 2>&1 || true)" "there is no about" "a server side that can't say what it adds"
+
+# Its server side is one program that stays up.
+notes=$work/data/plugins/notes/server/notes.blood
+cp "$notes" "$work/notes"
+pid() { pgrep -f "builds/notes/[0-9]*.server serve"; }
+one=$(pid); me -X POST $url/api/ask/notes/lines > /dev/null
+want "$(pid)" "$one" "the same program answers again"
+kill -9 "$one"; sleep 0.3
+want "$(me -X POST $url/api/ask/notes/lines)" "notes is not running" "why a crashed plugin doesn't answer"
+sleep 1.5
+want "$(me -X POST $url/api/ask/notes/lines)" "from the page" "a crashed plugin starts again with its data"
+# New code comes in while the old code still answers a call.
+sed 's/if c.method == "lines" {/if c.method == "slow" { std.sys.Clock.sleep(std.time.seconds(4)); return "\\"old code\\"" }\n        &/; s/^layer Starter: host.Plugin needs { /&std.sys.Clock, /' "$work/notes" > "$notes"
+bin/plugin apply notes 2> /dev/null || { echo "FAIL: the slow version"; bin/plugin apply notes; exit 1; }
+sed 's/if c.method == "lines" {/if c.method == "slow" { return "\\"new code\\"" }\n        &/' "$work/notes" > "$notes"
+bin/plugin apply notes 2> "$work/applied" & applying=$!
+sleep 0.5
+me -X POST $url/api/ask/notes/slow > "$work/old" & old=$!
+wait $applying $old
+want "$(cat "$work/old")" "old code" "a call that runs during a swap finishes on the old code"
+want "$(me -X POST $url/api/ask/notes/slow)" "new code" "calls after a swap get the new code"
+want "$(pid | wc -l)" 1 "the old program is gone"
+# Code that builds but falls over gives way.
+sed 's/fn work() -> Option<i64> { .None }/fn work() -> Option<i64> {\n        let none: Vec<i64> = []\n        .Some(none[lines.with { mut all => all.len() }])\n    }/' "$work/notes" > "$notes"
+want "$(bin/plugin apply notes 2>&1 || true)" "stopped right after it started" "a server side that stops at once"
+want "$(me -X POST $url/api/ask/notes/slow)" "new code" "the version before it runs again"
+sed 's/host.run(about()) {\(.*\)}? }/\1 }/' "$work/notes" > "$notes"
+want "$(bin/plugin apply notes 2>&1 || true)" "doesn't say what it adds" "a server side that can't say what it adds"
 want "$(me -X POST $url/api/ask/notes/lines)" "from the page" "the version before it is still in use"
 want "$(bin/plugin edit chat 2>&1)" "$work/data/plugins/chat" "a copy of a built-in plugin"
 bin/plugin apply chat 2> /dev/null
@@ -121,4 +153,6 @@ want "$version" 1 "the copy is used instead"
 want "$(me $url/api/page/built-in)" '{"name":"chat","version":"b' "the safe page has the built-in one"
 me -X POST -d "{\"plugin\":\"chat\",\"version\":\"$version\",\"error\":\"boom\"}" $url/api/broke
 want "$(me $url/api/page)" '{"name":"chat","version":"b' "one that broke on the page gives way"
+kill -9 $server; sleep 1
+[ -z "$(pid)" ] || { echo "FAIL: a plugin's program outlived the server"; exit 1; }
 echo "server: ok"

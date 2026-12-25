@@ -61,6 +61,7 @@ priv fn start_agent(setup: Setup, s: Session) needs { std.sys.Process } fails { 
 
 priv fn stop_agent(setup: Setup, id: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let dir = session_dir(setup.data, id)
+    if std.sys.Fs.exists("$dir/working")? { std.sys.Fs.remove("$dir/working")? }
     agent.append("$dir/log.jsonl", agent.Event { kind: "stopped" })?
     if !std.sys.Fs.exists("$dir/pid")? { return }
     let cmd = std.sys.command("pkill")
@@ -144,8 +145,28 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
         save_session(setup.data, s)?
     }
     agent.append("$dir/log.jsonl", agent.Event { kind: "user", text: say.text.clone() })?
+    std.sys.write_text("$dir/working", "")?
     start_agent(setup, s)?
     http.Response.no_content()
+}
+
+/// Starts an agent again wherever one was cut off, also when this computer went down.
+priv fn revive(setup: Setup) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for d in std.sys.Fs.list("${setup.data}/sessions")? {
+        let dir = session_dir(setup.data, d.name)
+        if !std.sys.Fs.exists("$dir/working")? { continue }
+        let idle = try { std.sys.Fs.with_lock("$dir/lock", .ExclusiveNonBlocking) { true }? } catch { std.sys.IoError { .. } => false }
+        if !idle { continue }
+        let s = std.json.decode<Session>(std.sys.Fs.read_text("$dir/session.json") ?? "") ?? continue
+        start_agent(setup, s)?
+    }
+}
+
+priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    while !closing.load(.Acquire) {
+        revive(setup) ?? ()
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
 }
 
 /// Whether the request comes from the signed-in page. Answers what to say when it doesn't.
@@ -158,16 +179,16 @@ priv fn turned_away(req: http.Request, token: str) -> Option<http.Response> {
 }
 
 /// Runs what can be slow on other threads: plugins, and asking providers. The rest of the server goes on meanwhile.
-layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler needs { std.sys.Fs, std.sys.Process } {
+layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
         if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
             if turned_away(req, token) is .Some(no) { return .Reply(no.clone()) }
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
-                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", [method.clone()], req.body_bytes(), 60)?)).with_content_type("application/json") } catch {
-                    plugin.Refused { message } => http.Response.text(400, message.clone())
-                    _ => http.Response.text(500, "the plugin could not be started")
+                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone() }, 60)?)).with_content_type("application/json") } catch {
+                    host.Refused { message } => http.Response.text(400, message.clone())
+                    std.Malformed { .. } => http.Response.text(400, "that is not text")
                 }
                 return .Reply(asked.with_header("Cache-Control", "no-store"))
             }
@@ -300,13 +321,16 @@ pub fn main() -> u8 {
             let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
             provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(data, setup.host, setup.token, "$root/bin/keys"), std.tasks.PoolTasks } {
-                let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4 })?
+                let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
                 let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100) })?
                 defer handle.release()
                 std.sys.Stdio.eprintln("Open http://localhost:$port/?token=${setup.token}")
+                let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let problem = scope {
                     let workers = fork { pool.run() }
+                    let keeper = fork { plugin.keep(data, home, closing) }
+                    let agents = fork { keep_agents(setup, closing) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
                         provide { Roam(setup), Watch(data, home), http.PipeLane.None } {
@@ -321,6 +345,9 @@ pub fn main() -> u8 {
                     }
                     pool.close()
                     workers.join_ok()
+                    closing.store(true, .Release)
+                    keeper.join_ok()
+                    agents.join_ok()
                     ended
                 }
                 if !problem.is_empty() {

@@ -2,7 +2,8 @@
 /// The server and the page both read a session from this file.
 namespace agent
 
-/// `kind` is start, model, user, delta, thinking, assistant, result, retry, error, stopped or done.
+/// `kind` is start, model, user, delta, thinking, assistant, call, result, retry, resumed, error, stopped or done.
+/// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
 @derive(std.Json)
@@ -79,6 +80,58 @@ pub fn needs_reply(events: [Event]) -> bool {
         i += 1
     }
     waiting
+}
+
+/// Whether an agent that ended now would leave something undone.
+pub fn unfinished(events: [Event]) -> bool {
+    let out = false
+    for e in events { if e.kind != "model" { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
+    out
+}
+
+/// How often the agent was cut off without getting any further. None when nothing was cut off.
+priv fn cut_off(events: [Event]) -> Option<u64> {
+    if !unfinished(events) { return .None }
+    let began = false
+    let again: u64 = 0
+    for e in events {
+        match e.kind {
+            "start" | "done" | "error" | "stopped" => {
+                began = false
+                again = 0
+            }
+            "resumed" => again += 1
+            "user" | "model" => ()
+            "delta" | "thinking" | "retry" => began = true
+            _ => {
+                began = true
+                again = 0
+            }
+        }
+    }
+    if began { .Some(again) } else { .None }
+}
+
+/// The calls of the last reply that have no result yet.
+priv fn open_calls(events: [Event]) -> Vec<ai.Block> {
+    let out: Vec<ai.Block> = []
+    for e in events {
+        if e.kind == "assistant" { out = e.blocks.filter { b => b.kind == "call" } }
+        if e.kind == "result" { out.retain { b => b.id != e.call_id } }
+    }
+    out
+}
+
+test "an agent that was cut off is told from one that only starts" {
+    let user = Event { kind: "user", text: "a" }
+    let reply = Event { kind: "assistant", blocks: [ai.Block { kind: "call", id: "1" }, ai.Block { kind: "call", id: "2" }] }
+    let done = Event { kind: "result", call_id: "1" }
+    assert cut_off([user.clone()]).is_none() && unfinished([user.clone()]) && !unfinished([user.clone(), Event { kind: "error" }])
+    assert cut_off([user.clone(), Event { kind: "delta" }]) == .Some(0)
+    assert cut_off([user.clone(), Event { kind: "delta" }, Event { kind: "resumed" }]) == .Some(1)
+    assert cut_off([user.clone(), Event { kind: "resumed" }, reply.clone()]) == .Some(0)
+    let open = open_calls([user.clone(), reply.clone(), Event { kind: "call", call_id: "1" }, done.clone()])
+    assert open.len() == 1 && open[0].id == "2"
 }
 
 test "a message sent while the model was answering still needs a reply" {

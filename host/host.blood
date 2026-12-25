@@ -1,0 +1,127 @@
+/// Runs a plugin's server side: one program that stays up, as an object in Chord does.
+///
+/// The plugin is a layer of `Plugin`. What the layer makes with `let` is opened in order before the first call,
+/// and what it closes with `defer` is closed in reverse after the last one.
+/// Roam starts the program and starts it again after a crash. For new code it lets running calls finish first,
+/// so the old and the new code never run side by side.
+namespace host
+
+/// Says no to a call. The message is what the person or the agent reads.
+@derive(Show)
+pub struct Refused { pub message: str }
+
+/// One question. `input` is JSON. An agent's tool call also has the folder it works in and its session.
+@derive(std.Json)
+pub struct Call {
+    pub method: str
+    pub input: str = ""
+    pub cwd: str = ""
+    pub session: str = ""
+}
+
+@derive(std.Json)
+pub struct Reply { pub ok: bool, pub text: str }
+
+pub shareable service Plugin {
+    /// Answers a call. Several can run at the same time.
+    fn call(c: Call) -> str fails { Refused }
+    /// Runs in the background as long as the plugin is live. It runs again after the milliseconds it answers, or never when it answers none.
+    fn work() -> Option<i64>
+}
+
+const LONGEST: u64 = 50_000_000
+
+/// Reads until the other side has said everything.
+pub fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < LONGEST { if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break } }
+    std.bytes.to_str(got.view_of())?.clone()
+}
+
+/// The first byte says that the call was taken, so the caller knows whether it can safely ask again.
+priv fn take(move fd: std.os.Fd) needs { Plugin, std.sys.Net } {
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, ['+']) ?? return
+    let text = read_all(fd) ?? return
+    let reply = match (try std.json.decode<Call>(text)).ok() {
+        .Some(c) => try { Reply { ok: true, text: Plugin.call(c)? } } catch { Refused { message } => Reply { ok: false, text: message.clone() } }
+        .None => Reply { ok: false, text: "that is not a call" }
+    }
+    std.sys.Net.send(fd, std.bytes.of_str(std.json.encode(reply))) ?? ()
+}
+
+/// How many calls can run at the same time. More wait for their turn.
+const HANDS: u64 = 32
+
+priv fn answer_all(calls: std.sync.Channel<std.os.Fd>) needs { Plugin, std.sys.Net, std.tasks.Tasks } {
+    loop {
+        let fd: std.os.Fd = calls.recv() ?? return
+        take(move fd)
+    }
+}
+
+/// What a server side's `main` does, inside `provide`: `host.run(about()) { provide { Mine } { host.serve()? } }?`.
+/// Roam also starts the program only to ask what the plugin adds, and nothing is opened then.
+/// An older program of this plugin may still be finishing its last calls. The lock waits for it, so two never hold the same things.
+pub fn run(about: roam.About, body: () -> () from { body } fails E) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, E } {
+    if (std.sys.Env.arg(0) ?? "") == "about" {
+        std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(about)))?
+        return
+    }
+    std.sys.Fs.with_lock("${std.sys.Env.arg(1) ?? ""}.lock", .Exclusive) { body()? }?
+}
+
+/// How long calls get to finish once Roam wants this program to end.
+const DRAIN_MS: u64 = 5_000
+
+/// Takes calls until Roam closes this program's stdin.
+pub fn serve() needs { Plugin, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    let socket = std.sys.Env.arg(1) ?? ""
+    let listener = std.sys.Unix.listen_with_mode(socket, 64, 0o600)?
+    defer std.sys.Net.close_quiet(move listener)
+    // Hands each caller to a thread of its own.
+    let calls: std.sync.Channel<std.os.Fd> = std.sync.Channel.new(0)
+    defer std.sync.Channel.close_drain(move calls, { move fd => std.sys.Net.close_quiet(move fd) })
+    let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let closed = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move closed)
+    let finished = std.sync.WaitFlag.new()
+    defer std.sync.WaitFlag.close(move finished)
+    scope {
+        let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls); true }) }
+        let work = fork {
+            while !closing.load(.Acquire) {
+                let again = Plugin.work() ?? break
+                let _ = closed.wait_timeout(if again < 1 { 1_000_000 } else { again.to_u64() * 1_000_000 })
+            }
+        }
+        let ears = fork {
+            // Ends when Roam closes the pipe, or is gone itself.
+            let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new()
+            closing.store(true, .Release)
+            closed.notify_all()
+            // A last visitor, who only wakes the loop below.
+            if (try std.sys.Unix.connect(socket)) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+            // What still runs then is cut off, because the new code is waiting.
+            if !finished.wait_timeout(DRAIN_MS * 1_000_000) { std.sys.Process.exit(0) }
+        }
+        loop {
+            let fd = std.sys.Unix.accept(listener) ?? break
+            if closing.load(.Acquire) {
+                std.sys.Net.close_quiet(move fd)
+                break
+            }
+            match calls.send(move fd) {
+                .Ok(_) => ()
+                .Err(.Closed { item } | .Full { item }) => std.sys.Net.close_quiet(move item)
+            }
+        }
+        std.sys.Fs.remove(socket) ?? ()
+        // The calls that were taken still finish.
+        calls.close()
+        work.join_ok()
+        hands.join_ok()
+        finished.notify_all()
+        ears.join_ok()
+    }
+}

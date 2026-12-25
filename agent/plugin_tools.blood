@@ -1,12 +1,24 @@
-/// What plugins add to the agent: tools and words for its instructions.
+/// What plugins add to the agent: tools, words for its instructions, and hooks into its work.
 namespace agent
 
-struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, prompt: str }
+struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, before: Vec<str>, after: Vec<str> }
+
+/// Tools that may run twice, because running them changes nothing.
+const SAFE: [str; 3] = ["read", "models", "classify"]
+
+/// Asks a plugin something. It also gets the folder the agent works in and the session's id.
+priv fn ask_plugin(s: Settings, name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
+    plugin.ask(ai.data_dir(), name, host.Call { method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session() }, 600) catch {
+        host.Refused { message } => fail ToolFailed { message: message.clone() }
+    }
+}
 
 /// All tools, Roam's own first. A plugin's tool with the name of another one takes its place.
-priv fn from_plugins() -> Added needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let out = Added { tools: tools(), owners: std.Map.new(), prompt: "" }
-    for pair in plugin.additions(ai.data_dir())? {
+priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
+    let safe: Vec<str> = []
+    for name in SAFE { safe.push(name.clone()) }
+    let out = Added { tools: tools(), owners: std.Map.new(), safe, prompt: "", before: [], after: [] }
+    for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
         for t in about.tools {
             let tool = ai.Tool { name: t.name.clone(), description: t.description.clone(), schema: t.schema.encode() }
@@ -14,16 +26,42 @@ priv fn from_plugins() -> Added needs { std.sys.Env, std.sys.Fs, std.sys.Process
             while at < out.tools.len() && out.tools[at].name != t.name { at += 1 }
             if at < out.tools.len() { out.tools[at] = tool } else { out.tools.push(tool) }
             out.owners.insert(t.name.clone(), name.clone())
+            out.safe.retain { one => one != t.name }
+            if t.safe { out.safe.push(t.name.clone()) }
         }
-        if !about.prompt.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n${about.prompt}") }
+        let words = about.prompt.clone()
+        // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.
+        if about.hooks.contains("prompt") { words = ask_plugin(s, name, "prompt", "null") ?? "" }
+        if !words.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n$words") }
+        if about.hooks.contains("before_tool") { out.before.push(name.clone()) }
+        if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
     }
     out
 }
 
-/// The program gets the tool's name, the folder the agent works in and the session's id, with the input on stdin.
-priv fn run_plugin_tool(s: Settings, owner: str, name: str, input: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ToolFailed, std.sys.IoError } {
-    plugin.ask(ai.data_dir(), owner, [name.clone(), s.cwd.clone(), s.session()], std.bytes.of_str(input), 600) catch {
-        plugin.Refused { message } => fail ToolFailed { message: message.clone() }
+priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall) -> roam.Hooked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
+    std.json.decode<roam.Hooked>(ask_plugin(s, name, method, std.json.encode(about))?) ?? roam.Hooked {}
+}
+
+/// Runs a tool between the hooks of the plugins. The answer still lacks the call it belongs to.
+priv fn run_call(s: Settings, added: Added, c: ai.Block) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let now = roam.ToolCall { tool: c.name.clone(), input: std.json.Value.parse(c.input) ?? std.json.Value.Null }
+    let out = try {
+        for name in added.before {
+            let said = ask_hook(s, name, "before_tool", now)?
+            if !said.refuse.is_empty() { fail ToolFailed { message: said.refuse.clone() } }
+            if said.input is .Some(input) { now.input = input.clone() }
+        }
+        call_tool(s, added.owners, c.name, now.input.encode())?
+    } catch {
+        ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
         _ => ?
     }
+    for name in added.after {
+        now.text = out.text.clone()
+        now.failed = out.failed
+        let said = ask_hook(s, name, "after_tool", now) ?? roam.Hooked {}
+        if said.text is .Some(text) { out.text = text.clone() }
+    }
+    out
 }

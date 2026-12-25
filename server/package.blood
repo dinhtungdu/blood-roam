@@ -1,10 +1,12 @@
 Package {
     name: "server"
     entry: "server.main"
+    ffi: Ffi {}
     deps: [
-        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio] }
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }
         Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }
-        Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio] }
+        Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
+        Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

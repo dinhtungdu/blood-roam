@@ -123,8 +123,8 @@ priv fn generate(s: Settings, a: DrawArgs) -> Event needs { std.sys.Clock, std.s
 }
 
 /// Runs any tool. The answer still lacks the call it belongs to. `owners` says which tools are a plugin's.
-pub fn call_tool(s: Settings, owners: std.Map<str, str>, name: str, input: str) -> Event needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { ToolFailed, std.sys.IoError } {
-    if owners.lookup(name) is .Some(plugin) { return Event { kind: "result", text: tail(run_plugin_tool(s, plugin, name, input)?) } }
+pub fn call_tool(s: Settings, owners: std.Map<str, str>, name: str, input: str) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed, std.sys.IoError } {
+    if owners.lookup(name) is .Some(plugin) { return Event { kind: "result", text: tail(ask_plugin(s, plugin, name, input)?) } }
     if name == "models" {
         let a = args<ListArgs>(input)?
         if a.kind != "image" && a.kind != "classifier" { fail ToolFailed { message: "type must be image or classifier" } }

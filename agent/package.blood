@@ -1,6 +1,7 @@
 Package {
     name: "agent"
     entry: "agent.main"
-    deps: [Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }, Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio] }, Dep { name: "roam", caps: [] }]
-    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }, Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
 }

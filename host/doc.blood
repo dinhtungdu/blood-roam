@@ -1,0 +1,20 @@
+/// What a plugin keeps: values in files of its data folder, `NAME.json`. They outlive new code and restarts.
+namespace host
+
+/// Opens what was kept under this name, or begins with `start`. Several calls can run at once, so it comes in a lock: `lines.with { mut all => ... }`.
+/// New fields need a default, so that what older code kept still opens. A file that doesn't fit is put aside, never overwritten.
+pub fn open<T: std.Json + std.Portable>(name: str, move start: T) -> std.sync.Mutex<T> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$name.json"
+    if std.sys.Fs.exists(path)? {
+        match (try std.json.decode<T>(std.sys.Fs.read_text(path) ?? "")) {
+            .Ok(value) => return std.sync.Mutex.new(value)
+            .Err(_) => std.sys.Fs.rename(path, "$path.unread")?
+        }
+    }
+    std.sync.Mutex.new(move start)
+}
+
+/// Keeps the value, in one step. Open pages that read from the plugin ask again.
+pub fn save<T: std.Json>(name: str, value: T) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.write_atomic("$name.json", std.bytes.of_str(std.json.encode(value))) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+}

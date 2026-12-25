@@ -1,0 +1,6 @@
+Package {
+    name: "host"
+    deps: [Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    ffi: Ffi {}
+}

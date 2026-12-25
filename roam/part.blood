@@ -48,12 +48,27 @@ pub struct Asked {
 pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
 
 /// A tool a plugin's server side gives the agent. `schema` is the JSON Schema of its input.
+/// `safe` says it can run twice without harm, so it simply runs again when the agent was cut off in the middle of it.
 @derive(std.Json)
-pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Value }
+pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Value, pub safe: bool = false }
 
-/// What a plugin's server side answers to `about`: what it adds to the agent.
+/// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
+/// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool" and "after_tool".
 @derive(std.Json)
-pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "" }
+pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [] }
+
+/// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
+@derive(std.Json)
+pub struct ToolCall { pub tool: str, pub input: std.json.Value, pub text: str = "", pub failed: bool = false }
+
+/// What they answer. Nothing in it means: go on as it is.
+/// With `refuse` the tool doesn't run, and the agent reads why. `input` changes what the tool gets, and `text` what the agent reads of its answer.
+@derive(std.Json)
+pub struct Hooked {
+    @std.Json(omit_empty: true) pub refuse: str = ""
+    @std.Json(omit_empty: true) pub input: Option<std.json.Value> = Option.None
+    @std.Json(omit_empty: true) pub text: Option<str> = Option.None
+}
 
 @derive(std.Json)
 pub struct Answer {
