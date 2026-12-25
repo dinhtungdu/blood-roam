@@ -1,0 +1,77 @@
+/// The tools the agent can call.
+namespace agent
+
+const MAX_OUTPUT: u64 = 50_000
+const BASH_TIMEOUT_NS: u64 = 600_000_000_000
+
+pub struct ToolFailed { message: str }
+
+/// Keeps the end of long output, where errors usually are.
+priv fn tail(s: str) -> str {
+    if s.len() <= MAX_OUTPUT { return s.clone() }
+    let from = s.floor_char_boundary(s.len() - MAX_OUTPUT)
+    "[earlier output cut]\n${s[from..s.len()]}"
+}
+
+priv fn field(input: str, name: str) -> str fails { ToolFailed } {
+    try { std.json.Cursor.new(std.bytes.of_str(input)).field(name)?.as_str()? } catch {
+        std.json.Bad { .. } => fail ToolFailed { message: "missing or wrong argument: $name" }
+    }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { ToolFailed } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" }
+        std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
+    }
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { ToolFailed } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { .. } => fail ToolFailed { message: "could not write $path" }
+    }
+}
+
+pub fn run_tool(cwd: str, name: str, input: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    if name == "bash" {
+        let cmd = std.sys.command("bash")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, field(input, "command")?)
+        std.sys.in_dir(mut cmd, cwd)
+        std.sys.timeout(mut cmd, BASH_TIMEOUT_NS)
+        let out = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { .. } => fail ToolFailed { message: "could not start bash" }
+        }
+        let text = tail("${out.stdout}${out.stderr}")
+        if out.timed_out { fail ToolFailed { message: "$text\nstopped after 10 minutes" } }
+        if out.status is std.sys.Exit.Code { code: 0 } { return text }
+        fail ToolFailed { message: "$text\ncommand failed: ${out.status}" }
+    }
+    let path = std.path.join(cwd, field(input, "path")?)
+    if name == "read" { return tail(read_file(path)?) }
+    if name == "write" {
+        write_file(path, field(input, "content")?)?
+        return "wrote $path"
+    }
+    if name == "edit" {
+        let old = field(input, "old")?
+        let text = read_file(path)?
+        if old.is_empty() { fail ToolFailed { message: "the old text is empty" } }
+        let parts = text.split(old)
+        if parts.len() != 2 { fail ToolFailed { message: "the old text occurs ${parts.len() - 1} times, not once" } }
+        write_file(path, "${parts[0]}${field(input, "new")?}${parts[1]}")?
+        return "edited $path"
+    }
+    fail ToolFailed { message: "no such tool: $name" }
+}
+
+test "edit refuses text that occurs twice" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/a", "x y x")?
+        let refused = try { run_tool("/w", "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
+        assert refused == "the old text occurs 2 times, not once"
+        assert run_tool("/w", "edit", r#"{"path":"a","old":"y","new":"z"}"#)? == "edited /w/a"
+        assert std.sys.Fs.read_text("/w/a")? == "x z x"
+    }
+}

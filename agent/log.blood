@@ -1,0 +1,73 @@
+/// The session log: one JSON event per line, only ever appended to.
+/// The server and the page both read a session from this file.
+namespace agent
+
+@derive(std.Json)
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    /// The tool's arguments, as JSON text.
+    pub input: str
+}
+
+/// `kind` is user, delta, assistant, result, error, stopped or done.
+@derive(std.Json)
+pub struct Event {
+    pub kind: str
+    pub text: str = ""
+    pub calls: Vec<ToolCall> = []
+    pub call_id: str = ""
+    pub failed: bool = false
+    /// For a reply: how many events the model had been given. Messages after that are still unanswered.
+    pub seen: u64 = 0
+}
+
+pub fn append(path: str, e: Event) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let line = std.json.encode(e)
+    line.push("\n")
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+}
+
+/// Reads every whole event. A last line cut short by a crash is skipped.
+pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<Event> = []
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        if (try std.json.decode<Event>(line)).ok() is .Some(e) { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Whether the model has something to answer: a message it hasn't seen, or results of its own tool calls.
+/// A stop drops everything before it.
+pub fn needs_reply(events: [Event]) -> bool {
+    let seen: u64 = 0
+    let waiting = false
+    let i: u64 = 0
+    for e in events {
+        if e.kind == "assistant" {
+            seen = e.seen
+            waiting = !e.calls.is_empty()
+        } else if e.kind == "stopped" {
+            seen = i + 1
+            waiting = false
+        }
+        i += 1
+    }
+    i = 0
+    for e in events {
+        if e.kind == "user" && i >= seen { waiting = true }
+        i += 1
+    }
+    waiting
+}
+
+test "a message sent while the model was answering still needs a reply" {
+    let user = Event { kind: "user", text: "a" }
+    assert needs_reply([user.clone()])
+    assert !needs_reply([user.clone(), Event { kind: "assistant", text: "b", seen: 1 }])
+    assert needs_reply([user.clone(), user.clone(), Event { kind: "assistant", text: "b", seen: 1 }])
+    assert !needs_reply([user.clone(), Event { kind: "stopped" }])
+    assert needs_reply([user.clone(), Event { kind: "stopped" }, user.clone()])
+}

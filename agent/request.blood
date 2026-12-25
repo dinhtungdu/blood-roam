@@ -1,0 +1,68 @@
+/// Turns a session log into a request for the Anthropic Messages API.
+namespace agent
+
+pub const TOOLS: str = r#"[{"name":"read","description":"Read a text file.","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},{"name":"write","description":"Write a text file, replacing it if it exists.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"edit","description":"Replace one exact piece of text in a file. The old text must occur exactly once.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"}},"required":["path","old","new"]}},{"name":"bash","description":"Run a shell command and return its output.","input_schema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]"#
+
+priv fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+
+priv fn call_block(c: ToolCall) -> str {
+    "{\"type\":\"tool_use\",\"id\":${quoted(c.id)},\"name\":${quoted(c.name)},\"input\":${c.input}}"
+}
+
+/// The model wants each call's result right after the call, so it goes there even if the person wrote in between.
+/// A call without a result was cut off by a stop or a crash.
+priv fn result_block(events: [Event], id: str) -> str {
+    for e in events {
+        if e.kind == "result" && e.call_id == id {
+            return "{\"type\":\"tool_result\",\"tool_use_id\":${quoted(id)},\"is_error\":${e.failed},\"content\":${quoted(e.text)}}"
+        }
+    }
+    "{\"type\":\"tool_result\",\"tool_use_id\":${quoted(id)},\"is_error\":true,\"content\":\"stopped before it finished\"}"
+}
+
+/// Adds the person's messages from `sent` up to `end`, which is what the model had been given by then.
+priv fn add_user_text(events: [Event], mut sent: u64, end: u64, mut out: Vec<str>) {
+    while sent < end && sent < events.len() {
+        if events[sent].kind == "user" { out.push("{\"type\":\"text\",\"text\":${quoted(events[sent].text)}}") }
+        sent += 1
+    }
+}
+
+/// Neighbours from the same side share one message.
+pub fn messages(events: [Event]) -> str {
+    let out: Vec<str> = []
+    let from_user: Vec<str> = []
+    let sent: u64 = 0
+    for e in events {
+        if e.kind == "assistant" { add_user_text(events, mut sent, e.seen, mut from_user) }
+        if e.kind != "assistant" || (e.text.is_empty() && e.calls.is_empty()) { continue }
+        if !from_user.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(from_user, ",")}]}") }
+        from_user.clear()
+        let blocks: Vec<str> = []
+        if !e.text.is_empty() { blocks.push("{\"type\":\"text\",\"text\":${quoted(e.text)}}") }
+        for c in e.calls {
+            blocks.push(call_block(c))
+            from_user.push(result_block(events, c.id))
+        }
+        out.push("{\"role\":\"assistant\",\"content\":[${std.text.join(blocks, ",")}]}")
+    }
+    add_user_text(events, mut sent, events.len(), mut from_user)
+    if !from_user.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(from_user, ",")}]}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn request(model: str, system: str, events: [Event]) -> str {
+    "{\"model\":${quoted(model)},\"max_tokens\":16000,\"stream\":true,\"system\":${quoted(system)},\"tools\":$TOOLS,\"messages\":${messages(events)}}"
+}
+
+test "a message sent during a tool goes after the results, and a cut off call gets one" {
+    let calls: Vec<ToolCall> = [ToolCall { id: "a", name: "bash", input: "{}" }, ToolCall { id: "b", name: "bash", input: "{}" }]
+    let log: Vec<Event> = [
+        Event { kind: "user", text: "hi \"you\"" },
+        Event { kind: "delta", text: "ignored" },
+        Event { kind: "assistant", calls, seen: 1 },
+        Event { kind: "user", text: "and?" },
+        Event { kind: "result", call_id: "a", text: "1" },
+    ]
+    assert messages(log) == r#"[{"role":"user","content":[{"type":"text","text":"hi \"you\""}]},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"bash","input":{}},{"type":"tool_use","id":"b","name":"bash","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","is_error":false,"content":"1"},{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"stopped before it finished"},{"type":"text","text":"and?"}]}]"#
+}
