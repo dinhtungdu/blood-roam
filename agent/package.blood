@@ -1,5 +1,6 @@
 Package {
     name: "agent"
     entry: "agent.main"
+    deps: [Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process] }]
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
 }

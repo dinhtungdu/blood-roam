@@ -1,0 +1,1 @@
+{"anthropic":[{"id":"test","name":"Test","api":"anthropic-messages","provider":"anthropic","baseUrl":"http://127.0.0.1:1","reasoning":false,"input":["text"],"cost":{"input":1,"output":5,"cacheRead":0,"cacheWrite":0},"contextWindow":200000,"maxTokens":16000}]}

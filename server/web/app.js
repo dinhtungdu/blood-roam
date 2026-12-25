@@ -26,6 +26,18 @@ function addCall(s, c) {
   s.calls.set(c.id, { summary, output, running: true })
 }
 
+function addThinking(text) {
+  const box = document.createElement("details")
+  const summary = document.createElement("summary")
+  summary.textContent = "Thinking"
+  const words = document.createElement("div")
+  words.className = "thinking"
+  words.textContent = text
+  box.append(summary, words)
+  $("log").append(box)
+  return box
+}
+
 function draw(s, e) {
   if (e.kind === "user") {
     add("user", e.text)
@@ -33,12 +45,19 @@ function draw(s, e) {
   } else if (e.kind === "delta") {
     s.reply ??= add("reply", "")
     s.reply.append(e.text)
+  } else if (e.kind === "thinking") {
+    s.thinking ??= addThinking("")
+    s.thinking.lastChild.append(e.text)
   } else if (e.kind === "assistant") {
     // The whole reply replaces its pieces, so pieces from a run that was cut off can't stay behind.
-    if (e.text) (s.reply ?? add("reply", "")).textContent = e.text
-    else s.reply?.remove()
-    s.reply = null
-    for (const c of e.calls) addCall(s, c)
+    s.reply?.remove()
+    s.thinking?.remove()
+    s.reply = s.thinking = null
+    for (const b of e.blocks ?? []) {
+      if (b.kind === "text" && b.text.trim()) add("reply", b.text)
+      if (b.kind === "thinking" && b.text.trim()) addThinking(b.text)
+      if (b.kind === "call") addCall(s, b)
+    }
   } else if (e.kind === "result") {
     const call = s.calls.get(e.call_id)
     if (!call) return
@@ -46,7 +65,7 @@ function draw(s, e) {
     call.output.textContent = e.text || "(no output)"
     if (e.failed) call.summary.append(" · failed")
   } else if (e.kind === "error" || e.kind === "stopped") {
-    s.reply = null
+    s.reply = s.thinking = null
     s.busy = false
     add(e.kind === "error" ? "error" : "note", e.text || "Stopped")
     for (const call of s.calls.values()) if (call.running) call.output.textContent = "Stopped"
@@ -107,7 +126,7 @@ function show() {
   if (current?.id === now?.id) return
   $("log").replaceChildren()
   $("stop").hidden = true
-  current = now ? { id, at: 0, calls: new Map(), reply: null, busy: false } : null
+  current = now ? { id, at: 0, calls: new Map(), reply: null, thinking: null, busy: false } : null
   if (current) read(current)
 }
 

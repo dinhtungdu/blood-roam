@@ -33,6 +33,8 @@ class Model(BaseHTTPRequestHandler):
         text = last.get("text", "")
         calls = [json.loads(l[4:]) for l in text.splitlines() if l.startswith("RUN ")]
         say = "On it." if calls else ("Done: " + str(last.get("content", text))[-200:])
+        self.send({"type": "message_start", "message": {"usage": {"input_tokens": 1000, "output_tokens": 1}}})
+        self.send({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         for word in say.split(" "):
             self.send({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": word + " "}})
             time.sleep(0.05)
@@ -42,7 +44,7 @@ class Model(BaseHTTPRequestHandler):
             raw = json.dumps(c["input"])
             for at in range(0, len(raw), 7):
                 self.send({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": raw[at : at + 7]}})
-        self.send({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}})
+        self.send({"type": "message_delta", "delta": {"stop_reason": "tool_use" if calls else "end_turn"}, "usage": {"output_tokens": 200}})
 
     def send(self, event):
         self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())

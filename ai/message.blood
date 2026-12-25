@@ -1,0 +1,156 @@
+/// One conversation format for every provider. Each API's code turns it into that API's own shape.
+namespace ai
+
+/// A piece of a message. `kind` is text, thinking, image or call.
+@derive(std.Json)
+pub struct Block {
+    pub kind: str
+    /// The words of a text or thinking block, or an image's base64 data.
+    pub text: str = ""
+    /// What the provider needs back to continue its own thinking. Only the model that wrote it can read it.
+    pub signature: str = ""
+    /// The provider hid this thinking. Only `signature` means anything.
+    pub redacted: bool = false
+    /// An image's type, such as image/png.
+    pub mime: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    /// A tool call's arguments, as JSON text.
+    pub input: str = ""
+}
+
+/// `role` is user, assistant or result.
+@derive(std.Json)
+pub struct Message {
+    pub role: str
+    pub blocks: Vec<Block> = []
+    /// For a reply: who wrote it, and why it ended (stop, length, tools, error or aborted).
+    pub api: str = ""
+    pub provider: str = ""
+    pub model: str = ""
+    pub stop: str = ""
+    /// For a tool's result.
+    pub call_id: str = ""
+    pub tool: str = ""
+    pub failed: bool = false
+}
+
+pub fn text_block(text: str) -> Block { Block { kind: "text", text: text.clone() } }
+
+/// Replaces each run of images with one note, for models that can't see.
+priv fn without_images(blocks: [Block], note: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let noted = false
+    for b in blocks {
+        if b.kind != "image" {
+            out.push(b.clone())
+            noted = b.text == note
+        } else if !noted {
+            out.push(text_block(note))
+            noted = true
+        }
+    }
+    out
+}
+
+/// What another model may be shown of a reply. Its thinking is dropped: sent as plain text, the new model
+/// would take it for something the first one said out loud.
+priv fn from_other_model(blocks: [Block]) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in blocks {
+        if b.kind == "thinking" { continue }
+        let copy = b.clone()
+        copy.signature = ""
+        out.push(copy)
+    }
+    out
+}
+
+/// Adds a failed result for every call that never got one, because APIs refuse a call without a result.
+priv fn close_calls(mut out: Vec<Message>, mut open: Vec<Block>) {
+    for c in open {
+        out.push(Message { role: "result", call_id: c.id.clone(), tool: c.name.clone(), failed: true, blocks: [text_block("stopped before it finished")] })
+    }
+    open.clear()
+}
+
+/// Makes a conversation safe to send to `model`, whichever models wrote it.
+/// Broken replies are left out, and results follow their calls even when the person wrote in between.
+pub fn prepare(messages: [Message], model: Model) -> Vec<Message> {
+    let sees = model.input.contains("image")
+    let out: Vec<Message> = []
+    let open: Vec<Block> = []
+    let held: Vec<Message> = []
+    for m in messages {
+        let copy = m.clone()
+        if m.role == "assistant" {
+            if m.stop == "error" || m.stop == "aborted" { continue }
+            close_calls(mut out, mut open)
+            for h in held { out.push(h.clone()) }
+            held.clear()
+            if m.provider != model.provider || m.api != model.api || m.model != model.id { copy.blocks = from_other_model(m.blocks) }
+            for b in copy.blocks { if b.kind == "call" { open.push(b.clone()) } }
+            out.push(copy)
+        } else if m.role == "result" {
+            let at: u64 = 0
+            while at < open.len() && open[at].id != m.call_id { at += 1 }
+            // A result whose call was left out has nothing to belong to.
+            if (try open.remove(at)).ok().is_none() { continue }
+            if !sees { copy.blocks = without_images(m.blocks, "(tool image omitted: model does not support images)") }
+            out.push(copy)
+        } else {
+            if !sees { copy.blocks = without_images(m.blocks, "(image omitted: model does not support images)") }
+            if open.is_empty() { out.push(copy) } else { held.push(copy) }
+        }
+        if open.is_empty() {
+            for h in held { out.push(h.clone()) }
+            held.clear()
+        }
+    }
+    close_calls(mut out, mut open)
+    for h in held { out.push(h.clone()) }
+    out
+}
+
+priv fn model_for_test(id: str, input: Vec<str>) -> Model {
+    Model { id: id.clone(), name: "", api: "a", provider: "p", base_url: "", input: input.clone() }
+}
+
+priv fn shape(messages: [Message]) -> str {
+    let out: Vec<str> = []
+    for m in messages {
+        let parts: Vec<str> = []
+        for b in m.blocks { parts.push("${b.kind}:${b.text}${b.id}${b.signature}") }
+        out.push("${m.role}(${std.text.join(parts, ",")})")
+    }
+    std.text.join(out, " ")
+}
+
+test "another model gets the words and calls but not the thinking or signatures" {
+    let reply = Message { role: "assistant", api: "a", provider: "p", model: "one", stop: "tools", blocks: [
+        Block { kind: "thinking", text: "hm", signature: "S" },
+        Block { kind: "text", text: "hi", signature: "T" },
+        Block { kind: "call", id: "c1", name: "bash", signature: "G" },
+    ] }
+    let log: Vec<Message> = [reply, Message { role: "result", call_id: "c1", blocks: [text_block("ok")] }]
+    assert shape(prepare(log, model_for_test("one", []))) == "assistant(thinking:hmS,text:hiT,call:c1G) result(text:ok)"
+    assert shape(prepare(log, model_for_test("two", []))) == "assistant(text:hi,call:c1) result(text:ok)"
+}
+
+test "results stay next to their calls, and a call without one gets a failed result" {
+    let two = Message { role: "assistant", stop: "tools", blocks: [Block { kind: "call", id: "x" }, Block { kind: "call", id: "y" }] }
+    let log: Vec<Message> = [
+        two,
+        Message { role: "user", blocks: [text_block("wait")] },
+        Message { role: "result", call_id: "x", blocks: [text_block("1")] },
+        Message { role: "assistant", stop: "error", blocks: [Block { kind: "call", id: "z" }] },
+        Message { role: "result", call_id: "z", blocks: [text_block("lost")] },
+    ]
+    assert shape(prepare(log, model_for_test("m", []))) == "assistant(call:x,call:y) result(text:1) result(text:stopped before it finished) user(text:wait)"
+}
+
+test "a model that can't see gets one note for a run of images" {
+    let log: Vec<Message> = [Message { role: "user", blocks: [Block { kind: "image", text: "AA" }, Block { kind: "image", text: "BB" }, text_block("what?")] }]
+    assert shape(prepare(log, model_for_test("m", []))) == "user(text:(image omitted: model does not support images),text:what?)"
+    assert shape(prepare(log, model_for_test("m", ["image"]))) == "user(image:AA,image:BB,text:what?)"
+}

@@ -1,0 +1,77 @@
+/// What goes to a model and what comes back, the same for every API.
+namespace ai
+
+/// `schema` is the JSON Schema of the arguments, as text.
+pub struct Tool { pub name: str, pub description: str, pub schema: str }
+
+pub struct Ask {
+    pub system: str = ""
+    pub messages: Vec<Message> = []
+    pub tools: Vec<Tool> = []
+    /// A thinking level from LEVELS.
+    pub level: str = "off"
+    /// The most the reply may use. 0 means as much as the model allows.
+    pub max_tokens: u64 = 0
+    /// The conversation's id, which some providers use to find their cache.
+    pub session: str = ""
+}
+
+/// An HTTP request without its key. `path` goes after the model's address.
+pub struct Request { pub path: str, pub headers: Vec<str> = [], pub body: str }
+
+/// A reply as it arrives. `stop` stays empty until the provider says why it ended.
+pub struct Reply {
+    pub blocks: Vec<Block> = []
+    pub usage: Usage = Usage {}
+    pub stop: str = ""
+    pub error: str = ""
+}
+
+/// Words that just arrived, to show at once. `kind` is text or thinking, or empty when there is nothing to show.
+pub struct Piece { pub kind: str = "", pub text: str = "" }
+
+pub fn quoted(s: str) -> str { std.json.encode(s.clone()) }
+
+/// A provider quirk from the model list, or `fallback` where the list says nothing.
+pub fn Model.flag(m: Model, name: str, fallback: bool) -> bool {
+    match try m.compat.get(name) {
+        .Ok(v) => if v is std.json.Value.Bool { value } { value } else { fallback }
+        .Err(_) => fallback
+    }
+}
+
+/// The provider's own word for a thinking level.
+pub fn Model.level_word(m: Model, level: str) -> str {
+    match try m.thinking_level_map.get(level) {
+        .Ok(word) => word ?? level.clone()
+        .Err(_) => level.clone()
+    }
+}
+
+/// A rough count: four bytes a token, and a fixed price for an image.
+pub fn Ask.tokens(a: Ask) -> u64 {
+    let bytes = a.system.len()
+    for t in a.tools { bytes += t.name.len() + t.description.len() + t.schema.len() }
+    for m in a.messages {
+        for b in m.blocks { bytes += if b.kind == "image" { 4800 } else { b.text.len() + b.input.len() + b.name.len() } }
+    }
+    bytes / 4
+}
+
+/// The reply limit that still fits beside the conversation, with room for the provider counting more than we do.
+pub fn Ask.limit(a: Ask, m: Model) -> u64 {
+    let wanted = if a.max_tokens == 0 { m.max_tokens } else { a.max_tokens }
+    if m.context_window == 0 { return wanted }
+    let used = a.tokens()
+    let used = used + (if used * 15 / 100 > 4096 { used * 15 / 100 } else { 4096 })
+    let room: u64 = if used < m.context_window { m.context_window - used } else { 1 }
+    if wanted < room { wanted } else { room }
+}
+
+test "a nearly full conversation leaves a smaller reply limit" {
+    let m = Model { id: "", name: "", api: "", provider: "", base_url: "", context_window: 10_000, max_tokens: 8000 }
+    assert Ask {}.limit(m) == 5904
+    assert Ask { max_tokens: 100 }.limit(m) == 100
+    let long = Ask { messages: [Message { role: "user", blocks: [text_block("abcd".repeat(9000))] }] }
+    assert long.limit(m) == 1
+}

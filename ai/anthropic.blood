@@ -1,0 +1,222 @@
+/// The Anthropic Messages API, also spoken by Copilot, OpenRouter, MiniMax, Fireworks and others.
+namespace ai
+
+priv const CACHE: str = r#","cache_control":{"type":"ephemeral"}"#
+
+/// Anthropic allows only letters, digits, _ and - in a call's id, and 64 of them. Other providers' ids are longer.
+priv fn anthropic_id(id: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(id) {
+        if out.len() == 64 { break }
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        out.push(if ok { std.bytes.to_str([b]) ?? "_" } else { "_" })
+    }
+    out
+}
+
+/// One block without its closing brace, so a cache mark can still be added. Empty when there is nothing to send.
+priv fn anthropic_block(b: Block, empty_signature: bool) -> str {
+    if b.kind == "image" { return "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${quoted(b.mime)},\"data\":${quoted(b.text)}}" }
+    if b.kind == "call" {
+        return "{\"type\":\"tool_use\",\"id\":${quoted(anthropic_id(b.id))},\"name\":${quoted(b.name)},\"input\":${b.input}"
+    }
+    if b.kind == "thinking" {
+        if b.redacted { return "{\"type\":\"redacted_thinking\",\"data\":${quoted(b.signature)}" }
+        if !b.signature.is_empty() || (empty_signature && !b.text.trim().is_empty()) {
+            return "{\"type\":\"thinking\",\"thinking\":${quoted(b.text)},\"signature\":${quoted(b.signature)}"
+        }
+    }
+    if b.text.trim().is_empty() { return "" }
+    "{\"type\":\"text\",\"text\":${quoted(b.text)}"
+}
+
+priv fn anthropic_blocks(blocks: [Block], empty_signature: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in blocks {
+        let one = anthropic_block(b, empty_signature)
+        if !one.is_empty() { out.push(one) }
+    }
+    out
+}
+
+/// A tool's result. Anthropic refuses images in a failed one, so those go in `after`, behind all results.
+priv fn anthropic_result(m: Message, mut after: Vec<str>) -> str {
+    let inside: Vec<Block> = []
+    for b in m.blocks {
+        if m.failed && b.kind == "image" { after.push(anthropic_block(b, false)) } else { inside.push(b.clone()) }
+    }
+    if !inside.is_empty() && inside.len() < m.blocks.len() || inside.is_empty() { inside.push(text_block(if m.blocks.is_empty() { "(no output)" } else { "(image attached after the tool results)" })) }
+    let parts: Vec<str> = []
+    for p in anthropic_blocks(inside, false) { parts.push("$p}") }
+    "{\"type\":\"tool_result\",\"tool_use_id\":${quoted(anthropic_id(m.call_id))},\"is_error\":${m.failed},\"content\":[${std.text.join(parts, ",")}]"
+}
+
+/// Neighbouring results and messages from the person share one message. The last one gets the cache mark.
+priv fn anthropic_messages(messages: [Message], empty_signature: bool) -> str {
+    let out: Vec<str> = []
+    let mine: Vec<str> = []
+    let after: Vec<str> = []
+    for m in messages {
+        if m.role == "result" {
+            mine.push(anthropic_result(m, mut after))
+            continue
+        }
+        for a in after { mine.push(a.clone()) }
+        after.clear()
+        let blocks = anthropic_blocks(m.blocks, empty_signature)
+        if m.role == "user" {
+            for b in blocks { mine.push(b.clone()) }
+            continue
+        }
+        if blocks.is_empty() { continue }
+        if !mine.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(mine, "},")}}]}") }
+        mine.clear()
+        out.push("{\"role\":\"assistant\",\"content\":[${std.text.join(blocks, "},")}}]}")
+    }
+    for a in after { mine.push(a.clone()) }
+    if !mine.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(mine, "},")}$CACHE}]}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Newer models take an effort word. Older ones take a number of thinking tokens, which must leave room to answer.
+priv fn anthropic_thinking(m: Model, level: str, limit: u64) -> str {
+    if !m.reasoning { return "" }
+    if level == "off" { return if m.has_level("off") { ",\"thinking\":{\"type\":\"disabled\"}" } else { "" } }
+    if m.flag("forceAdaptiveThinking", false) {
+        let word = m.level_word(level)
+        let effort = if word == "minimal" { "low" } else { word }
+        return ",\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":${quoted(effort)}}"
+    }
+    let wanted: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+    let budget = if wanted + 1024 <= limit { wanted } else if limit > 2048 { limit - 1024 } else { 0 }
+    if budget == 0 { return "" }
+    ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":$budget,\"display\":\"summarized\"}"
+}
+
+pub fn anthropic_request(m: Model, a: Ask) -> Request {
+    let level = m.level(a.level)
+    let limit = a.limit(m)
+    let eager = if m.flag("supportsEagerToolInputStreaming", true) { ",\"eager_input_streaming\":true" } else { "" }
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"input_schema\":${t.schema}$eager") }
+    let mark = if m.flag("supportsCacheControlOnTools", true) { CACHE } else { "" }
+    let body = "{\"model\":${quoted(m.id)},\"max_tokens\":$limit,\"stream\":true${anthropic_thinking(m, level, limit)}"
+    if !a.system.is_empty() { body.push(",\"system\":[{\"type\":\"text\",\"text\":${quoted(a.system)}$CACHE}]") }
+    if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, "},")}$mark}]") }
+    body.push(",\"messages\":${anthropic_messages(prepare(a.messages, m), m.flag("allowEmptySignature", false))}}")
+    let headers: Vec<str> = ["anthropic-version: 2023-06-01"]
+    let betas: Vec<str> = []
+    if eager.is_empty() && !tools.is_empty() { betas.push("fine-grained-tool-streaming-2025-05-14") }
+    if m.reasoning && level != "off" && !m.flag("forceAdaptiveThinking", false) { betas.push("interleaved-thinking-2025-05-14") }
+    if !betas.is_empty() { headers.push("anthropic-beta: ${std.text.join(betas, ",")}") }
+    Request { path: "/v1/messages", headers, body }
+}
+
+priv fn anthropic_stop(why: str) -> str {
+    if why == "end_turn" || why == "pause_turn" || why == "stop_sequence" { return "stop" }
+    if why == "max_tokens" { return "length" }
+    if why == "tool_use" { return "tools" }
+    "error"
+}
+
+/// Later counts replace earlier ones. A proxy may leave some out at the end, so those keep their first value.
+priv fn anthropic_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad } {
+    u.input = c.u64_or("input_tokens", u.input)?
+    u.output = c.u64_or("output_tokens", u.output)?
+    u.cache_read = c.u64_or("cache_read_input_tokens", u.cache_read)?
+    u.cache_write = c.u64_or("cache_creation_input_tokens", u.cache_write)?
+    if c.opt_field("cache_creation")? is .Some(made) { u.cache_write_1h = made.u64_or("ephemeral_1h_input_tokens", u.cache_write_1h)? }
+    if c.opt_field("output_tokens_details")? is .Some(split) { u.reasoning = split.u64_or("thinking_tokens", u.reasoning)? }
+}
+
+/// Applies one event of the stream and returns the words it added.
+pub fn Reply.anthropic(mut r: Reply, data: str) -> Piece fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(data))
+    let kind = c.field("type")?.as_str()?
+    if kind == "message_start" {
+        if c.field("message")?.opt_field("usage")? is .Some(u) { anthropic_usage(mut r.usage, u)? }
+    } else if kind == "content_block_start" {
+        let b = c.field("content_block")?
+        let what = b.field("type")?.as_str()?
+        if what == "text" {
+            r.blocks.push(text_block(b.str_or("text", "")?))
+        } else if what == "thinking" {
+            r.blocks.push(Block { kind: "thinking", text: b.str_or("thinking", "")?, signature: b.str_or("signature", "")? })
+        } else if what == "redacted_thinking" {
+            r.blocks.push(Block { kind: "thinking", redacted: true, signature: b.field("data")?.as_str()? })
+        } else if what == "tool_use" {
+            r.blocks.push(Block { kind: "call", id: b.field("id")?.as_str()?, name: b.field("name")?.as_str()? })
+        }
+    } else if kind == "content_block_delta" && !r.blocks.is_empty() {
+        let last = r.blocks.len() - 1
+        let d = c.field("delta")?
+        let what = d.field("type")?.as_str()?
+        if what == "text_delta" {
+            let text = d.field("text")?.as_str()?
+            r.blocks[last].text.push(text)
+            return Piece { kind: "text", text }
+        }
+        if what == "thinking_delta" {
+            let text = d.field("thinking")?.as_str()?
+            r.blocks[last].text.push(text)
+            return Piece { kind: "thinking", text }
+        }
+        if what == "signature_delta" { r.blocks[last].signature.push(d.field("signature")?.as_str()?) }
+        if what == "input_json_delta" { r.blocks[last].input.push(d.field("partial_json")?.as_str()?) }
+    } else if kind == "message_delta" {
+        if c.opt_field("usage")? is .Some(u) { anthropic_usage(mut r.usage, u)? }
+        let d = c.field("delta")?
+        if d.opt_str("stop_reason")? is .Some(why) {
+            r.stop = anthropic_stop(why)
+            if r.stop == "error" { r.error = "the model stopped: $why" }
+        }
+    } else if kind == "error" {
+        r.stop = "error"
+        r.error = c.field("error")?.field("message")?.as_str()?
+    }
+    Piece {}
+}
+
+priv fn claude(compat: str) -> Model {
+    Model { id: "c", name: "", api: "anthropic-messages", provider: "anthropic", base_url: "", reasoning: true, input: ["image"], max_tokens: 9000, compat: std.json.decode<std.json.Value>(compat) ?? std.json.Value.Null }
+}
+
+test "a failed result's image goes behind all results, before the person's words" {
+    let log: Vec<Message> = [
+        Message { role: "assistant", stop: "tools", blocks: [Block { kind: "call", id: "a|b", name: "f", input: "{}" }, Block { kind: "call", id: "c", name: "f", input: "{\"x\":1}" }] },
+        Message { role: "result", call_id: "a|b", failed: true, blocks: [text_block("no"), Block { kind: "image", text: "QQ==", mime: "image/png" }] },
+        Message { role: "result", call_id: "c", blocks: [text_block("yes")] },
+        Message { role: "user", blocks: [text_block("go on")] },
+    ]
+    let body = anthropic_request(claude("{}"), Ask { messages: log }).body
+    assert body.contains(r#"{"type":"tool_use","id":"a_b","name":"f","input":{}},{"type":"tool_use","id":"c","name":"f","input":{"x":1}}"#)
+    assert body.contains(r#""content":[{"type":"text","text":"no"},{"type":"text","text":"(image attached after the tool results)"}]},{"type":"tool_result","tool_use_id":"c","is_error":false,"content":[{"type":"text","text":"yes"}]},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QQ=="}},{"type":"text","text":"go on","cache_control":{"type":"ephemeral"}}]}]"#)
+    assert (try std.json.decode<std.json.Value>(body)).ok().is_some()
+}
+
+test "new models get an effort word and old ones a budget that leaves room to answer" {
+    let ask = Ask { level: "high" }
+    assert anthropic_request(claude(r#"{"forceAdaptiveThinking":true}"#), ask).body.contains(r#""output_config":{"effort":"high"}"#)
+    assert anthropic_request(claude("{}"), ask).body.contains(r#""budget_tokens":7976,"#)
+    assert anthropic_request(claude("{}"), Ask {}).body.contains(r#""thinking":{"type":"disabled"}"#)
+}
+
+test "thinking, its signature and the token counts survive the stream" {
+    let r = Reply {}
+    let shown = ""
+    for line in [
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":7,"cache_read_input_tokens":3,"output_tokens":1}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"S1"}}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"yo"}}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":20}}"#,
+    ] {
+        let p = r.anthropic(line)?
+        shown.push("${p.kind}${p.text};")
+    }
+    assert shown == ";;thinkinghm;;;textyo;;"
+    assert r.blocks[0].signature == "S1" && r.blocks[1].text == "yo" && r.stop == "length"
+    assert r.usage.input == 7 && r.usage.cache_read == 3 && r.usage.output == 20
+}

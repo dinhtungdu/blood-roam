@@ -1,0 +1,116 @@
+/// Sends a request and reads the reply while it streams.
+namespace ai
+
+pub fn request(m: Model, a: Ask) -> Option<Request> {
+    if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
+    .None
+}
+
+priv fn Reply.data(mut r: Reply, api: str, data: str) -> Piece fails { std.json.Bad } {
+    if api == "anthropic-messages" { return r.anthropic(data)? }
+    Piece {}
+}
+
+/// Applies one line. A line outside the stream is kept as the error, since a refused request is answered with plain JSON.
+priv fn Reply.line(mut r: Reply, api: str, line: str, mut other: str) -> Piece {
+    if line.starts_with(":status ") {
+        let status = line[8..line.len()].trim()
+        if !status.starts_with("2") && status != "000" { r.error = "$status ${error_text(other)}" }
+        return Piece {}
+    }
+    if line.is_empty() || line.starts_with("event:") || line.starts_with(":") || line.starts_with("id:") || line.starts_with("retry:") { return Piece {} }
+    if !line.starts_with("data:") {
+        other.push(line)
+        return Piece {}
+    }
+    let data = line[5..line.len()].trim()
+    if data == "[DONE]" { return Piece {} }
+    try { r.data(api, data)? } catch {
+        std.json.Bad { .. } => {
+            r.error = "the model sent a line that could not be read"
+            Piece {}
+        }
+    }
+}
+
+/// The message inside an API's JSON error, or the whole answer when it has another shape.
+priv fn error_text(answer: str) -> str {
+    try {
+        let e = std.json.Cursor.new(std.bytes.of_str(answer)).field("error")?
+        if e.kind()? is std.json.Kind.Str { e.as_str()? } else { e.field("message")?.as_str()? }
+    } catch { std.json.Bad { .. } => answer.clone() }
+}
+
+/// Reads curl's output to the end and hands each new piece of the reply to `show`.
+priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Reply, show: (Piece) -> ()) needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(std.bytes.of_str(config))?
+    child.close_stdin()
+    let pending: Vec<u8> = []
+    let other = ""
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        if child.read_stdout_some(mut chunk)? == 0 { break }
+        for b in chunk.view_of() {
+            if b != '\n' {
+                pending.push(b)
+                continue
+            }
+            let line = std.bytes.to_str(pending.view_of()) ?? ""
+            pending.clear()
+            let piece = reply.line(api, line.trim(), mut other)
+            if !piece.text.is_empty() { show(piece) }
+        }
+    }
+    let _ = reply.line(api, (std.bytes.to_str(pending.view_of()) ?? "").trim(), mut other)
+}
+
+/// Asks the model and waits for the whole reply. `body_file` holds the request while curl reads it.
+/// curl does the HTTPS, because Blood's own encryption hasn't been audited.
+pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let reply = Reply {}
+    let req = match request(m, a) {
+        .Some(r) => r.clone()
+        .None => {
+            reply.error = "Roam can't use ${m.api} models yet"
+            return reply
+        }
+    }
+    std.sys.write_text(body_file, req.body)?
+    let cmd = std.sys.command("curl")
+    for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
+    // The settings, with the key, go through stdin so other programs can't see them in the process list.
+    let config = "url = ${quoted("${m.base_url}${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
+    let auth = if m.api == "anthropic-messages" && m.provider != "github-copilot" { "x-api-key: $key" } else { "authorization: Bearer $key" }
+    config.push("header = ${quoted(auth)}\n")
+    for h in req.headers { config.push("header = ${quoted(h)}\n") }
+    m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    if (try receive(mut child, config, m.api, mut reply, show)) is .Err(e) {
+        std.sys.IoChild.abort(move child)
+        fail e.clone()
+    }
+    let end = std.sys.IoChild.close(move child)?
+    if !(end.status is std.sys.Exit.Code { code: 0 }) && reply.error.is_empty() { reply.error = "could not reach the model: ${end.stderr.trim()}" }
+    if reply.stop.is_empty() && reply.error.is_empty() { reply.error = "the model's reply was cut short" }
+    if !reply.error.is_empty() { reply.stop = "error" }
+    // A call without arguments arrives empty, and a broken one would spoil every later request.
+    for b in mut reply.blocks {
+        if b.kind == "call" && b.input.trim().is_empty() { b.input = "{}" }
+        if b.kind == "call" && (try std.json.decode<std.json.Value>(b.input)).ok().is_none() {
+            reply.stop = "error"
+            reply.error = "the model sent a tool call that could not be read"
+            b.input = "{}"
+        }
+    }
+    reply.usage.cost = m.price(reply.usage)
+    reply
+}
+
+test "a refused request gives its status and the provider's words" {
+    let r = Reply {}
+    let other = ""
+    let _ = r.line("anthropic-messages", r#"{"type":"error","error":{"type":"x","message":"bad key"}}"#, mut other)
+    let _ = r.line("anthropic-messages", ":status 401", mut other)
+    assert r.error == "401 bad key"
+}

@@ -2,71 +2,32 @@
 /// Each session has its own process, so a crash here can't take the server down.
 namespace agent
 
-struct Settings { url: str, key: str, model: str, system: str, dir: str, cwd: str }
-
-priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? fallback.clone() }
-
-/// Starts curl's request, then logs the reply's text line by line.
-priv fn receive(mut child: std.sys.IoChild, config: str, log: str, mut reply: Reply) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    child.write_all(std.bytes.of_str(config))?
-    child.close_stdin()
-    let pending: Vec<u8> = []
-    let chunk = std.bytes.Bytes.new()
-    loop {
-        chunk.clear()
-        if child.read_stdout_some(mut chunk)? == 0 { break }
-        for b in chunk.view_of() {
-            if b != '\n' {
-                pending.push(b)
-                continue
-            }
-            let line = std.bytes.to_str(pending.view_of()) ?? ""
-            pending.clear()
-            let text = reply.line(line.trim())
-            if !text.is_empty() { append(log, Event { kind: "delta", text })? }
-        }
-    }
-    let _ = reply.line((std.bytes.to_str(pending.view_of()) ?? "").trim())
-}
-
-/// Sends the session to the model and logs its text as it arrives.
-/// curl does the HTTPS, because Blood's own encryption hasn't been audited.
-priv fn ask(s: Settings, log: str, events: [Event]) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let body = std.path.join(s.dir, "request.json")
-    std.sys.write_text(body, request(s.model, s.system, events))?
-    let cmd = std.sys.command("curl")
-    // The settings, with the key, go through stdin so other programs can't see them in the process list.
-    for a in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, a) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    let reply = Reply {}
-    let config = "url = ${std.json.encode("${s.url}/v1/messages")}\nheader = \"content-type: application/json\"\nheader = \"anthropic-version: 2023-06-01\"\nheader = ${std.json.encode("x-api-key: ${s.key}")}\ndata-binary = ${std.json.encode("@$body")}\n"
-    if (try receive(mut child, config, log, mut reply)) is .Err(e) {
-        std.sys.IoChild.abort(move child)
-        fail e.clone()
-    }
-    let end = std.sys.IoChild.close(move child)?
-    if !(end.status is std.sys.Exit.Code { code: 0 }) && reply.error.is_empty() { reply.error = "could not reach the model: ${end.stderr.trim()}" }
-    if reply.stop.is_empty() && reply.error.is_empty() { reply.error = "the model's reply was cut short" }
-    reply
-}
+struct Settings { model: ai.Model, key: str, system: str, dir: str, cwd: str }
 
 priv fn turn(s: Settings, log: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     loop {
         let events = read(log)?
         if !needs_reply(events) { return }
-        let reply = ask(s, log, events)?
+        let ask = ai.Ask { system: s.system.clone(), messages: messages(events), tools: tools(), level: "low", session: std.path.file_name(s.dir) ?? "" }
+        // A lost piece only shows late: the whole reply follows.
+        let reply = ai.send(s.model, ask, s.key, std.path.join(s.dir, "request.json"), { p =>
+            append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
+        })?
         if !reply.error.is_empty() {
             append(log, Event { kind: "error", text: reply.error.clone() })?
             return
         }
         // A reply cut off by its length limit can end inside a tool call, so those calls are dropped.
-        let calls: Vec<ToolCall> = if reply.stop == "tool_use" { reply.calls.clone() } else { [] }
-        for c in mut calls { if c.input.is_empty() { c.input = "{}" } }
-        append(log, Event { kind: "assistant", text: reply.text.clone(), calls: calls.clone(), seen: events.len() })?
-        if calls.is_empty() { append(log, Event { kind: "done" })? }
-        for c in calls {
-            let result = try { Event { kind: "result", call_id: c.id.clone(), text: run_tool(s.cwd, c.name, c.input)? } } catch {
-                ToolFailed { message } => Event { kind: "result", call_id: c.id.clone(), text: message.clone(), failed: true }
+        let blocks = if reply.stop == "length" { reply.blocks.filter { b => b.kind != "call" } } else { reply.blocks.clone() }
+        append(log, Event {
+            kind: "assistant", blocks: blocks.clone(), seen: events.len(), stop: reply.stop.clone(), usage: .Some(reply.usage.clone())
+            api: s.model.api.clone(), provider: s.model.provider.clone(), model: s.model.id.clone()
+        })?
+        if !has_calls(blocks) { append(log, Event { kind: "done" })? }
+        for c in blocks {
+            if c.kind != "call" { continue }
+            let result = try { Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), text: run_tool(s.cwd, c.name, c.input)? } } catch {
+                ToolFailed { message } => Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), text: message.clone(), failed: true }
             }
             append(log, result)?
         }
@@ -93,15 +54,17 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("usage: agent SESSION_DIR WORK_DIR")
             return 2
         }
-        let s = Settings {
-            url: env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
-            key: env("ANTHROPIC_API_KEY", "")
-            model: env("ROAM_MODEL", "claude-opus-5-5")
-            system: system_prompt(args[1])
-            dir: args[0].clone()
-            cwd: args[1].clone()
+        let log = std.path.join(args[0], "log.jsonl")
+        let name = std.sys.Env.var("ROAM_MODEL") ?? "anthropic/claude-opus-5-5"
+        let model = match ai.find(ai.models(), name) {
+            .Some(m) => m.clone()
+            .None => {
+                append(log, Event { kind: "error", text: "There is no model called $name in the model list." }) ?? ()
+                return 1
+            }
         }
-        let log = std.path.join(s.dir, "log.jsonl")
+        if model.provider == "anthropic" { model.base_url = std.sys.Env.var("ANTHROPIC_BASE_URL") ?? model.base_url.clone() }
+        let s = Settings { key: ai.key(model.provider), model, system: system_prompt(args[1]), dir: args[0].clone(), cwd: args[1].clone() }
         try {
             // One agent per session at a time. A second one waits, then exits if nothing is left to answer.
             std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {

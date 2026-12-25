@@ -7,7 +7,7 @@ work=$(mktemp -d)
 python3 test/model.py $port & model=$!
 trap 'kill $model; rm -rf "$work"' EXIT
 sleep 1
-export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key
+export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test
 log=$work/log.jsonl
 say() { jq -nc --arg t "$1" '{kind:"user",text:$t}' >> "$log"; }
 last() { jq -rc 'select(.kind!="delta")' "$log" | tail -"${1:-1}"; }
@@ -18,6 +18,8 @@ bin/agent "$work" "$work"
 want "$(cat "$work/a.txt")" 'héllo "x"'
 want "$(last 4)" 'héllo \"x\"\n\ncommand failed'
 want "$(last)" '"done"'
+# 1000 tokens at $1 a million and 200 at $5.
+want "$(last 2)" '"cost":0.002'
 
 say 'RUN {"name":"bash","input":{"command":"sleep 30"}}'
 bin/agent "$work" "$work" & agent=$!

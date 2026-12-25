@@ -1,0 +1,4 @@
+Package {
+    name: "ai"
+    caps: [.Clock, .Env, .Fs, .Process]
+}

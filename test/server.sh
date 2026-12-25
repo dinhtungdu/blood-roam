@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 port=8797
 work=$(mktemp -d)
 python3 test/model.py 8096 & model=$!
-export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8096 ANTHROPIC_API_KEY=test-key
+export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8096 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
 trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
 sleep 1

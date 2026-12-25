@@ -1,0 +1,83 @@
+/// The model list, and which key opens which provider.
+namespace ai
+
+const LIST_URL: str = "https://pi.dev/api/models?types=chat%2Cimage%2Cclassifier"
+const DAY_NS: i64 = 86_400_000_000_000
+
+priv fn decode_list(text: str) -> Option<std.Map<str, Vec<Model>>> { (try std.json.decode<std.Map<str, Vec<Model>>>(text)).ok() }
+
+/// The models by provider. ROAM_MODELS names a list of your own.
+/// Otherwise this is pi.dev's list, fetched once a day. When pi.dev can't be reached the last list still works.
+pub fn models() -> std.Map<str, Vec<Model>> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("ROAM_MODELS") is .Some(own) { return decode_list(std.sys.Fs.read_text(own) ?? "") ?? std.Map.new() }
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let dir = std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"
+    let path = "$dir/blood-roam/models.json"
+    let written = (try std.sys.Fs.stat(path)).ok().map({ move s => s.modified.ns }) ?? 0
+    if std.sys.Clock.wall().ns - written > DAY_NS {
+        let cmd = std.sys.command("curl")
+        for a in ["-sSfL", "--max-time", "20", LIST_URL] { std.sys.arg(mut cmd, a) }
+        if (try std.sys.Process.run_status(cmd)).ok() is .Some(got) {
+            // Kept only when it can be read, so a bad download can't replace a good list.
+            if got.status is std.sys.Exit.Code { code: 0 } && decode_list(got.stdout).is_some() {
+                std.sys.Fs.make_dir_all("$dir/blood-roam") ?? ()
+                std.sys.Fs.write_atomic(path, std.bytes.of_str(got.stdout)) ?? ()
+            }
+        }
+    }
+    decode_list(std.sys.Fs.read_text(path) ?? "") ?? std.Map.new()
+}
+
+/// Finds a chat model by "provider/id". The id may hold slashes of its own.
+pub fn find(all: std.Map<str, Vec<Model>>, name: str) -> Option<Model> {
+    let provider = name.split("/")[0].clone()
+    if provider.len() == name.len() { return .None }
+    let id = name[provider.len() + 1..name.len()]
+    for m in (try all.get(provider)).ok() ?? [] { if m.id == id && m.kind == "chat" { return .Some(m.clone()) } }
+    .None
+}
+
+/// The environment variables that can hold a provider's key, best first.
+pub fn key_names(provider: str) -> Vec<str> {
+    match provider {
+        "github-copilot" => ["COPILOT_GITHUB_TOKEN"]
+        "azure" => ["AZURE_OPENAI_API_KEY"]
+        "google" => ["GEMINI_API_KEY"]
+        "google-vertex" => ["GOOGLE_CLOUD_API_KEY"]
+        "vercel-ai-gateway" => ["AI_GATEWAY_API_KEY"]
+        "moonshotai" | "moonshotai-cn" => ["MOONSHOT_API_KEY"]
+        "huggingface" => ["HF_TOKEN"]
+        "opencode" | "opencode-go" => ["OPENCODE_API_KEY"]
+        "kimi-coding" => ["KIMI_API_KEY"]
+        "cloudflare-workers-ai" | "cloudflare-ai-gateway" => ["CLOUDFLARE_API_KEY"]
+        "qwen-token-plan" => ["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]
+        "qwen-token-plan-cn" => ["QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]
+        "qwen-token-plan-individual" => ["QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]
+        "qwen-token-plan-individual-cn" => ["QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]
+        // The rest are named after the provider, such as OPENROUTER_API_KEY.
+        _ => ["${std.text.ascii_upper_str(provider.replace("-", "_"))}_API_KEY"]
+    }
+}
+
+pub fn key(provider: str) -> str needs { std.sys.Env } {
+    for name in key_names(provider) {
+        let value = std.sys.Env.var(name) ?? ""
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
+test "an id may hold slashes, and only chat models are found" {
+    let all: std.Map<str, Vec<Model>> = std.Map.new()
+    let one = Model { id: "openai/gpt", name: "", api: "a", provider: "openrouter", base_url: "" }
+    let picture = one.clone()
+    picture.id = "pic"
+    picture.kind = "image"
+    all.insert("openrouter", [one, picture])
+    assert find(all, "openrouter/openai/gpt").is_some()
+    assert find(all, "openrouter/pic").is_none() && find(all, "openai/gpt").is_none() && find(all, "openrouter").is_none()
+}
+
+test "keys are found under Pi's names" {
+    assert key_names("zai-coding-cn")[0] == "ZAI_CODING_CN_API_KEY" && key_names("google")[0] == "GEMINI_API_KEY"
+}
