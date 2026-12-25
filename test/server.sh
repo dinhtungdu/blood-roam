@@ -51,7 +51,8 @@ want "$(log)" survived "the agent outlives a server restart"
 
 # Apps. The agent makes one, then breaks it in two ways.
 app=$work/data/plugins/counter/main.blood
-say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"$PWD/bin/plugin new counter && $PWD/bin/plugin apply counter\"}}"
+# Without Blood in PATH, as in a background service.
+say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin new counter && $PWD/bin/plugin apply counter\"}}"
 sleep 12
 key=$(me $url/api/plugins | jq -r '.[0].key')
 page=$url/p/counter/$key/

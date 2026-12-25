@@ -2,7 +2,7 @@
 :root { color-scheme: light dark; --line: light-dark(#ddd, #333); --soft: light-dark(#f3f3f1, #232325); --quiet: light-dark(#666, #a0a0a8);
   --bad: light-dark(#a3222e, #ff9b9b);
   font: 15px/1.5 system-ui, sans-serif; background: light-dark(#fff, #161618); color: light-dark(#1b1b1b, #ececee) }
-body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 260px minmax(0, 1fr) }
+body { margin: 0; height: 100dvh; display: grid; grid-template: minmax(0, 1fr) / 260px minmax(0, 1fr) }
 nav { border-right: 1px solid var(--line); overflow: auto }
 header { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 14px }
 nav header { justify-content: space-between }

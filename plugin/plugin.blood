@@ -60,10 +60,12 @@ priv fn call(program: str, cwd: str, args: [str], input: [u8]) -> std.sys.Output
 }
 
 /// Builds the plugin and draws its first page. Only a build that manages both goes live.
-pub fn apply(root: str, name: str, now: i64) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError, std.Malformed } {
+pub fn apply(root: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError, std.Malformed } {
     if !is_name(name) || !std.sys.Fs.exists("$root/plugins/$name")? { fail Refused { message: "no plugin named $name" } }
     let builds = "$root/plugin-builds/$name"
-    let cmd = std.sys.command("blood")
+    // A server started at boot often lacks Blood's folder in its PATH, so its usual place is tried first.
+    let usual = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
+    let cmd = std.sys.command(if std.sys.Fs.exists(usual)? { usual } else { "blood" })
     for a in ["build", "$name.main", "--dev", "-o", "$builds/$now"] { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, "$root/plugins/$name")
     std.sys.timeout(mut cmd, 300_000_000_000)
