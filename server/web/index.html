@@ -7,11 +7,14 @@
 <body>
 <nav>
   <header><strong>Roam</strong><button id="new">New session</button></header>
-  <div id="list"></div>
+  <div id="list" class="list"></div>
+  <h2 id="apps-title" hidden>Apps</h2>
+  <div id="apps" class="list"></div>
 </nav>
 <main>
   <header><button id="back" aria-label="Sessions">‹</button><strong id="title"></strong><span id="cwd"></span></header>
   <div id="log" aria-live="polite"></div>
+  <iframe id="app" sandbox="allow-scripts allow-forms" hidden></iframe>
   <form id="form" hidden>
     <textarea id="text" rows="1" placeholder="Ask Pi to do something" aria-label="Message"></textarea>
     <button id="stop" type="button" hidden>Stop</button><button id="send">Send</button>

@@ -18,6 +18,9 @@ const LOG: u32 = 6
 const SAY: u32 = 7
 const STOP: u32 = 8
 const CHANGES: u32 = 9
+const PLUGINS: u32 = 10
+const PLUGIN: u32 = 11
+const PLUGIN_POST: u32 = 12
 
 /// Starts the agent in a process group of its own, so Stop can end it with everything it started.
 /// It writes to the log and outlives this server.
@@ -56,6 +59,7 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     if req.route_id == SCRIPT { return file("${setup.web}/app.js", "text/javascript; charset=utf-8") }
     if req.route_id == STYLE { return file("${setup.web}/app.css", "text/css; charset=utf-8") }
     if req.route_id == SESSIONS { return http.Response.json(200, list_sessions(setup.data)?) }
+    if req.route_id == PLUGINS { return http.Response.json(200, plugin.list(setup.data)?) }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
         let cwd = if asked.cwd.is_empty() { std.sys.Env.var("HOME") ?? "/" } else { asked.cwd.clone() }
@@ -83,6 +87,23 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     http.Response.no_content()
 }
 
+/// Runs plugins on other threads, so a slow one can't hold up the rest of the server.
+layer Plugins(data: str, host: str): http.WorkerHandler needs { std.sys.Fs, std.sys.Process } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
+        let name = req.param(0) ?? ""
+        let key = if plugin.is_name(name) { std.sys.Fs.read_text("$data/plugin-builds/$name/key") ?? "" } else { "" }
+        if key.is_empty() || !same(key, req.param(1) ?? "") { return .Reply(http.Response.status(404)) }
+        let method = if req.method() == http.Method.Post { "POST" } else { "GET" }
+        let answer = try { http.Response.html(200, http.SafeHtml.raw_trusted(plugin.respond(data, name, method, "/${req.param(2) ?? ""}", req.body_bytes())?)) } catch {
+            plugin.Refused { message } => http.Response.text(500, message.clone())
+            _ => http.Response.text(500, "$name could not be started")
+        }
+        // The sandbox gives the plugin's page an origin of its own, so it can't use the person's sign-in.
+        .Reply(answer.with_header("Content-Security-Policy", "sandbox allow-scripts allow-forms").with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer"))
+    }
+}
+
 layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
@@ -94,6 +115,9 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Get, "/api/changes", CHANGES)?
+        b.add(.Get, "/api/plugins", PLUGINS)?
+        b.add_with_plan(.Get, "/p/{name}/{key}/*path", PLUGIN, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/p/{name}/{key}/*path", PLUGIN_POST, http.BodyPlan.Worker {})?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -135,6 +159,15 @@ layer Watch(data: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
                 let _ = http.SseHub.publish("changes", http.SseFrame.data(d.name.clone()))
             }
         }
+        for p in plugin.list(data) ?? [] {
+            let version = std.num.parse_u64(p.live) ?? 0
+            let changed = Shared.with_mutex(sizes, { mut known =>
+                let changed = known.lookup("plugin ${p.name}") != .Some(version)
+                known.insert("plugin ${p.name}", version)
+                changed
+            })
+            if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "plugin", data: p.name.clone() }) }
+        }
         .Continue
     }
 }
@@ -148,11 +181,34 @@ pub fn main() -> u8 {
             let root = std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
             let setup = Setup { data: data.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
-            provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+            provide { http.SseHub.Memory(http.SseHubConfig {}), Plugins(data, setup.host), std.tasks.PoolTasks } {
+                let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4 })?
+                defer pool.release()
                 let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100) })?
                 defer handle.release()
                 std.sys.Stdio.eprintln("Open http://localhost:$port/?token=${setup.token}")
-                provide { Roam(setup), Watch(data), http.WorkerLane.None, http.PipeLane.None } { srv.run()? }
+                let problem = scope {
+                    let workers = fork { pool.run() }
+                    defer pool.close()
+                    let ended = provide { http.WorkerLane.FromPool(pool) } {
+                        provide { Roam(setup), Watch(data), http.PipeLane.None } {
+                            try {
+                                srv.run()?
+                                ""
+                            } catch {
+                                std.sys.IoError { kind, path } => "$kind: $path"
+                                _ => "two addresses clash"
+                            }
+                        }
+                    }
+                    pool.close()
+                    workers.join_ok()
+                    ended
+                }
+                if !problem.is_empty() {
+                    std.sys.Stdio.eprintln("the server stopped: $problem")
+                    return 1
+                }
             }
             0
         } catch {

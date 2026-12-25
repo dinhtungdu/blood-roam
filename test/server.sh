@@ -48,4 +48,30 @@ sleep 1; kill $server; wait $server 2>/dev/null || true
 bin/server $port 2>> "$work/err" & server=$!
 sleep 3
 want "$(log)" survived "the agent outlives a server restart"
+
+# Apps. The agent makes one, then breaks it in two ways.
+app=$work/data/plugins/counter/main.blood
+say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"$PWD/bin/plugin new counter && $PWD/bin/plugin apply counter\"}}"
+sleep 12
+key=$(me $url/api/plugins | jq -r '.[0].key')
+page=$url/p/counter/$key/
+want "$(curl -s "$page")" "Clicked 0" "app is live"
+curl -s -X POST "$page" > /dev/null; curl -s -X POST "$page" > /dev/null
+want "$(status "$url/p/counter/wrong/")" 404 "app with a wrong key"
+want "$(curl -si "$page")" "sandbox allow-scripts allow-forms" "app has no access to the sign-in"
+sed -i 's/Clicked/Pressed/' "$app"; bin/plugin apply counter 2> /dev/null
+want "$(curl -s "$page")" "Pressed 2" "new version keeps its data"
+cp "$app" "$work/good"
+sed -i 's/clicks += 1/clicks += "x"/' "$app"
+want "$(bin/plugin apply counter 2>&1 || true)" "old version stays live" "build error"
+want "$(curl -s "$page")" "Pressed 2" "app after a build error"
+sed 's/let method = .*/&\n        let bad = clicks_of(3) \/ (clicks_of(3) - 3)/' "$work/good" > "$app"; echo 'fn clicks_of(n: u64) -> u64 { n }' >> "$app"
+want "$(bin/plugin apply counter 2>&1 || true)" "crashed on its first page" "crash on the first page"
+# This one draws its first page but crashes once it has three clicks.
+sed 's/clicks += 1/&\n        }\n        if clicks == 3 {\n            clicks = clicks \/ (clicks - 3)\n        }\n        if method == "POST" {/' "$work/good" > "$app"
+bin/plugin apply counter 2> /dev/null || { echo "FAIL: late crash did not build"; bin/plugin apply counter; exit 1; }
+want "$(curl -s -X POST "$page")" "crashed" "crash while saving is reported"
+echo 3 > "$work/data/plugin-data/counter/clicks"
+want "$(curl -s "$page")" "Pressed" "a crash while reading falls back to the previous version"
+want "$(status -b "roam=$token" $url/)" 200 "the server survived every crash"
 echo "server: ok"

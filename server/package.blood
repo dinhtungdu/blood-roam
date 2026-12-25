@@ -3,6 +3,7 @@ Package {
     entry: "server.main"
     deps: [
         Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Process, .Stdio] }
+        Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

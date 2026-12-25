@@ -4,6 +4,7 @@ const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": 
 
 let current = null // the session on screen
 let sessions = []
+let apps = []
 
 function add(kind, text) {
   const el = document.createElement("div")
@@ -76,19 +77,32 @@ async function read(s) {
   s.reading = false
 }
 
+function links(items, address, name, now) {
+  return items.map((item) => {
+    const a = document.createElement("a")
+    a.href = address(item)
+    a.textContent = name(item)
+    if (item === now) a.setAttribute("aria-current", "page")
+    return a
+  })
+}
+
 function show() {
   const id = location.hash.slice(1)
   const now = sessions.find((s) => s.id === id)
-  $("list").replaceChildren(...sessions.map((s) => {
-    const a = document.createElement("a")
-    a.href = `#${s.id}`
-    a.textContent = s.title
-    if (s === now) a.setAttribute("aria-current", "page")
-    return a
-  }))
-  document.body.classList.toggle("open", !!now)
+  const app = apps.find((a) => `app/${a.name}` === id)
+  $("list").replaceChildren(...links(sessions, (s) => `#${s.id}`, (s) => s.title, now))
+  $("apps").replaceChildren(...links(apps, (a) => `#app/${a.name}`, (a) => a.name, app))
+  $("apps-title").hidden = !apps.length
+  document.body.classList.toggle("open", !!(now || app))
   $("form").hidden = !now
-  $("title").textContent = now?.title ?? "Pick a session or make a new one"
+  $("log").hidden = !!app
+  $("app").hidden = !app
+  // The version is part of the address, so a new build reloads the frame and nothing else does.
+  const address = app ? `/p/${app.name}/${app.key}/?v=${app.live}` : "about:blank"
+  if ($("app").getAttribute("src") !== address) $("app").setAttribute("src", address)
+  $("app").title = app?.name ?? ""
+  $("title").textContent = now?.title ?? app?.name ?? "Pick a session or make a new one"
   $("cwd").textContent = now?.cwd ?? ""
   if (current?.id === now?.id) return
   $("log").replaceChildren()
@@ -98,8 +112,11 @@ function show() {
 }
 
 async function load() {
-  const res = await fetch("/api/sessions").catch(() => null)
-  if (res?.ok) sessions = await res.json()
+  const get = async (path, old) => {
+    const res = await fetch(path).catch(() => null)
+    return res?.ok ? res.json() : old
+  }
+  ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
   show()
 }
 
@@ -150,3 +167,4 @@ changes.onmessage = (event) => {
   if (!known || known.title === "New session") load()
   if (event.data === current?.id) read(current)
 }
+changes.addEventListener("plugin", load)

@@ -73,6 +73,19 @@ priv fn turn(s: Settings, log: str) needs { std.sys.Fs, std.sys.Process } fails 
     }
 }
 
+priv fn system_prompt(cwd: str) -> str needs { std.sys.Process } {
+    let bin = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    """
+You are Pi, an agent working in $cwd. Use your tools to do what the person asks, then say briefly what you did.
+
+You run inside Roam and can add apps to it while it runs. An app is a small program in the Blood language.
+- `$bin/plugin new NAME` makes a working starter app and prints where its source is. NAME is lowercase letters only. Read the starter first: its comments explain how an app gets requests and keeps data.
+- Edit the source, then run `$bin/plugin apply NAME`. It builds the app and puts it live in the person's page. If it fails, the old version stays live and the output says what to fix.
+- Escape what people typed before you put it in a page.
+Run `blood guide std` for Blood's standard library and `blood guide` for the language.
+""".trim()
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -84,7 +97,7 @@ pub fn main() -> u8 {
             url: env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
             key: env("ANTHROPIC_API_KEY", "")
             model: env("ROAM_MODEL", "claude-opus-5-5")
-            system: "You are Pi, an agent working in ${args[1]}. Use your tools to do what the person asks, then say briefly what you did."
+            system: system_prompt(args[1])
             dir: args[0].clone()
             cwd: args[1].clone()
         }
