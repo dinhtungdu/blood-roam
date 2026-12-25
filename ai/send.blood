@@ -1,6 +1,14 @@
 /// Sends a request and reads the reply while it streams.
 namespace ai
 
+/// The connection closed before the provider said why the reply ended.
+const CUT_SHORT: str = "the model's reply was cut short"
+
+/// Whether Roam speaks this API.
+pub fn can_use(api: str) -> bool {
+    has_any(api, ["anthropic-messages", "openai-completions", "openai-responses", "mistral-conversations", "bedrock-converse-stream", "google-generative-ai", "google-vertex"])
+}
+
 pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
     if m.api == "openai-completions" { return .Some(completions_request(m, a)) }
@@ -151,7 +159,7 @@ pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> (
     }
     let end = std.sys.IoChild.close(move child)?
     if !(end.status is std.sys.Exit.Code { code: 0 }) && reply.error.is_empty() { reply.error = "could not reach the model: ${end.stderr.trim()}" }
-    if reply.stop.is_empty() && reply.error.is_empty() { reply.error = "the model's reply was cut short" }
+    if reply.stop.is_empty() && reply.error.is_empty() { reply.error = CUT_SHORT.clone() }
     if !reply.error.is_empty() { reply.stop = "error" }
     // A call without arguments arrives empty, and a broken one would spoil every later request.
     for b in mut reply.blocks {

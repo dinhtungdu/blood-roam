@@ -10,6 +10,8 @@ pub struct Access {
     pub aws_session: str = ""
     /// Used when the model's address doesn't say the region.
     pub aws_region: str = ""
+    /// Why there is no way in, for the person to read. Empty when there is one.
+    pub problem: str = ""
 }
 
 /// The value of `name` under `[section]` in one of AWS's settings files.
@@ -66,9 +68,27 @@ priv fn aws_access() -> Access needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     }
 }
 
-pub fn access(provider: str) -> Access needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// How to get in to a provider. A key saved in Roam wins over the environment.
+/// When a sign-in can't be renewed, `problem` says why and the environment isn't tried, so it can't be billed by surprise.
+pub fn access(provider: str) -> Access needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        if fresh_key(provider)? is .Some(s) { return Access { key: s.key.clone() } }
+    } catch {
+        SignInFailed { message } => return Access { problem: "Sign in to $provider again: $message" }
+        std.sys.IoError { kind, path } => return Access { problem: "The saved keys can't be read: $kind: $path" }
+        std.Malformed { .. } => return Access { problem: "The file with the saved keys is damaged." }
+        std.json.Bad { .. } => return Access { problem: "The file with the saved keys is damaged." }
+    }
     for name in key_names(provider) { if !env(name).is_empty() { return Access { key: env(name) } } }
-    if provider == "amazon-bedrock" { aws_access() } else { Access {} }
+    let out = if provider == "amazon-bedrock" { aws_access() } else { Access {} }
+    if out.key.is_empty() && out.aws_id.is_empty() { out.problem = "There is no key for $provider yet. Add one with the Keys button." }
+    out
+}
+
+/// Whether the environment holds something for this provider. For AWS this only looks for signs of it, because asking takes long.
+pub fn in_environment(provider: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for name in key_names(provider) { if !env(name).is_empty() { return true } }
+    provider == "amazon-bedrock" && (!env("AWS_ACCESS_KEY_ID").is_empty() || !env("AWS_PROFILE").is_empty() || !aws_file("AWS_SHARED_CREDENTIALS_FILE", "credentials").is_empty() || !aws_file("AWS_CONFIG_FILE", "config").is_empty())
 }
 
 test "a value is read from its own section only" {

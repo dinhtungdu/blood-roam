@@ -1,12 +1,15 @@
 """A stand-in for the Anthropic API, for tests without a key.
 
 It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
+The first message with BUSY in it gets an "overloaded" error once.
 """
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Model(BaseHTTPRequestHandler):
+    was_busy = False
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         if self.headers.get("x-api-key") != "test-key":
@@ -25,6 +28,12 @@ class Model(BaseHTTPRequestHandler):
             self.send_response(400)
             self.end_headers()
             self.wfile.write(b'{"type":"error","error":{"message":"tool call without a result"}}')
+            return
+        if "BUSY" in str(body["messages"][-1]["content"][-1].get("text")) and not Model.was_busy:
+            Model.was_busy = True
+            self.send_response(529)
+            self.end_headers()
+            self.wfile.write(b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')
             return
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")

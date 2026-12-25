@@ -26,6 +26,15 @@ want "$(status -b "roam=$token" $url/api/sessions/..%2f../log/0)" 400 "path in a
 want "$(status -b "roam=$token" $url/api/sessions/abc/log/0)" 404 "id that is not a number"
 want "$(me -X POST -d '{"cwd":"/no/such"}' $url/api/sessions)" "does not exist" "missing folder"
 
+want "$(status $url/api/models)" 401 "models without a sign-in"
+want "$(status -b "roam=$token" -X POST -d '{"provider":"groq","key":"x"}' $url/api/keys)" 403 "a key from another site"
+want "$(status "$url/signed-in?code=x")" 200 "the page people come back to"
+me -X POST -d '{"provider":"anthropic","key":"test-key"}' $url/api/keys
+want "$(stat -c %a "$work/data/keys.json")" 600 "keys file is private"
+want "$(me $url/api/models)" '"key":"saved","models":[{"id":"test"' "a saved key opens its models"
+[[ $(me $url/api/models) != *test-key* ]] || { echo "FAIL: a key was sent to the page"; exit 1; }
+me -X POST -d '{"provider":"anthropic","key":""}' $url/api/keys
+
 id=$(me -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
 say() { me -X POST -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
 log() { me $url/api/sessions/$id/log/0; }
@@ -34,6 +43,10 @@ sleep 3
 want "$(log)" from-tool "tool ran"
 want "$(log | tail -1)" done "finished"
 want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
+
+me -X POST -d '{"model":"anthropic/test","level":"high"}' $url/api/sessions/$id/model
+want "$(log | tail -1)" '"text":"high"' "the choice is in the log"
+want "$(me -X POST -d '{}' $url/api/sessions | jq -r .id | xargs -I{} curl -s -b "roam=$token" $url/api/sessions/{}/log/0)" '"text":"high"' "a new session starts with the last choice"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 77 & sleep 78"}}'
 sleep 2

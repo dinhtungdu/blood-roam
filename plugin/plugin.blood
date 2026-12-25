@@ -47,13 +47,14 @@ pub fn create(root: str, name: str) needs { std.sys.Fs, std.sys.Random } fails {
     std.sys.write_text("$dir/main.blood", STARTER.trim().replace("NAME", name))?
 }
 
-priv fn call(program: str, cwd: str, args: [str], input: [u8]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+/// Runs a program with `input` as its stdin and waits for it, but not longer than `seconds`.
+pub fn call(program: str, cwd: str, args: [str], input: [u8], seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, cwd)
-    std.sys.timeout(mut cmd, 10_000_000_000)
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    // A plugin may exit without reading its input, which is fine.
+    // A program may exit without reading its input, which is fine.
     child.write_all(input) ?? ()
     child.close_stdin()
     std.sys.IoChild.close(move child)?
@@ -71,7 +72,7 @@ pub fn apply(root: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, st
     std.sys.timeout(mut cmd, 300_000_000_000)
     let built = std.sys.Process.run_status(cmd)?
     if !(built.status is std.sys.Exit.Code { code: 0 }) { fail Refused { message: "the build failed, so the old version stays live\n${built.stdout}${built.stderr}" } }
-    let drawn = call("$builds/$now", "$root/plugin-data/$name", ["GET", "/"], [])?
+    let drawn = call("$builds/$now", "$root/plugin-data/$name", ["GET", "/"], [], 10)?
     if !(drawn.status is std.sys.Exit.Code { code: 0 }) { fail Refused { message: "it crashed on its first page, so the old version stays live\n${drawn.stderr}" } }
     let old = std.sys.Fs.read_text("$builds/live") ?? ""
     if !old.is_empty() { std.sys.Fs.write_atomic("$builds/previous", std.bytes.of_str(old))? }
@@ -88,7 +89,7 @@ pub fn respond(root: str, name: str, method: str, path: str, body: [u8]) -> str 
     let problem = ""
     for which in ["live", "previous"] {
         if !(std.sys.Fs.exists("$builds/$which")?) { continue }
-        let out = call("$builds/${std.sys.Fs.read_text("$builds/$which")?}", "$root/plugin-data/$name", [method.clone(), path.clone()], body)?
+        let out = call("$builds/${std.sys.Fs.read_text("$builds/$which")?}", "$root/plugin-data/$name", [method.clone(), path.clone()], body, 10)?
         if out.status is std.sys.Exit.Code { code: 0 } { return out.stdout.clone() }
         if problem.is_empty() { problem = if out.timed_out { "it took longer than 10 seconds" } else { out.stderr.clone() } }
         if method != "GET" { break }

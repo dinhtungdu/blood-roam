@@ -7,7 +7,7 @@ work=$(mktemp -d)
 python3 test/model.py $port & model=$!
 trap 'kill $model; rm -rf "$work"' EXIT
 sleep 1
-export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test
+export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test ROAM_DATA=$work/data
 log=$work/log.jsonl
 say() { jq -nc --arg t "$1" '{kind:"user",text:$t}' >> "$log"; }
 last() { jq -rc 'select(.kind!="delta")' "$log" | tail -"${1:-1}"; }
@@ -35,9 +35,26 @@ bin/agent "$work" "$work"; wait $first
 want "$(last 2)" 'sent while busy'
 [ "$(last 3 | grep -c done)" = 1 ] || { echo "FAIL: answered twice"; exit 1; }
 
+say 'BUSY'
+bin/agent "$work" "$work"
+want "$(last 3)" '529 Overloaded'
+want "$(last 2)" 'Done: BUSY'
+
+# A saved key wins over the environment, and a chosen model over ROAM_MODEL.
+echo '{"provider":"anthropic","key":"no"}' | bin/keys save
+say again
+bin/agent "$work" "$work"
+want "$(last)" 'bad key'
+echo '{"provider":"anthropic","key":""}' | bin/keys save
+echo '{"kind":"model","model":"anthropic/gone","text":"low"}' >> "$log"
+bin/agent "$work" "$work"
+want "$(last)" 'no model called anthropic/gone'
+echo '{"kind":"model","model":"anthropic/test","text":"low"}' >> "$log"
+
 say again
 ANTHROPIC_API_KEY=no bin/agent "$work" "$work"
 want "$(last)" 'bad key'
 ANTHROPIC_BASE_URL=http://127.0.0.1:1 bin/agent "$work" "$work"
+[ "$(last 4 | grep -c '"retry"')" = 3 ] || { echo "FAIL: a lost connection is tried again three times"; exit 1; }
 want "$(last)" 'could not reach the model'
 echo "agent: ok"

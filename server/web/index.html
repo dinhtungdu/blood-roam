@@ -6,13 +6,13 @@
 <link rel="stylesheet" href="/app.css">
 <body>
 <nav>
-  <header><strong>Roam</strong><button id="new">New session</button></header>
+  <header><strong>Roam</strong><span class="gap"></span><button id="open-keys">Keys</button><button id="new" aria-label="New session">New</button></header>
   <div id="list" class="list"></div>
   <h2 id="apps-title" hidden>Apps</h2>
   <div id="apps" class="list"></div>
 </nav>
 <main>
-  <header><button id="back" aria-label="Sessions">‹</button><strong id="title"></strong><span id="cwd"></span></header>
+  <header><button id="back" aria-label="Sessions">‹</button><strong id="title"></strong><span id="cwd"></span><span class="gap"></span><button id="open-models" hidden></button></header>
   <div id="log" aria-live="polite"></div>
   <iframe id="app" sandbox="allow-scripts allow-forms" hidden></iframe>
   <form id="form" hidden>
@@ -27,5 +27,34 @@
     <p id="problem" role="alert"></p>
     <menu><button type="button" id="cancel">Cancel</button><button id="create">Create</button></menu>
   </form>
+</dialog>
+<dialog id="models" aria-labelledby="models-title">
+  <header><strong id="models-title">Model</strong><button data-close>Done</button></header>
+  <label for="level">Thinking</label>
+  <select id="level"></select>
+  <label for="find">Find a model</label>
+  <input id="find" type="search" placeholder="Name or provider" autocomplete="off">
+  <div id="choices" class="list"></div>
+</dialog>
+<dialog id="keys" aria-labelledby="keys-title">
+  <header><strong id="keys-title">Keys</strong><button data-close>Done</button></header>
+  <ul id="have"></ul>
+  <form id="add-key" method="dialog">
+    <label for="provider">Provider</label>
+    <select id="provider" required></select>
+    <label for="key">Key</label>
+    <input id="key" type="password" autocomplete="off" required>
+    <menu><button>Save key</button></menu>
+  </form>
+  <p class="note">Or use an account instead of a key:</p>
+  <div class="row"><button data-sign-in="openai">Sign in with ChatGPT</button><button data-sign-in="openrouter">Sign in with OpenRouter</button></div>
+  <form id="paste" method="dialog" hidden>
+    <p>1. <a id="go" target="_blank" rel="noopener noreferrer">Open the ChatGPT sign-in</a>.</p>
+    <p>2. At the end your browser shows a page that can't be opened. That is expected. Copy its whole address and paste it here.</p>
+    <label for="address">Address</label>
+    <input id="address" autocomplete="off" placeholder="http://127.0.0.1:1455/auth/callback?…" required>
+    <menu><button>Finish</button></menu>
+  </form>
+  <p id="keys-problem" class="error" role="alert"></p>
 </dialog>
 <script type="module" src="/app.js"></script>

@@ -2,7 +2,8 @@
 /// The server and the page both read a session from this file.
 namespace agent
 
-/// `kind` is start, user, delta, thinking, assistant, result, error, stopped or done.
+/// `kind` is start, model, user, delta, thinking, assistant, result, retry, error, stopped or done.
+/// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
 @derive(std.Json)
 pub struct Event {
@@ -42,6 +43,15 @@ pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoErro
     for line in std.sys.Fs.read_text(path)?.lines() {
         if (try std.json.decode<Event>(line)).ok() is .Some(e) { out.push(e.clone()) }
     }
+    out
+}
+
+pub fn default_model() -> str needs { std.sys.Env } { std.sys.Env.var("ROAM_MODEL") ?? "anthropic/claude-opus-5-5" }
+
+/// The model and thinking level that were chosen last.
+priv fn chosen(events: [Event]) -> (str, str) needs { std.sys.Env } {
+    let out = (default_model(), "low")
+    for e in events { if e.kind == "model" { out = (e.model.clone(), e.text.clone()) } }
     out
 }
 

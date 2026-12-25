@@ -1,0 +1,25 @@
+/// Which failures are worth another try.
+namespace ai
+
+/// Limits of an account. They look like a busy provider, but waiting a few seconds doesn't help.
+priv const USED_UP: [str; 9] = ["usagelimit", "usage limit", "available balance", "insufficient_quota", "out of budget", "quota exceeded", "exceeded your current quota", "billing", "usage_limit"]
+
+/// A busy or broken provider, or a lost connection.
+priv const PASSING: [str; 26] = [
+    "overloaded", "server_busy", "currently busy", "high demand", "at capacity", "rate limit", "rate_limit", "too many requests", "throttlingexception"
+    "unavailable", "server error", "server_error", "internal error", "internalserverexception", "modelstreamerrorexception", "api_error"
+    "returned an error", "returned error", "upstream", "network error", "connection error", "timed out", "timeout", "try again", "retry your request", "resource_exhausted"
+]
+
+/// Whether the same request may work in a moment. The texts are the providers' own, with the status in front when there was one.
+pub fn may_pass(error: str) -> bool {
+    let low = std.text.ascii_lower_str(error)
+    if has_any(low, USED_UP) { return false }
+    for status in ["429 ", "500 ", "502 ", "503 ", "504 ", "520 ", "524 ", "525 ", "529 "] { if low.starts_with(status) { return true } }
+    low.starts_with("could not reach the model") || low == CUT_SHORT || has_any(low, PASSING)
+}
+
+test "a busy provider is asked again, but not a used-up account or a wrong request" {
+    for e in ["529 Overloaded", "503 ", "throttlingException: Too many tokens", CUT_SHORT, "could not reach the model: curl: (6)", "Overloaded", "429 Rate limit reached"] { assert may_pass(e) }
+    for e in ["429 You exceeded your current quota, please check your plan and billing details", "401 bad key", "400 prompt is too long: 429 tokens", "the model stopped: refusal"] { assert !may_pass(e) }
+}

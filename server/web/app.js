@@ -5,6 +5,7 @@ const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": 
 let current = null // the session on screen
 let sessions = []
 let apps = []
+let providers = [] // each with its models, when there is a key for it
 
 function add(kind, text) {
   const el = document.createElement("div")
@@ -58,6 +59,14 @@ function draw(s, e) {
       if (b.kind === "thinking" && b.text.trim()) addThinking(b.text)
       if (b.kind === "call") addCall(s, b)
     }
+  } else if (e.kind === "model") {
+    s.model = { model: e.model, level: e.text }
+    showModel()
+  } else if (e.kind === "retry") {
+    s.reply?.remove()
+    s.thinking?.remove()
+    s.reply = s.thinking = null
+    add("note", e.text)
   } else if (e.kind === "result") {
     const call = s.calls.get(e.call_id)
     if (!call) return
@@ -125,7 +134,7 @@ function show() {
   $("cwd").textContent = now?.cwd ?? ""
   if (current?.id === now?.id) return
   $("log").replaceChildren()
-  $("stop").hidden = true
+  $("stop").hidden = $("open-models").hidden = true
   current = now ? { id, at: 0, calls: new Map(), reply: null, thinking: null, busy: false } : null
   if (current) read(current)
 }
@@ -137,6 +146,143 @@ async function load() {
   }
   ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
   show()
+}
+
+const nameOf = (id) => providers.flatMap((p) => p.models.map((m) => [`${p.id}/${m.id}`, m.name])).find(([full]) => full === id)?.[1] ?? id
+
+function showModel() {
+  const now = current?.model
+  $("open-models").hidden = !now
+  if (now) $("open-models").textContent = now.level === "off" ? nameOf(now.model) : `${nameOf(now.model)} · ${now.level}`
+}
+
+async function loadProviders() {
+  const res = await fetch("/api/models").catch(() => null)
+  if (!res?.ok) return (await res?.text()) || "The server can't be reached"
+  providers = await res.json()
+  showModel()
+  return ""
+}
+
+function drawModels() {
+  const now = current.model
+  const words = $("find").value.toLowerCase().split(/\s+/)
+  const all = providers.flatMap((p) => p.models.map((m) => ({ ...m, provider: p.id, full: `${p.id}/${m.id}` })))
+  const found = all.filter((m) => words.every((w) => `${m.full} ${m.name}`.toLowerCase().includes(w)))
+  $("choices").replaceChildren(
+    ...found.slice(0, 100).map((m) => {
+      const button = document.createElement("button")
+      const about = document.createElement("small")
+      about.textContent = `${m.provider} · $${m.input} in, $${m.output} out per million tokens`
+      button.append(m.name, about)
+      button.setAttribute("aria-pressed", m.full === now.model)
+      button.onclick = () => choose(m.full, m.levels.includes(now.level) ? now.level : m.levels.includes("low") ? "low" : m.levels[0])
+      return button
+    }),
+  )
+  if (found.length > 100) $("choices").append(note(`${found.length - 100} more. Type to narrow it down.`))
+  if (!found.length) $("choices").append(note(all.length ? "No model has that name." : "There are no keys yet. Add one with the Keys button."))
+  const levels = all.find((m) => m.full === now.model)?.levels ?? [now.level]
+  $("level").replaceChildren(...levels.map((l) => new Option(l, l, false, l === now.level)))
+}
+
+function note(text) {
+  const p = document.createElement("p")
+  p.className = "note"
+  p.textContent = text
+  return p
+}
+
+async function choose(model, level) {
+  const s = current
+  const res = await post(`/api/sessions/${s.id}/model`, { model, level }).catch(() => null)
+  if (!res?.ok) return $("choices").prepend(note("Not changed: the server can't be reached"))
+  s.model = { model, level }
+  showModel()
+  drawModels()
+}
+
+function drawKeys() {
+  $("have").replaceChildren(
+    ...providers.filter((p) => p.key !== "none").map((p) => {
+      const li = document.createElement("li")
+      const where = document.createElement("small")
+      where.textContent = p.key === "saved" ? "saved here" : "from the environment"
+      li.append(p.id, where)
+      if (p.key === "saved") {
+        const remove = document.createElement("button")
+        remove.textContent = "Remove"
+        remove.setAttribute("aria-label", `Remove the key for ${p.id}`)
+        remove.onclick = () => changeKeys("/api/keys", { provider: p.id, key: "" })
+        li.append(remove)
+      }
+      return li
+    }),
+  )
+  const picked = $("provider").value
+  $("provider").replaceChildren(new Option("Pick one", ""), ...providers.map((p) => new Option(p.id, p.id, false, p.id === picked)))
+}
+
+// Sends something about keys, then shows what there is now. Answers whether it worked.
+async function changeKeys(path, body) {
+  $("keys-problem").textContent = ""
+  const res = await post(path, body).catch(() => null)
+  $("keys-problem").textContent = res?.ok ? await loadProviders() : (await res?.text()) || "The server can't be reached"
+  drawKeys()
+  return !!res?.ok
+}
+
+async function openKeys() {
+  $("paste").hidden = true
+  $("keys-problem").textContent = ""
+  if (!$("keys").open) $("keys").showModal()
+  drawKeys()
+  $("keys-problem").textContent = await loadProviders()
+  drawKeys()
+}
+
+$("open-keys").onclick = openKeys
+$("open-models").onclick = async () => {
+  $("find").value = ""
+  $("models").showModal()
+  drawModels()
+  await loadProviders()
+  if (current) drawModels()
+}
+$("find").oninput = drawModels
+$("level").onchange = () => choose(current.model.model, $("level").value)
+for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close()
+$("add-key").onsubmit = async (event) => {
+  event.preventDefault()
+  if (await changeKeys("/api/keys", { provider: $("provider").value, key: $("key").value })) $("key").value = ""
+}
+
+// The secret half of a sign-in waits in this tab until the person is back.
+for (const button of document.querySelectorAll("[data-sign-in]")) {
+  button.onclick = async () => {
+    const provider = button.dataset.signIn
+    $("keys-problem").textContent = ""
+    const res = await post("/api/sign-in", { provider, back: `${location.origin}/signed-in` }).catch(() => null)
+    if (!res?.ok) return ($("keys-problem").textContent = (await res?.text()) || "The server can't be reached")
+    const started = await res.json()
+    sessionStorage.setItem("sign-in", JSON.stringify({ provider, sign_in: started }))
+    if (provider === "openrouter") return location.assign(started.url)
+    $("go").href = started.url
+    $("paste").hidden = false
+    $("address").value = ""
+    $("address").scrollIntoView()
+  }
+}
+async function finishSignIn(address) {
+  const started = JSON.parse(sessionStorage.getItem("sign-in"))
+  if (!started) return ($("keys-problem").textContent = "That sign-in was started in another tab. Start again.")
+  if (!(await changeKeys("/api/signed-in", { ...started, address }))) return
+  sessionStorage.removeItem("sign-in")
+  $("paste").hidden = true
+}
+$("paste").onsubmit = (event) => {
+  event.preventDefault()
+  finishSignIn($("address").value)
 }
 
 $("form").onsubmit = async (event) => {
@@ -175,6 +321,12 @@ $("make").firstElementChild.onsubmit = async (event) => {
 }
 
 onhashchange = show
+loadProviders()
+if (location.hash.startsWith("#signed-in?")) {
+  const address = location.href.replace("#signed-in", "")
+  history.replaceState(null, "", "/") // the code works once, but it needn't stay in the address bar
+  openKeys().then(() => finishSignIn(address))
+}
 const changes = new EventSource("/api/changes")
 // Also runs after a lost connection, so nothing written meanwhile is missed.
 changes.onopen = async () => {

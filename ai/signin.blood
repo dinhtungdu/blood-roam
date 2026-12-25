@@ -1,0 +1,141 @@
+/// Signing in to a provider with an account instead of a key.
+/// Only providers that let any app do this are here. Others would need another program's name.
+namespace ai
+
+pub struct SignInFailed { pub message: str }
+
+/// What the page needs to send the person to the provider and to finish when they are back.
+@derive(std.Json)
+pub struct SignIn { pub url: str, pub verifier: str, pub state: str }
+
+const OPENAI_BACK: str = "http://127.0.0.1:1455/auth/callback"
+const OPENAI_TOKEN: str = "https://auth.openai.com/api/accounts/oauth/token"
+
+priv struct Answer { status: str, text: str }
+
+/// One small request. Everything goes through curl's stdin, so other programs can't see it.
+priv fn call(url: str, kind: str, body: str) -> Answer needs { std.sys.Process } fails { std.sys.IoError, SignInFailed } {
+    let cmd = std.sys.command("curl")
+    for a in ["-sS", "--max-time", "30", "-K", "-"] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let config = "url = ${quoted(url)}\nheader = \"accept: application/json\"\nheader = \"content-type: $kind\"\ndata-raw = ${quoted(body)}\nwrite-out = \"\\n%{http_code}\"\n"
+    // If curl is already gone, its own error says why.
+    child.write_all(std.bytes.of_str(config)) ?? ()
+    child.close_stdin()
+    let end = std.sys.IoChild.close(move child)?
+    let all = end.stdout.clone()
+    if !(end.status is std.sys.Exit.Code { code: 0 }) || all.len() < 4 { fail SignInFailed { message: "Could not reach the provider: ${end.stderr.trim()}" } }
+    Answer { status: all[all.len() - 3..all.len()].clone(), text: all[0..all.len() - 4].clone() }
+}
+
+priv fn random_text() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.base64_str(std.sys.Random.bytes(32)?, .UrlNoPad) }
+
+/// The fields as an address or a form carries them.
+priv fn form(fields: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for (name, value) in fields {
+        let one = "$name="
+        std.enc.push_percent(mut one, value, std.enc.PercentSet.Component)
+        parts.push(one)
+    }
+    std.text.join(parts, "&")
+}
+
+/// The part called `name` of the address that the provider sent the person back to.
+priv fn from_address(address: str, name: str) -> str {
+    let query = address.trim().split("#")[0].split("?").get_cloned(1) ?? ""
+    for part in query.split("&") {
+        if !part.starts_with("$name=") { continue }
+        let out = ""
+        std.enc.push_percent_decode_form_lossy(mut out, part[name.len() + 1..part.len()])
+        return out
+    }
+    ""
+}
+
+/// OpenAI wants to tell one copy of Roam from another, so each copy makes an id once.
+priv fn device_id() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let path = "${data_dir()}/device"
+    if std.sys.Fs.exists(path)? { return std.sys.Fs.read_text(path)?.trim() }
+    let b = std.sys.Random.bytes(16)?
+    b[6] = (b[6] & 0x0f) | 0x40
+    b[8] = (b[8] & 0x3f) | 0x80
+    let hex = ""
+    std.enc.push_hex_in(mut hex, b.view_of(), 16, .Lower)
+    let id = "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+    std.sys.Fs.make_dir_all(data_dir())?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(id))?
+    id
+}
+
+/// `back` is the page's own address, which OpenRouter can return to.
+/// OpenAI only returns to an address on the person's own machine, so there they paste that address instead.
+pub fn start_sign_in(provider: str, back: str) -> SignIn needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno, SignInFailed } {
+    let verifier = random_text()?
+    let state = random_text()?
+    let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)
+    let url = if provider == "openrouter" {
+        "https://openrouter.ai/auth?${form([("callback_url", back.clone()), ("code_challenge", challenge), ("code_challenge_method", "S256")])}"
+    } else if provider == "openai" {
+        "https://auth.openai.com/api/accounts/authorize?${form([
+            ("client_id", "dynamic_agent_client"), ("agent_name_hint", "Blood Roam"), ("ext_agent_host_id", "urn:uuid:${device_id()?}")
+            ("response_type", "code"), ("redirect_uri", OPENAI_BACK.clone()), ("resource", "https://api.openai.com/v1")
+            ("scope", "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"), ("state", state.clone())
+            ("code_challenge", challenge), ("code_challenge_method", "S256"), ("nonce", random_text()?)
+        ])}"
+    } else {
+        fail SignInFailed { message: "$provider has no sign-in here" }
+    }
+    SignIn { url, verifier, state }
+}
+
+priv fn refused(a: Answer) -> SignInFailed { SignInFailed { message: "The provider refused: ${a.status} ${error_text(a.text)}" } }
+
+priv fn openai_saved(a: Answer, client: str) -> Saved needs { std.sys.Clock } fails { SignInFailed } {
+    if a.status != "200" { fail refused(a) }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(a.text))
+        if !c.field("scope")?.as_str()?.contains("chatgpt.tokens.use.direct") { fail SignInFailed { message: "This ChatGPT account doesn't allow use in other apps" } }
+        Saved { key: c.field("access_token")?.as_str()?, refresh: c.field("refresh_token")?.as_str()?, expires: now_ms() + c.field("expires_in")?.as_i64()? * 1000, client: client.clone() }
+    } catch {
+        std.json.Bad { .. } => fail SignInFailed { message: "The provider's answer could not be read" }
+        _ => ?
+    }
+}
+
+/// Trades what the provider gave the person for a key. `address` is where the provider sent them back to.
+pub fn finish_sign_in(provider: str, s: SignIn, address: str) -> Saved needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, SignInFailed } {
+    let code = from_address(address, "code")
+    if code.is_empty() {
+        let why = from_address(address, "error")
+        fail SignInFailed { message: if why.is_empty() { "That address has no code in it. Copy the whole address." } else { "The provider said no: $why" } }
+    }
+    if provider == "openrouter" {
+        let a = call("https://openrouter.ai/api/v1/auth/keys", "application/json", "{\"code\":${quoted(code)},\"code_verifier\":${quoted(s.verifier)},\"code_challenge_method\":\"S256\"}")?
+        if a.status != "200" { fail refused(a) }
+        let key = try { std.json.Cursor.new(std.bytes.of_str(a.text)).field("key")?.as_str()? } catch { std.json.Bad { .. } => fail SignInFailed { message: "OpenRouter gave no key" } }
+        return Saved { key }
+    }
+    if provider != "openai" { fail SignInFailed { message: "$provider has no sign-in here" } }
+    if s.state.is_empty() || from_address(address, "state") != s.state { fail SignInFailed { message: "That address belongs to another sign-in. Start again." } }
+    let client = from_address(address, "client_id")
+    if client.is_empty() { fail SignInFailed { message: "That address is not complete. Copy the whole address." } }
+    openai_saved(call(OPENAI_TOKEN, "application/x-www-form-urlencoded", form([
+        ("grant_type", "authorization_code"), ("client_id", client.clone()), ("code", code), ("code_verifier", s.verifier.clone())
+        ("redirect_uri", OPENAI_BACK.clone()), ("resource", "https://api.openai.com/v1")
+    ]))?, client)?
+}
+
+/// Only OpenAI's sign-in ends by itself.
+priv fn renew(s: Saved) -> Saved needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, SignInFailed } {
+    openai_saved(call(OPENAI_TOKEN, "application/x-www-form-urlencoded", form([
+        ("grant_type", "refresh_token"), ("client_id", s.client.clone()), ("refresh_token", s.refresh.clone()), ("resource", "https://api.openai.com/v1")
+    ]))?, s.client)?
+}
+
+test "the parts of a pasted address are read as they were sent" {
+    let address = " http://127.0.0.1:1455/auth/callback?code=a%2Fb+c&state=x&client_id=app_1#end\n"
+    assert from_address(address, "code") == "a/b c" && from_address(address, "state") == "x" && from_address(address, "client_id") == "app_1"
+    assert from_address("just-a-code", "code").is_empty() && from_address("http://x/?xcode=1", "code").is_empty()
+    assert form([("a", "x y&z"), ("b", "http://h/?q=1")]) == "a=x%20y%26z&b=http%3A%2F%2Fh%2F%3Fq%3D1"
+}

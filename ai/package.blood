@@ -1,4 +1,4 @@
 Package {
     name: "ai"
-    caps: [.Clock, .Env, .Fs, .Process]
+    caps: [.Clock, .Env, .Fs, .Process, .Random]
 }

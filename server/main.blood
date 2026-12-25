@@ -21,6 +21,16 @@ const CHANGES: u32 = 9
 const PLUGINS: u32 = 10
 const PLUGIN: u32 = 11
 const PLUGIN_POST: u32 = 12
+const MODELS: u32 = 13
+const KEY: u32 = 14
+const SIGN_IN: u32 = 15
+const SIGNED_IN: u32 = 16
+const CHOOSE: u32 = 17
+const RETURNED: u32 = 18
+
+/// Where a provider sends the person back to. The browser hides the sign-in cookie on a visit from another site,
+/// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
+const RETURN_PAGE: str = "<!doctype html><meta name=referrer content=no-referrer><title>Roam</title><script>location.replace('/#signed-in' + location.search)</script>"
 
 /// Starts the agent in a process group of its own, so Stop can end it with everything it started.
 /// It writes to the log and outlives this server.
@@ -64,7 +74,9 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
         let asked = req.json<NewSession>()?
         let cwd = if asked.cwd.is_empty() { std.sys.Env.var("HOME") ?? "/" } else { asked.cwd.clone() }
         if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
-        return http.Response.json(201, new_session(setup.data, cwd, std.sys.Clock.wall().ns / 1_000_000)?)
+        let made = new_session(setup.data, cwd, std.sys.Clock.wall().ns / 1_000_000)?
+        choose(setup.data, "${session_dir(setup.data, made.id)}/log.jsonl", last_choice(setup.data))?
+        return http.Response.json(201, made)
     }
     let id = req.param(0) ?? ""
     if !is_id(id) { return http.Response.status(404) }
@@ -73,6 +85,10 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
     if req.route_id == STOP {
         stop_agent(setup, id)?
+        return http.Response.no_content()
+    }
+    if req.route_id == CHOOSE {
+        choose(setup.data, "$dir/log.jsonl", req.json<Choice>()?)?
         return http.Response.no_content()
     }
     let say = req.json<Say>()?
@@ -87,10 +103,26 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     http.Response.no_content()
 }
 
-/// Runs plugins on other threads, so a slow one can't hold up the rest of the server.
-layer Plugins(data: str, host: str): http.WorkerHandler needs { std.sys.Fs, std.sys.Process } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+/// Whether the request comes from the signed-in page. Answers what to say when it doesn't.
+/// Another site can't add the X-Roam header, so it can't make the signed-in browser act for it.
+priv fn turned_away(req: http.Request, token: str) -> Option<http.Response> {
+    let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? ""
+    if !same(cookie, token) { return .Some(http.Response.text(401, "Open the sign-in link that the server printed when it started.")) }
+    if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { return .Some(http.Response.status(403)) }
+    .None
+}
+
+/// Runs what can be slow on other threads: plugins, and asking providers. The rest of the server goes on meanwhile.
+layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler needs { std.sys.Fs, std.sys.Process } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
+        if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
+            if turned_away(req, token) is .Some(no) { return .Reply(no.clone()) }
+            let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
+            let out = plugin.call(keys, data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
+            if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
+            return .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
+        }
         let name = req.param(0) ?? ""
         let key = if plugin.is_name(name) { std.sys.Fs.read_text("$data/plugin-builds/$name/key") ?? "" } else { "" }
         if key.is_empty() || !same(key, req.param(1) ?? "") { return .Reply(http.Response.status(404)) }
@@ -116,6 +148,12 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Get, "/api/changes", CHANGES)?
         b.add(.Get, "/api/plugins", PLUGINS)?
+        b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
+        b.add(.Get, "/signed-in", RETURNED)?
+        b.add_with_plan(.Get, "/api/models", MODELS, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/keys", KEY, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/sign-in", SIGN_IN, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Post, "/api/signed-in", SIGNED_IN, http.BodyPlan.Worker {})?
         b.add_with_plan(.Get, "/p/{name}/{key}/*path", PLUGIN, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/p/{name}/{key}/*path", PLUGIN_POST, http.BodyPlan.Worker {})?
     }
@@ -126,10 +164,8 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         if meta.route_id == PAGE && query.starts_with("token=") && same(query[6..query.len()], setup.token) {
             return .Reply(http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", "roam=${setup.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"))
         }
-        let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? ""
-        if !same(cookie, setup.token) { return .Reply(http.Response.text(401, "Open the sign-in link that the server printed when it started.")) }
-        // Another site can't add this header, so it can't make the signed-in browser act for it.
-        if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { return .Reply(http.Response.status(403)) }
+        if meta.route_id == RETURNED { return .Reply(http.Response.html(200, http.SafeHtml.raw_trusted(RETURN_PAGE.clone()))) }
+        if turned_away(req, setup.token) is .Some(no) { return .Reply(no.clone()) }
         if meta.match_status != 200 && meta.match_status != 0 { return .Reply(http.Response.status(meta.match_status)) }
         if meta.route_id == CHANGES {
             let _ = http.SseHub.subscribe(meta.conn_id, "changes")
@@ -175,13 +211,12 @@ layer Watch(data: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
-            let home = std.sys.Env.var("HOME") ?? "/"
-            let data = std.sys.Env.var("ROAM_DATA") ?? "$home/.local/share/blood-roam"
+            let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?
             let root = std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
             let setup = Setup { data: data.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
-            provide { http.SseHub.Memory(http.SseHubConfig {}), Plugins(data, setup.host), std.tasks.PoolTasks } {
+            provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(data, setup.host, setup.token, "$root/bin/keys"), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 4 })?
                 defer pool.release()
                 let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100) })?

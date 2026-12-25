@@ -1,0 +1,6 @@
+Package {
+    name: "keys"
+    entry: "keys.main"
+    deps: [Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }]
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+}
