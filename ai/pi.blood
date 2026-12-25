@@ -1,0 +1,135 @@
+/// Pi's own message format, which the Radius gateway speaks. Radius passes the request on to the model's real provider.
+namespace ai
+
+priv fn Block.signed(b: Block, name: str) -> str { if b.signature.is_empty() { "" } else { ",\"$name\":${quoted(b.signature)}" } }
+
+priv fn pi_block(b: Block) -> str {
+    if b.kind == "image" { return "{\"type\":\"image\",\"data\":${quoted(b.text)},\"mimeType\":${quoted(b.mime)}}" }
+    if b.kind == "thinking" { return "{\"type\":\"thinking\",\"thinking\":${quoted(b.text)}${b.signed("thinkingSignature")}${if b.redacted { ",\"redacted\":true" } else { "" }}}" }
+    if b.kind == "call" { return "{\"type\":\"toolCall\",\"id\":${quoted(b.id)},\"name\":${quoted(b.name)},\"arguments\":${b.input}${b.signed("thoughtSignature")}}" }
+    "{\"type\":\"text\",\"text\":${quoted(b.text)}${b.signed("textSignature")}}"
+}
+
+/// Pi's format wants a time and a cost in every message. The model never sees them, so they are zero.
+priv const NO_USAGE: str = r#"{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}"#
+
+priv fn pi_message(m: Message) -> str {
+    let parts: Vec<str> = []
+    for b in m.blocks { parts.push(pi_block(b)) }
+    let content = "\"content\":[${std.text.join(parts, ",")}],\"timestamp\":0"
+    if m.role == "user" { return "{\"role\":\"user\",$content}" }
+    if m.role == "result" { return "{\"role\":\"toolResult\",\"toolCallId\":${quoted(m.call_id)},\"toolName\":${quoted(m.tool)},\"isError\":${m.failed},$content}" }
+    let stop = if m.stop == "tools" { "toolUse" } else { m.stop.clone() }
+    "{\"role\":\"assistant\",\"api\":${quoted(m.api)},\"provider\":${quoted(m.provider)},\"model\":${quoted(m.model)},\"stopReason\":${quoted(stop)},\"usage\":$NO_USAGE,$content}"
+}
+
+pub fn pi_request(m: Model, a: Ask) -> Request {
+    let level = m.level(a.level)
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"parameters\":${t.schema}}") }
+    // The instructions and tools travel as the first message.
+    let all: Vec<str> = []
+    if !a.system.is_empty() || !tools.is_empty() {
+        all.push("{\"role\":\"system\",\"content\":${quoted(a.system)},\"timestamp\":0${if tools.is_empty() { "" } else { ",\"toolsAdded\":[${std.text.join(tools, ",")}]" }}}")
+    }
+    for one in prepare(a.messages, m) { all.push(pi_message(one)) }
+    let options: Vec<str> = []
+    if a.max_tokens != 0 { options.push("\"maxTokens\":${a.limit(m)}") }
+    if level != "off" { options.push("\"reasoning\":${quoted(level)}") }
+    if !a.session.is_empty() { options.push("\"sessionId\":${quoted(a.session)}") }
+    Request { path: "/messages", headers: ["accept: text/event-stream"], body: "{\"model\":${quoted(m.id)},\"context\":{\"messages\":[${std.text.join(all, ",")}]},\"options\":{${std.text.join(options, ",")}}}" }
+}
+
+priv fn Reply.pi_end(mut r: Reply, c: std.json.Cursor) fails { std.json.Bad } {
+    let why = c.field("reason")?.as_str()?
+    r.stop = if why == "toolUse" { "tools" } else if why == "stop" || why == "length" { why } else { "error" }
+    if r.stop == "error" { r.error = c.str_or("errorMessage", "Radius gave no reason")? }
+    if c.opt_field("usage")? is .Some(u) {
+        r.usage.input = u.u64_or("input", 0)?
+        r.usage.output = u.u64_or("output", 0)?
+        r.usage.cache_read = u.u64_or("cacheRead", 0)?
+        r.usage.cache_write = u.u64_or("cacheWrite", 0)?
+        r.usage.cache_write_1h = u.u64_or("cacheWrite1h", 0)?
+        r.usage.reasoning = u.u64_or("reasoning", 0)?
+        if u.opt_field("cost")? is .Some(cost) { r.usage.cost = cost.f64_or("total", 0.0)? }
+    }
+}
+
+/// Applies one event of the stream and returns the words it added.
+pub fn Reply.pi(mut r: Reply, data: str) -> Piece fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(data))
+    let kind = c.field("type")?.as_str()?
+    if kind == "done" || kind == "error" {
+        r.pi_end(c)?
+        return Piece {}
+    }
+    if c.opt_u64("contentIndex")? is .Some(at) {
+        let starts = kind.ends_with("_start")
+        if starts && at != r.blocks.len() || !starts && at >= r.blocks.len() {
+            r.stop = "error"
+            r.error = "the reply's parts came in the wrong order"
+            return Piece {}
+        }
+        if kind == "text_start" { r.blocks.push(text_block("")) }
+        if kind == "thinking_start" { r.blocks.push(Block { kind: "thinking" }) }
+        if kind == "toolcall_start" { r.blocks.push(Block { kind: "call", id: c.field("id")?.as_str()?, name: c.field("toolName")?.as_str()? }) }
+        if kind == "toolcall_delta" { r.blocks[at].input.push(c.field("delta")?.as_str()?) }
+        if kind == "text_delta" || kind == "thinking_delta" {
+            let text = c.field("delta")?.as_str()?
+            r.blocks[at].text.push(text)
+            return Piece { kind: r.blocks[at].kind.clone(), text }
+        }
+        // The end of a part holds the whole of it, which replaces what its pieces added up to.
+        if kind == "text_end" || kind == "thinking_end" {
+            r.blocks[at].text = c.field("content")?.as_str()?
+            r.blocks[at].signature = c.str_or("contentSignature", "")?
+            r.blocks[at].redacted = c.bool_or("redacted", false)?
+        }
+        if kind == "toolcall_end" {
+            let call = c.field("toolCall")?
+            r.blocks[at].id = call.field("id")?.as_str()?
+            r.blocks[at].name = call.field("name")?.as_str()?
+            r.blocks[at].input = std.bytes.to_str(call.field("arguments")?.raw()?) ?? ""
+            r.blocks[at].signature = call.str_or("thoughtSignature", "")?
+        }
+    }
+    Piece {}
+}
+
+test "a Radius reply goes back with its signatures, and its real cost is kept" {
+    let m = Model { id: "claude", name: "", api: "pi-messages", provider: "radius", base_url: "", reasoning: true, input: ["text"] }
+    let r = Reply {}
+    let shown = ""
+    for line in [
+        r#"{"type":"start"}"#
+        r#"{"type":"thinking_start","contentIndex":0}"#
+        r#"{"type":"thinking_delta","contentIndex":0,"delta":"hm"}"#
+        r#"{"type":"thinking_end","contentIndex":0,"content":"hm","contentSignature":"S"}"#
+        r#"{"type":"text_start","contentIndex":1}"#
+        r#"{"type":"text_delta","contentIndex":1,"delta":"yo"}"#
+        r#"{"type":"text_end","contentIndex":1,"content":"yo!"}"#
+        r#"{"type":"toolcall_start","contentIndex":2,"id":"c1","toolName":"f"}"#
+        r#"{"type":"toolcall_delta","contentIndex":2,"delta":"{\"x\":"}"#
+        r#"{"type":"toolcall_end","contentIndex":2,"toolCall":{"type":"toolCall","id":"c1","name":"f","arguments":{"x":1},"thoughtSignature":"G"}}"#
+        r#"{"type":"done","reason":"toolUse","usage":{"input":5,"output":6,"cacheRead":7,"cacheWrite":0,"totalTokens":18,"cost":{"total":0.25}}}"#
+    ] { shown.push(r.pi(line)?.text) }
+    assert shown == "hmyo" && r.stop == "tools" && r.usage.cost == 0.25 && r.usage.cache_read == 7
+    let log: Vec<Message> = [
+        Message { role: "assistant", api: m.api.clone(), provider: m.provider.clone(), model: m.id.clone(), stop: r.stop.clone(), blocks: r.blocks.clone() }
+        Message { role: "result", call_id: "c1", tool: "f", failed: true, blocks: [text_block("no")] }
+    ]
+    let body = pi_request(m, Ask { system: "S", messages: log, level: "low", tools: [Tool { name: "f", description: "d", schema: "{}" }] }).body
+    assert body.contains(r#""messages":[{"role":"system","content":"S","timestamp":0,"toolsAdded":[{"name":"f","description":"d","parameters":{}}]}"#)
+    assert body.contains(r#""stopReason":"toolUse""#) && body.contains(r#""content":[{"type":"thinking","thinking":"hm","thinkingSignature":"S"},{"type":"text","text":"yo!"},{"type":"toolCall","id":"c1","name":"f","arguments":{"x":1},"thoughtSignature":"G"}]"#)
+    assert body.contains(r#"{"role":"toolResult","toolCallId":"c1","toolName":"f","isError":true,"content":[{"type":"text","text":"no"}]"#) && body.contains(r#""options":{"reasoning":"low"}"#)
+    assert (try std.json.decode<std.json.Value>(body)).ok().is_some()
+}
+
+test "a part that was never started ends the reply with an error" {
+    let r = Reply {}
+    let _ = r.pi(r#"{"type":"text_delta","contentIndex":3,"delta":"x"}"#)?
+    assert r.stop == "error" && r.blocks.is_empty()
+    let failed = Reply {}
+    let _ = failed.pi(r#"{"type":"error","reason":"error","errorMessage":"Overloaded"}"#)?
+    assert failed.stop == "error" && failed.error == "Overloaded"
+}

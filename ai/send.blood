@@ -6,7 +6,7 @@ const CUT_SHORT: str = "the model's reply was cut short"
 
 /// Whether Roam speaks this API.
 pub fn can_use(api: str) -> bool {
-    has_any(api, ["anthropic-messages", "openai-completions", "openai-responses", "mistral-conversations", "bedrock-converse-stream", "google-generative-ai", "google-vertex"])
+    has_any(api, ["anthropic-messages", "openai-completions", "openai-responses", "mistral-conversations", "bedrock-converse-stream", "google-generative-ai", "google-vertex", "pi-messages"])
 }
 
 pub fn request(m: Model, a: Ask) -> Option<Request> {
@@ -16,6 +16,7 @@ pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "mistral-conversations" { return .Some(mistral_request(m, a)) }
     if m.api == "bedrock-converse-stream" { return .Some(bedrock_request(m, a)) }
     if m.api == "google-generative-ai" || m.api == "google-vertex" { return .Some(google_request(m, a)) }
+    if m.api == "pi-messages" { return .Some(pi_request(m, a)) }
     .None
 }
 
@@ -23,6 +24,7 @@ priv fn Reply.data(mut r: Reply, api: str, data: str) -> Vec<Piece> fails { std.
     if api == "openai-completions" || api == "mistral-conversations" { return r.completions(data)? }
     if api == "google-generative-ai" || api == "google-vertex" { return r.google(data)? }
     if api == "openai-responses" || api == "azure-openai-responses" { return [r.responses(data)?] }
+    if api == "pi-messages" { return [r.pi(data)?] }
     [r.anthropic(data)?]
 }
 

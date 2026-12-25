@@ -25,7 +25,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | --- | --- |
 | tools, runner | yes |
 | sessions, transcript, coding, harness, control, sign-in, environments | part |
-| providers | part: models on the Anthropic, OpenAI Chat Completions, OpenAI Responses (also on Azure), Gemini, Vertex (with a key), Mistral and Amazon Bedrock APIs, with thinking, images, caching and cost. A model and thinking picker, saved keys, sign-in with ChatGPT and OpenRouter, and new tries when a provider is busy. Missing: the other sign-ins, the Codex, Google Interactions and pi-messages APIs, image and classifier models. Only the first two APIs have been tried on a real account |
+| providers | part: models on the Anthropic, OpenAI Chat Completions, OpenAI Responses (also on Azure), Gemini, Vertex (with a key), Mistral, Amazon Bedrock and pi-messages (Radius) APIs, with thinking, images, caching and cost. A model and thinking picker, saved keys, sign-in with ChatGPT and OpenRouter, and new tries when a provider is busy. Missing: the other sign-ins, the Codex API, Google AI Ultra (Google must approve each app), image and classifier models. Only the first two APIs have been tried on a real account |
 | prompt (AGENTS.md, skills, templates) | no |
 | files, git, vcs, terminals, ports, ssh, shell-env, secrets | no |
 | subagents, agent-to-agent, context, mentions, search, model-tools, mcp, debug, docs | no |
