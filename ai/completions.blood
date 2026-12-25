@@ -156,7 +156,7 @@ pub fn completions_request(m: Model, a: Ask) -> Request {
 /// Providers put cached tokens in different places. OpenAI counts them inside the prompt; we keep them apart.
 priv fn completions_usage(mut u: Usage, c: std.json.Cursor) fails { std.json.Bad } {
     let prompt = c.u64_or("prompt_tokens", 0)?
-    let read = c.opt_u64("prompt_cache_hit_tokens")? ?? c.u64_or("cached_tokens", 0)?
+    let read = c.opt_u64("prompt_cache_hit_tokens")? ?? c.opt_u64("num_cached_tokens")? ?? c.u64_or("cached_tokens", 0)?
     let write: u64 = 0
     if c.opt_field("prompt_tokens_details")? is .Some(d) {
         read = d.u64_or("cached_tokens", read)?
@@ -181,6 +181,13 @@ priv fn Reply.only(mut r: Reply, kind: str) -> u64 {
     }
     r.blocks.push(Block { kind: kind.clone() })
     i
+}
+
+priv fn Reply.say(mut r: Reply, kind: str, text: str, mut shown: Vec<Piece>) {
+    if text.is_empty() { return }
+    let at = r.only(kind)
+    r.blocks[at].text.push(text)
+    shown.push(Piece { kind: kind.clone(), text: text.clone() })
 }
 
 /// Joins a detail onto the last one when both are parts of the same text.
@@ -216,7 +223,7 @@ pub fn Reply.completions(mut r: Reply, data: str) -> Vec<Piece> fails { std.json
     if choice.opt_str("finish_reason")? is .Some(why) {
         r.stop = match why {
             "stop" | "end" => "stop"
-            "length" => "length"
+            "length" | "model_length" => "length"
             "tool_calls" | "function_call" => "tools"
             _ => "error"
         }
@@ -243,11 +250,21 @@ pub fn Reply.completions(mut r: Reply, data: str) -> Vec<Piece> fails { std.json
         for one in details.decode<Vec<Detail>>()? { add_detail(mut all, one) }
         if !all.is_empty() { r.blocks[at].signature = std.json.encode(all) }
     }
-    let text = d.str_or("content", "")?
-    if !text.is_empty() {
-        let at = r.only("text")
-        r.blocks[at].text.push(text)
-        shown.push(Piece { kind: "text", text })
+    if d.opt_field("content")? is .Some(content) {
+        // Mistral sends a list of parts when it thinks. Everyone else sends plain text.
+        if content.kind()? is std.json.Kind.Array {
+            let parts = content
+            while parts.next_elem()? is .Some(p) {
+                if p.str_or("type", "")? == "thinking" {
+                    let words = p.field("thinking")?
+                    while words.next_elem()? is .Some(w) { r.say("thinking", w.str_or("text", "")?, mut shown) }
+                } else {
+                    r.say("text", p.str_or("text", "")?, mut shown)
+                }
+            }
+        } else {
+            r.say("text", content.as_str()?, mut shown)
+        }
     }
     if d.opt_field("tool_calls")? is .Some(list) {
         let calls = list
@@ -265,7 +282,7 @@ pub fn Reply.completions(mut r: Reply, data: str) -> Vec<Piece> fails { std.json
             }
             if call.opt_field("function")? is .Some(f) {
                 if r.blocks[place].name.is_empty() { r.blocks[place].name = f.str_or("name", "")? }
-                r.blocks[place].input.push(f.str_or("arguments", "")?)
+                if f.opt_field("arguments")? is .Some(x) { r.blocks[place].input.push(if x.kind()? is std.json.Kind.Str { x.as_str()? } else { std.bytes.to_str(x.raw()?) ?? "" }) }
             }
         }
     }

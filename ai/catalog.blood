@@ -67,6 +67,8 @@ pub fn Model.located(m: Model) -> Model needs { std.sys.Env } {
         if m.base_url.contains("{$name}") { out.base_url = out.base_url.replace("{$name}", std.sys.Env.var(name) ?? "") }
     }
     if m.provider == "anthropic" { out.base_url = std.sys.Env.var("ANTHROPIC_BASE_URL") ?? out.base_url.clone() }
+    // With a key, Vertex answers at one address for every project and place.
+    if m.provider == "google-vertex" { out.base_url = "https://aiplatform.googleapis.com/v1/publishers/google" }
     if m.provider == "azure" {
         if std.sys.Env.var("AZURE_OPENAI_RESOURCE_NAME") is .Some(name) { out.base_url = "https://$name.openai.azure.com/openai/v1" }
         if std.sys.Env.var("AZURE_OPENAI_BASE_URL") is .Some(url) { out.base_url = azure_address(url).clone() }

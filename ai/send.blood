@@ -5,11 +5,14 @@ pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
     if m.api == "openai-completions" { return .Some(completions_request(m, a)) }
     if m.api == "openai-responses" || m.api == "azure-openai-responses" { return .Some(responses_request(m, a)) }
+    if m.api == "mistral-conversations" { return .Some(mistral_request(m, a)) }
+    if m.api == "google-generative-ai" || m.api == "google-vertex" { return .Some(google_request(m, a)) }
     .None
 }
 
 priv fn Reply.data(mut r: Reply, api: str, data: str) -> Vec<Piece> fails { std.json.Bad } {
-    if api == "openai-completions" { return r.completions(data)? }
+    if api == "openai-completions" || api == "mistral-conversations" { return r.completions(data)? }
+    if api == "google-generative-ai" || api == "google-vertex" { return r.google(data)? }
     if api == "openai-responses" || api == "azure-openai-responses" { return [r.responses(data)?] }
     [r.anthropic(data)?]
 }
@@ -46,6 +49,7 @@ priv fn error_text(answer: str) -> str {
 
 priv fn key_header(m: Model, key: str) -> str {
     if m.provider == "azure" { return "api-key: $key" }
+    if m.api == "google-generative-ai" || m.api == "google-vertex" { return "x-goog-api-key: $key" }
     if m.provider == "cloudflare-ai-gateway" { return "cf-aig-authorization: Bearer $key" }
     if m.api == "anthropic-messages" && m.provider != "github-copilot" { return "x-api-key: $key" }
     "authorization: Bearer $key"

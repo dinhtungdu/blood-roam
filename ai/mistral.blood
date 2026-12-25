@@ -1,0 +1,92 @@
+/// Mistral's own chat API. Its stream is read by `Reply.completions`; only the request differs.
+namespace ai
+
+/// Mistral wants exactly nine letters and digits in a call's id.
+priv fn mistral_id(id: str) -> str {
+    let plain = id.len() == 9
+    for b in std.bytes.of_str(id) { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { plain = false } }
+    if plain { return id.clone() }
+    let code = std.text.fmt_hex_u64(std.hash.fnv1a(std.bytes.of_str(id)), 16)
+    code[0..9].clone()
+}
+
+priv fn mistral_text(text: str) -> str { "{\"type\":\"text\",\"text\":${quoted(text)}}" }
+priv fn mistral_image(b: Block) -> str { "{\"type\":\"image_url\",\"image_url\":${quoted("data:${b.mime};base64,${b.text}")}}" }
+
+priv fn mistral_messages(m: Model, a: Ask) -> str {
+    let out: Vec<str> = []
+    if !a.system.is_empty() { out.push("{\"role\":\"system\",\"content\":${quoted(a.system)}}") }
+    for one in prepare(a.messages, m) {
+        let parts: Vec<str> = []
+        let calls: Vec<str> = []
+        if one.role == "result" {
+            let text = joined(one.blocks, "text", "\n")
+            let seen = one.blocks.len() > 0 && one.blocks[0].kind == "image"
+            let said = if !text.is_empty() { text } else if seen { "(see attached image)" } else { "(no tool output)" }
+            parts.push(mistral_text(if one.failed { "[tool error] $said" } else { said }))
+        }
+        for b in one.blocks {
+            if b.kind == "image" {
+                parts.push(mistral_image(b))
+            } else if b.kind == "call" {
+                calls.push("{\"id\":${quoted(mistral_id(b.id))},\"type\":\"function\",\"index\":${calls.len()},\"function\":{\"name\":${quoted(b.name)},\"arguments\":${quoted(b.input)}}}")
+            } else if one.role != "result" && !b.text.trim().is_empty() {
+                parts.push(if b.kind == "thinking" { "{\"type\":\"thinking\",\"thinking\":[${mistral_text(b.text)}]}" } else { mistral_text(b.text) })
+            }
+        }
+        if parts.is_empty() && calls.is_empty() { continue }
+        let content = if parts.is_empty() { "" } else { ",\"content\":[${std.text.join(parts, ",")}]" }
+        if one.role == "result" {
+            out.push("{\"role\":\"tool\",\"tool_call_id\":${quoted(mistral_id(one.call_id))},\"name\":${quoted(one.tool)}$content}")
+        } else {
+            let more = if calls.is_empty() { "" } else { ",\"tool_calls\":[${std.text.join(calls, ",")}]" }
+            out.push("{\"role\":\"${one.role}\"$content$more}")
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn mistral_request(m: Model, a: Ask) -> Request {
+    let level = m.level(a.level)
+    let body = "{\"model\":${quoted(m.id)},\"stream\":true,\"max_tokens\":${a.limit(m)}"
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"type\":\"function\",\"function\":{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"strict\":false,\"parameters\":${t.schema}}}") }
+    if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
+    if m.reasoning && m.thinking_level_map.len() > 0 {
+        let word = m.level_word(level)
+        if word != "off" { body.push(",\"reasoning_effort\":${quoted(word)}") }
+    } else if m.reasoning && level != "off" {
+        body.push(",\"prompt_mode\":\"reasoning\"")
+    }
+    let headers: Vec<str> = []
+    if !a.session.is_empty() {
+        body.push(",\"prompt_cache_key\":${quoted(a.session)}")
+        headers.push("x-affinity: ${a.session}")
+    }
+    Request { path: "/v1/chat/completions", headers, body: "$body,\"messages\":${mistral_messages(m, a)}}" }
+}
+
+test "a chat from another provider fits Mistral, and its thinking stream is read" {
+    let m = Model { id: "mm", name: "", api: "mistral-conversations", provider: "mistral", base_url: "", reasoning: true, max_tokens: 9000 }
+    let log: Vec<Message> = [
+        Message { role: "user", blocks: [text_block("hi")] },
+        Message { role: "assistant", stop: "tools", blocks: [Block { kind: "call", id: "toolu_1", name: "f", input: "{}" }, Block { kind: "call", id: "toolu_2", name: "f", input: "{}" }] },
+        Message { role: "result", call_id: "toolu_1", tool: "f", failed: true, blocks: [text_block("no")] },
+        Message { role: "result", call_id: "toolu_2", tool: "f" },
+    ]
+    let one = mistral_id("toolu_1")
+    let two = mistral_id("toolu_2")
+    assert one.len() == 9 && one != two && mistral_id("abcDEF123") == "abcDEF123"
+    let body = mistral_request(m, Ask { messages: log, level: "high" }).body
+    assert body.contains("\"prompt_mode\":\"reasoning\"")
+    assert body.contains("{\"role\":\"tool\",\"tool_call_id\":\"$one\",\"name\":\"f\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] no\"}]},{\"role\":\"tool\",\"tool_call_id\":\"$two\",\"name\":\"f\",\"content\":[{\"type\":\"text\",\"text\":\"(no tool output)\"}]}]")
+    let r = Reply {}
+    for line in [
+        r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"hm"}]}]}}]}"#,
+        r#"{"choices":[{"delta":{"content":""}}]}"#,
+        r#"{"choices":[{"delta":{"content":[{"type":"text","text":"yo"}]}}]}"#,
+        r#"{"choices":[{"delta":{"content":"!","tool_calls":[{"id":"abcDEF123","index":0,"function":{"name":"f","arguments":{"x":1}}}]},"finish_reason":"model_length"}],"usage":{"prompt_tokens":10,"num_cached_tokens":4,"completion_tokens":3}}"#,
+    ] { let _ = r.completions(line)? }
+    assert r.blocks[0].kind == "thinking" && r.blocks[0].text == "hm" && r.blocks[1].text == "yo!" && r.blocks[2].input == r#"{"x":1}"#
+    assert r.stop == "length" && r.usage.input == 6 && r.usage.cache_read == 4
+}

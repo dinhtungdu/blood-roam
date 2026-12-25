@@ -48,7 +48,7 @@ priv fn responses_input(m: Model, a: Ask) -> str {
             } else if b.kind == "call" {
                 let own = if b.signature.is_empty() { "" } else { "\"id\":${quoted(b.signature)}," }
                 out.push("{\"type\":\"function_call\",$own\"call_id\":${quoted(responses_id(b.id))},\"name\":${quoted(b.name)},\"status\":\"completed\",\"arguments\":${quoted(b.input)}}")
-            } else {
+            } else if !b.text.is_empty() {
                 texts += 1
                 let mark = std.json.decode<TextMark>(b.signature) ?? TextMark { id: "msg_roam_$texts" }
                 let phase = if mark.phase is .Some(p) { ",\"phase\":${quoted(p)}" } else { "" }

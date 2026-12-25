@@ -1,0 +1,191 @@
+/// Google's Gemini API, on AI Studio and on Vertex.
+namespace ai
+
+/// Google refuses a signature that isn't base64.
+priv fn google_signature(b: Block) -> str {
+    if b.signature.is_empty() || b.signature.len() % 4 != 0 { return "" }
+    ",\"thoughtSignature\":${quoted(b.signature)}"
+}
+
+priv fn google_image(b: Block) -> str { "{\"inlineData\":{\"mimeType\":${quoted(b.mime)},\"data\":${quoted(b.text)}}}" }
+
+/// A part with a signature goes back even when it has no words. Without it the model may stop halfway through a task.
+priv fn google_part(b: Block, ids: bool) -> str {
+    if b.kind == "image" { return google_image(b) }
+    let sign = google_signature(b)
+    if b.kind == "call" {
+        let id = if ids { ",\"id\":${quoted(anthropic_id(b.id))}" } else { "" }
+        return "{\"functionCall\":{\"name\":${quoted(b.name)},\"args\":${b.input}$id}$sign}"
+    }
+    if b.text.trim().is_empty() && sign.is_empty() { return "" }
+    "{${if b.kind == "thinking" { "\"thought\":true," } else { "" }}\"text\":${quoted(b.text)}$sign}"
+}
+
+priv fn google_result(m: Message, ids: bool, inside: bool) -> str {
+    let text = joined(m.blocks, "text", "\n")
+    let images: Vec<str> = []
+    for b in m.blocks { if b.kind == "image" { images.push(google_image(b)) } }
+    let said = if text.is_empty() && !images.is_empty() { "(see attached image)" } else { text }
+    let more = if inside && !images.is_empty() { ",\"parts\":[${std.text.join(images, ",")}]" } else { "" }
+    if ids { more.push(",\"id\":${quoted(anthropic_id(m.call_id))}") }
+    "{\"functionResponse\":{\"name\":${quoted(m.tool)},\"response\":{\"${if m.failed { "error" } else { "output" }}\":${quoted(said)}}$more}}"
+}
+
+/// Results of one turn share a message. Gemini 3 takes images inside a result; older ones want them right after.
+priv fn google_contents(m: Model, a: Ask) -> str {
+    let ids = m.flag("requiresToolCallId", false)
+    let old = m.id.starts_with("gemini-1") || m.id.starts_with("gemini-2")
+    let out: Vec<str> = []
+    let results: Vec<str> = []
+    let images: Vec<str> = []
+    let messages = prepare(a.messages, m)
+    let i: u64 = 0
+    for one in messages {
+        i += 1
+        if one.role == "result" {
+            results.push(google_result(one, ids, !old))
+            if old { for b in one.blocks { if b.kind == "image" { images.push(google_image(b)) } } }
+            if i < messages.len() && messages[i].role == "result" { continue }
+            out.push("{\"role\":\"user\",\"parts\":[${std.text.join(results, ",")}]}")
+            if !images.is_empty() { out.push("{\"role\":\"user\",\"parts\":[{\"text\":\"Tool result image:\"},${std.text.join(images, ",")}]}") }
+            results.clear()
+            images.clear()
+            continue
+        }
+        let parts: Vec<str> = []
+        for b in one.blocks {
+            let part = google_part(b, ids)
+            if !part.is_empty() { parts.push(part) }
+        }
+        if !parts.is_empty() { out.push("{\"role\":\"${if one.role == "user" { "user" } else { "model" }}\",\"parts\":[${std.text.join(parts, ",")}]}") }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Newer models take a level, older ones a number of tokens. A model that can't stop thinking gets its lowest level.
+priv fn google_thinking(m: Model, level: str) -> str {
+    if !m.reasoning { return "" }
+    if m.word("thinkingConfig") == "level" {
+        if level == "off" { return ",\"thinkingConfig\":{\"thinkingBudget\":0}" }
+        let word = std.text.ascii_upper_str(m.level_word(level))
+        return ",\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"$word\"}"
+    }
+    if level == "off" { return ",\"thinkingConfig\":{\"thinkingBudget\":0}" }
+    let known = m.id.contains("2.5-pro") || m.id.contains("2.5-flash")
+    let least = if m.id.contains("flash-lite") { "512" } else { "128" }
+    let most = if m.id.contains("2.5-pro") { "32768" } else { "24576" }
+    // -1 lets the model choose.
+    let budget = if !known { "-1" } else if level == "minimal" { least } else if level == "low" { "2048" } else if level == "medium" { "8192" } else { most }
+    ",\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":$budget}"
+}
+
+pub fn google_request(m: Model, a: Ask) -> Request {
+    // For a model without "off", the nearest level comes back, so its thoughts must not be asked for.
+    let level = m.level(a.level)
+    let thinking = google_thinking(m, level)
+    if a.level == "off" { thinking = thinking.replace("\"includeThoughts\":true,", "") }
+    let body = "{\"contents\":${google_contents(m, a)},\"generationConfig\":{\"maxOutputTokens\":${a.limit(m)}$thinking}"
+    if !a.system.is_empty() { body.push(",\"systemInstruction\":{\"parts\":[{\"text\":${quoted(a.system)}}]}") }
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"parametersJsonSchema\":${t.schema}}") }
+    if !tools.is_empty() { body.push(",\"tools\":[{\"functionDeclarations\":[${std.text.join(tools, ",")}]}]") }
+    Request { path: "/models/${m.id}:streamGenerateContent?alt=sse", body: "$body}" }
+}
+
+/// Applies one chunk of the stream and returns the words it added.
+pub fn Reply.google(mut r: Reply, data: str) -> Vec<Piece> fails { std.json.Bad } {
+    let shown: Vec<Piece> = []
+    let c = std.json.Cursor.new(std.bytes.of_str(data))
+    if c.opt_field("error")? is .Some(_) {
+        r.stop = "error"
+        r.error = error_text(data)
+        return shown
+    }
+    if c.opt_field("promptFeedback")? is .Some(f) {
+        if f.opt_str("blockReason")? is .Some(why) {
+            r.stop = "error"
+            r.error = "Google blocked the message: $why ${f.str_or("blockReasonMessage", "")?}".trim().clone()
+        }
+    }
+    if c.opt_field("usageMetadata")? is .Some(u) {
+        let prompt = u.u64_or("promptTokenCount", 0)?
+        let cached = u.u64_or("cachedContentTokenCount", 0)?
+        r.usage.reasoning = u.u64_or("thoughtsTokenCount", 0)?
+        r.usage.cache_read = cached
+        r.usage.input = if prompt > cached { prompt - cached } else { 0 }
+        r.usage.output = u.u64_or("candidatesTokenCount", 0)? + r.usage.reasoning
+    }
+    let all = c.opt_field("candidates")? ?? return shown
+    let first = all.next_elem()? ?? return shown
+    if first.opt_field("content")? is .Some(content) {
+        let parts = content.opt_field("parts")? ?? std.json.Cursor.new(std.bytes.of_str("[]"))
+        while parts.next_elem()? is .Some(p) {
+            let sign = p.str_or("thoughtSignature", "")?
+            if p.opt_str("text")? is .Some(text) {
+                let kind = if p.bool_or("thought", false)? { "thinking" } else { "text" }
+                if r.blocks.is_empty() || r.blocks[r.blocks.len() - 1].kind != kind { r.blocks.push(Block { kind: kind.clone() }) }
+                let at = r.blocks.len() - 1
+                r.blocks[at].text.push(text)
+                if !sign.is_empty() { r.blocks[at].signature = sign.clone() }
+                shown.push(Piece { kind: kind.clone(), text })
+            }
+            if p.opt_field("functionCall")? is .Some(call) {
+                // Older models give no id. This one comes from the chunk, so it stays unique in the whole chat.
+                let made = "call_${std.text.fmt_hex_u64(std.hash.fnv1a(std.bytes.of_str(data)), 16)}_${r.blocks.len()}"
+                let id = call.str_or("id", "")?
+                for b in r.blocks { if b.kind == "call" && b.id == id { id = "" } }
+                let args = if call.opt_field("args")? is .Some(x) { std.bytes.to_str(x.raw()?) ?? "{}" } else { "{}" }
+                r.blocks.push(Block { kind: "call", id: if id.is_empty() { made } else { id }, name: call.str_or("name", "")?, input: args, signature: sign })
+            }
+        }
+    }
+    if first.opt_str("finishReason")? is .Some(why) {
+        r.stop = match why {
+            "STOP" => "stop"
+            "MAX_TOKENS" | "CONTINUATION" => "length"
+            _ => "error"
+        }
+        if r.stop == "error" { r.error = "the model stopped: $why" }
+        if r.stop == "stop" { for b in r.blocks { if b.kind == "call" { r.stop = "tools" } } }
+    }
+    shown
+}
+
+priv fn gemini(id: str, compat: str) -> Model {
+    Model { id: id.clone(), name: "", api: "google-generative-ai", provider: "google", base_url: "", reasoning: true, input: ["image"], max_tokens: 9000, compat: std.json.decode<std.json.Value>(compat) ?? std.json.Value.Null }
+}
+
+test "signatures and calls without ids survive a round trip" {
+    let r = Reply {}
+    let shown = ""
+    for line in [
+        r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true}]}}],"responseId":"R"}"#,
+        r#"{"candidates":[{"content":{"parts":[{"text":"yo"},{"text":"","thoughtSignature":"QUJD"}]}}]}"#,
+        r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{"x":1}},"thoughtSignature":"REVG"},{"functionCall":{"name":"f","args":{"x":2}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":50,"cachedContentTokenCount":20,"candidatesTokenCount":5,"thoughtsTokenCount":7}}"#,
+    ] { for p in r.google(line)? { shown.push("${p.kind}:${p.text} ") } }
+    assert shown == "thinking:hm text:yo text: " && r.stop == "tools"
+    assert r.usage.input == 30 && r.usage.cache_read == 20 && r.usage.output == 12 && r.usage.reasoning == 7
+    assert r.blocks.len() == 4 && r.blocks[2].id != r.blocks[3].id
+    let log: Vec<Message> = [
+        Message { role: "assistant", api: "google-generative-ai", provider: "google", model: "gemini-3-x", stop: "tools", blocks: r.blocks.clone() },
+        Message { role: "result", call_id: r.blocks[2].id.clone(), tool: "f", blocks: [text_block("one")] },
+        Message { role: "result", call_id: r.blocks[3].id.clone(), tool: "f", failed: true, blocks: [text_block("two")] },
+    ]
+    assert google_contents(gemini("gemini-3-x", "{}"), Ask { messages: log.clone() }) == r#"[{"role":"model","parts":[{"thought":true,"text":"hm"},{"text":"yo","thoughtSignature":"QUJD"},{"functionCall":{"name":"f","args":{"x":1}},"thoughtSignature":"REVG"},{"functionCall":{"name":"f","args":{"x":2}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"output":"one"}}},{"functionResponse":{"name":"f","response":{"error":"two"}}}]}]"#
+    assert !google_contents(gemini("other", "{}"), Ask { messages: log }).contains("thoughtSignature")
+}
+
+test "each Gemini gets thinking the way it takes it" {
+    let ask = Ask { level: "high" }
+    assert google_request(gemini("gemini-2.5-flash-lite", r#"{"thinkingConfig":"budget"}"#), ask).body.contains(r#""thinkingConfig":{"includeThoughts":true,"thinkingBudget":24576}"#)
+    assert google_request(gemini("gemini-3-x", r#"{"thinkingConfig":"level"}"#), ask).body.contains(r#""thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"}"#)
+    let always = gemini("gemini-3-x", r#"{"thinkingConfig":"level"}"#)
+    always.thinking_level_map.insert("off", .None)
+    assert google_request(always, Ask {}).body.contains(r#""thinkingConfig":{"thinkingLevel":"MINIMAL"}"#)
+}
+
+test "a blocked message says why" {
+    let r = Reply {}
+    let _ = r.google(r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#)?
+    assert r.stop == "error" && r.error == "Google blocked the message: SAFETY"
+}
