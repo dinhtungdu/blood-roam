@@ -1,0 +1,26 @@
+/// Who may use this server. It can run any command on the machine, so every request is checked.
+namespace server
+
+/// The token is made once and kept in a file only the owner can read.
+pub fn load_token(path: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    if std.sys.Fs.exists(path)? { return std.sys.Fs.read_text(path)?.trim() }
+    let token = ""
+    for b in std.sys.Random.bytes(32)? { token.push(std.text.show(b.to_u64() + 100)) }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(token))?
+    token
+}
+
+/// Refuses other host names, so a web page can't reach the server by pointing its own name at this machine.
+pub fn known_host(host: str, extra: str) -> bool {
+    let name = host.split(":")[0].clone()
+    name == "localhost" || name == "127.0.0.1" || (!extra.is_empty() && name == extra)
+}
+
+pub fn same(a: str, b: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(a), std.bytes.of_str(b)) }
+
+test "only this machine's names and the chosen one are let in" {
+    assert known_host("localhost:8799", "") && known_host("127.0.0.1", "") && known_host("roam.example", "roam.example")
+    assert !known_host("evil.example", "") && !known_host("", "") && !known_host("localhost.evil.example", "")
+}

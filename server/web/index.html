@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roam</title>
+<link rel="stylesheet" href="/app.css">
+<body>
+<nav>
+  <header><strong>Roam</strong><button id="new">New session</button></header>
+  <div id="list"></div>
+</nav>
+<main>
+  <header><button id="back" aria-label="Sessions">‹</button><strong id="title"></strong><span id="cwd"></span></header>
+  <div id="log" aria-live="polite"></div>
+  <form id="form" hidden>
+    <textarea id="text" rows="1" placeholder="Ask Pi to do something" aria-label="Message"></textarea>
+    <button id="stop" type="button" hidden>Stop</button><button id="send">Send</button>
+  </form>
+</main>
+<dialog id="make">
+  <form method="dialog">
+    <label for="folder">Folder to work in</label>
+    <input id="folder" placeholder="Your home folder">
+    <p id="problem" role="alert"></p>
+    <menu><button type="button" id="cancel">Cancel</button><button id="create">Create</button></menu>
+  </form>
+</dialog>
+<script type="module" src="/app.js"></script>

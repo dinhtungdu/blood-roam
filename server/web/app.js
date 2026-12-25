@@ -1,0 +1,152 @@
+// The page. It draws a session from its log and reads the new part whenever the server says the log grew.
+const $ = (id) => document.getElementById(id)
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+
+let current = null // the session on screen
+let sessions = []
+
+function add(kind, text) {
+  const el = document.createElement("div")
+  el.className = kind
+  el.textContent = text
+  $("log").append(el)
+  return el
+}
+
+function addCall(s, c) {
+  const box = document.createElement("details")
+  const input = JSON.parse(c.input)
+  const summary = document.createElement("summary")
+  summary.textContent = `${c.name} ${input.command ?? input.path ?? ""}`.slice(0, 120)
+  const output = document.createElement("pre")
+  output.textContent = "Running…"
+  box.append(summary, output)
+  $("log").append(box)
+  s.calls.set(c.id, { summary, output, running: true })
+}
+
+function draw(s, e) {
+  if (e.kind === "user") {
+    add("user", e.text)
+    s.busy = true
+  } else if (e.kind === "delta") {
+    s.reply ??= add("reply", "")
+    s.reply.append(e.text)
+  } else if (e.kind === "assistant") {
+    // The whole reply replaces its pieces, so pieces from a run that was cut off can't stay behind.
+    if (e.text) (s.reply ?? add("reply", "")).textContent = e.text
+    else s.reply?.remove()
+    s.reply = null
+    for (const c of e.calls) addCall(s, c)
+  } else if (e.kind === "result") {
+    const call = s.calls.get(e.call_id)
+    if (!call) return
+    call.running = false
+    call.output.textContent = e.text || "(no output)"
+    if (e.failed) call.summary.append(" · failed")
+  } else if (e.kind === "error" || e.kind === "stopped") {
+    s.reply = null
+    s.busy = false
+    add(e.kind === "error" ? "error" : "note", e.text || "Stopped")
+    for (const call of s.calls.values()) if (call.running) call.output.textContent = "Stopped"
+  } else if (e.kind === "done") {
+    s.busy = false
+  }
+}
+
+// One read at a time. A change that comes in during a read starts another one after it.
+async function read(s) {
+  s.again = true
+  if (s.reading) return
+  s.reading = true
+  while (s.again) {
+    s.again = false
+    const res = await fetch(`/api/sessions/${s.id}/log/${s.at}`).catch(() => null)
+    if (!res?.ok) break
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (s !== current) break
+    const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
+    s.at += end
+    const log = $("log")
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80
+    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) draw(s, JSON.parse(line))
+    if (atEnd) log.scrollTop = log.scrollHeight
+    $("stop").hidden = !s.busy
+  }
+  s.reading = false
+}
+
+function show() {
+  const id = location.hash.slice(1)
+  const now = sessions.find((s) => s.id === id)
+  $("list").replaceChildren(...sessions.map((s) => {
+    const a = document.createElement("a")
+    a.href = `#${s.id}`
+    a.textContent = s.title
+    if (s === now) a.setAttribute("aria-current", "page")
+    return a
+  }))
+  document.body.classList.toggle("open", !!now)
+  $("form").hidden = !now
+  $("title").textContent = now?.title ?? "Pick a session or make a new one"
+  $("cwd").textContent = now?.cwd ?? ""
+  if (current?.id === now?.id) return
+  $("log").replaceChildren()
+  $("stop").hidden = true
+  current = now ? { id, at: 0, calls: new Map(), reply: null, busy: false } : null
+  if (current) read(current)
+}
+
+async function load() {
+  const res = await fetch("/api/sessions").catch(() => null)
+  if (res?.ok) sessions = await res.json()
+  show()
+}
+
+$("form").onsubmit = async (event) => {
+  event.preventDefault()
+  const text = $("text").value
+  if (!current || !text.trim()) return
+  $("text").value = ""
+  const res = await post(`/api/sessions/${current.id}/say`, { text }).catch(() => null)
+  if (res?.ok) return
+  $("text").value = text // keeps what they wrote
+  add("error", `Not sent: ${(await res?.text()) || "the server can't be reached"}`)
+}
+$("text").onkeydown = (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
+  event.preventDefault()
+  $("form").requestSubmit()
+}
+$("stop").onclick = () => post(`/api/sessions/${current.id}/stop`)
+$("back").onclick = () => (location.hash = "")
+$("new").onclick = () => {
+  $("problem").textContent = ""
+  $("make").showModal()
+}
+$("cancel").onclick = () => $("make").close()
+$("make").firstElementChild.onsubmit = async (event) => {
+  event.preventDefault()
+  const res = await post("/api/sessions", { cwd: $("folder").value.trim() }).catch(() => null)
+  if (!res?.ok) {
+    $("problem").textContent = (await res?.text()) || "The server can't be reached"
+    return
+  }
+  const made = await res.json()
+  $("make").close()
+  await load()
+  location.hash = made.id
+}
+
+onhashchange = show
+const changes = new EventSource("/api/changes")
+// Also runs after a lost connection, so nothing written meanwhile is missed.
+changes.onopen = async () => {
+  await load()
+  if (current) read(current)
+}
+changes.onmessage = (event) => {
+  const known = sessions.find((s) => s.id === event.data)
+  if (!known || known.title === "New session") load()
+  if (event.data === current?.id) read(current)
+}
