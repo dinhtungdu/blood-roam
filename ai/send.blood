@@ -4,11 +4,13 @@ namespace ai
 pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
     if m.api == "openai-completions" { return .Some(completions_request(m, a)) }
+    if m.api == "openai-responses" || m.api == "azure-openai-responses" { return .Some(responses_request(m, a)) }
     .None
 }
 
 priv fn Reply.data(mut r: Reply, api: str, data: str) -> Vec<Piece> fails { std.json.Bad } {
     if api == "openai-completions" { return r.completions(data)? }
+    if api == "openai-responses" || api == "azure-openai-responses" { return [r.responses(data)?] }
     [r.anthropic(data)?]
 }
 
@@ -40,6 +42,13 @@ priv fn error_text(answer: str) -> str {
         let e = std.json.Cursor.new(std.bytes.of_str(answer)).field("error")?
         if e.kind()? is std.json.Kind.Str { e.as_str()? } else { e.field("message")?.as_str()? }
     } catch { std.json.Bad { .. } => answer.clone() }
+}
+
+priv fn key_header(m: Model, key: str) -> str {
+    if m.provider == "azure" { return "api-key: $key" }
+    if m.provider == "cloudflare-ai-gateway" { return "cf-aig-authorization: Bearer $key" }
+    if m.api == "anthropic-messages" && m.provider != "github-copilot" { return "x-api-key: $key" }
+    "authorization: Bearer $key"
 }
 
 /// What some providers want with every request, whichever API it uses.
@@ -94,8 +103,7 @@ pub fn send(m: Model, a: Ask, key: str, body_file: str, show: (Piece) -> ()) -> 
     for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
     // The settings, with the key, go through stdin so other programs can't see them in the process list.
     let config = "url = ${quoted("${m.base_url}${req.path}")}\ndata-binary = ${quoted("@$body_file")}\nwrite-out = \"\\n:status %{http_code}\\n\"\nheader = \"content-type: application/json\"\n"
-    let auth = if m.api == "anthropic-messages" && m.provider != "github-copilot" { "x-api-key: $key" } else { "authorization: Bearer $key" }
-    config.push("header = ${quoted(auth)}\n")
+    config.push("header = ${quoted(key_header(m, key))}\n")
     for h in provider_headers(m, a) { config.push("header = ${quoted(h)}\n") }
     for h in req.headers { config.push("header = ${quoted(h)}\n") }
     m.headers.for_each({ name, value => config.push("header = ${quoted("$name: $value")}\n") })

@@ -44,6 +44,14 @@ pub fn Model.flag(m: Model, name: str, fallback: bool) -> bool {
     }
 }
 
+/// The same for a quirk that is a word. Empty where the list says nothing.
+pub fn Model.word(m: Model, name: str) -> str {
+    match try m.compat.get(name) {
+        .Ok(v) => if v is std.json.Value.Str { value } { value.clone() } else { "" }
+        .Err(_) => ""
+    }
+}
+
 /// The provider's own word for a thinking level.
 pub fn Model.level_word(m: Model, level: str) -> str {
     match try m.thinking_level_map.get(level) {

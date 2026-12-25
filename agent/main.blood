@@ -57,13 +57,12 @@ pub fn main() -> u8 {
         let log = std.path.join(args[0], "log.jsonl")
         let name = std.sys.Env.var("ROAM_MODEL") ?? "anthropic/claude-opus-5-5"
         let model = match ai.find(ai.models(), name) {
-            .Some(m) => m.clone()
+            .Some(m) => m.located()
             .None => {
                 append(log, Event { kind: "error", text: "There is no model called $name in the model list." }) ?? ()
                 return 1
             }
         }
-        if model.provider == "anthropic" { model.base_url = std.sys.Env.var("ANTHROPIC_BASE_URL") ?? model.base_url.clone() }
         let s = Settings { key: ai.key(model.provider), model, system: system_prompt(args[1]), dir: args[0].clone(), cwd: args[1].clone() }
         try {
             // One agent per session at a time. A second one waits, then exits if nothing is left to answer.

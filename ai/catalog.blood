@@ -59,6 +59,42 @@ pub fn key_names(provider: str) -> Vec<str> {
     }
 }
 
+/// Fills in the parts of a model's address that belong to the person's own account.
+/// Azure also lets people name their copy of a model: AZURE_OPENAI_DEPLOYMENT_NAME_MAP is "model=name,model=name".
+pub fn Model.located(m: Model) -> Model needs { std.sys.Env } {
+    let out = m.clone()
+    for name in ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"] {
+        if m.base_url.contains("{$name}") { out.base_url = out.base_url.replace("{$name}", std.sys.Env.var(name) ?? "") }
+    }
+    if m.provider == "anthropic" { out.base_url = std.sys.Env.var("ANTHROPIC_BASE_URL") ?? out.base_url.clone() }
+    if m.provider == "azure" {
+        if std.sys.Env.var("AZURE_OPENAI_RESOURCE_NAME") is .Some(name) { out.base_url = "https://$name.openai.azure.com/openai/v1" }
+        if std.sys.Env.var("AZURE_OPENAI_BASE_URL") is .Some(url) { out.base_url = azure_address(url).clone() }
+        for pair in (std.sys.Env.var("AZURE_OPENAI_DEPLOYMENT_NAME_MAP") ?? "").split(",") {
+            let parts = pair.split("=")
+            if parts.len() == 2 && parts[0].trim() == m.id { out.id = parts[1].trim().clone() }
+        }
+    }
+    out
+}
+
+/// People paste the address the Azure page shows, which often stops before the part that answers.
+priv fn azure_address(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    let base = url[0..end]
+    for tail in ["/openai/v1/responses", "/openai"] { if base.ends_with(tail) { return "${base[0..base.len() - tail.len()]}/openai/v1" } }
+    for host in [".openai.azure.com", ".cognitiveservices.azure.com", ".ai.azure.com"] { if base.ends_with(host) { return "$base/openai/v1" } }
+    base
+}
+
+test "Azure addresses end where the API answers" {
+    for url in ["https://a.openai.azure.com", "https://a.openai.azure.com/openai/", "https://a.openai.azure.com/openai/v1/responses", "https://a.openai.azure.com/openai/v1"] {
+        assert azure_address(url) == "https://a.openai.azure.com/openai/v1"
+    }
+    assert azure_address("https://proxy.example/x/") == "https://proxy.example/x"
+}
+
 pub fn key(provider: str) -> str needs { std.sys.Env } {
     for name in key_names(provider) {
         let value = std.sys.Env.var(name) ?? ""

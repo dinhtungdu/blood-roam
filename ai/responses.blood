@@ -1,0 +1,241 @@
+/// The OpenAI Responses API, spoken by OpenAI, Azure, xAI, Meta and Copilot.
+/// Nothing is stored at OpenAI: each request carries the whole conversation, with the model's hidden reasoning.
+namespace ai
+
+/// What a reply's text needs to be sent back: its id, and whether it was a remark on the way or the answer.
+@derive(std.Json)
+struct TextMark { pub id: str, @std.Json(omit_empty: true) pub phase: Option<str> = Option.None }
+
+priv fn responses_image(b: Block) -> str { "{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":${quoted("data:${b.mime};base64,${b.text}")}}" }
+
+/// The API wants short ids of plain characters. Two different ids must not become the same one.
+priv fn responses_id(id: str) -> str {
+    let clean = anthropic_id(id)
+    if clean == id { return clean }
+    "${clean[0..(if clean.len() > 50 { 50 } else { clean.len() })]}_${std.text.fmt_hex_u64(std.hash.fnv1a32(std.bytes.of_str(id)).to_u64(), 8)}"
+}
+
+priv fn responses_result(one: Message) -> str {
+    let text = joined(one.blocks, "text", "\n")
+    let parts: Vec<str> = []
+    if !text.is_empty() { parts.push("{\"type\":\"input_text\",\"text\":${quoted(text)}}") }
+    let words = parts.len()
+    for b in one.blocks { if b.kind == "image" { parts.push(responses_image(b)) } }
+    if parts.len() == words { return quoted(if text.is_empty() { "(no tool output)" } else { text }) }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn responses_input(m: Model, a: Ask) -> str {
+    let out: Vec<str> = []
+    let role = if m.reasoning && m.flag("supportsDeveloperRole", true) { "developer" } else { "system" }
+    if !a.system.is_empty() { out.push("{\"role\":\"$role\",\"content\":${quoted(a.system)}}") }
+    let texts: u64 = 0
+    for one in prepare(a.messages, m) {
+        if one.role == "result" {
+            out.push("{\"type\":\"function_call_output\",\"call_id\":${quoted(responses_id(one.call_id))},\"output\":${responses_result(one)}}")
+            continue
+        }
+        if one.role == "user" {
+            let parts: Vec<str> = []
+            for b in one.blocks { parts.push(if b.kind == "image" { responses_image(b) } else { "{\"type\":\"input_text\",\"text\":${quoted(b.text)}}" }) }
+            if !parts.is_empty() { out.push("{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}") }
+            continue
+        }
+        for b in one.blocks {
+            // `prepare` clears the signatures of other models, so what is left here is safe to send back.
+            if b.kind == "thinking" {
+                if b.signature.starts_with("{") { out.push(b.signature.clone()) }
+            } else if b.kind == "call" {
+                let own = if b.signature.is_empty() { "" } else { "\"id\":${quoted(b.signature)}," }
+                out.push("{\"type\":\"function_call\",$own\"call_id\":${quoted(responses_id(b.id))},\"name\":${quoted(b.name)},\"status\":\"completed\",\"arguments\":${quoted(b.input)}}")
+            } else {
+                texts += 1
+                let mark = std.json.decode<TextMark>(b.signature) ?? TextMark { id: "msg_roam_$texts" }
+                let phase = if mark.phase is .Some(p) { ",\"phase\":${quoted(p)}" } else { "" }
+                out.push("{\"type\":\"message\",\"role\":\"assistant\",\"id\":${quoted(responses_id(mark.id))},\"status\":\"completed\"$phase,\"content\":[{\"type\":\"output_text\",\"text\":${quoted(b.text)},\"annotations\":[]}]}")
+            }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn responses_request(m: Model, a: Ask) -> Request {
+    let level = m.level(a.level)
+    let limit = a.limit(m)
+    // The API refuses a limit under 16.
+    let body = "{\"model\":${quoted(m.id)},\"stream\":true,\"store\":false,\"max_output_tokens\":${if limit < 16 { 16 } else { limit }}"
+    if !a.session.is_empty() { body.push(",\"prompt_cache_key\":${quoted(a.session[0..(if a.session.len() > 64 { 64 } else { a.session.len() })])}") }
+    let tools: Vec<str> = []
+    for t in a.tools { tools.push("{\"type\":\"function\",\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"strict\":false,\"parameters\":${t.schema}}") }
+    if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, ",")}]") }
+    if m.reasoning && level != "off" {
+        body.push(",\"reasoning\":{\"effort\":${quoted(m.level_word(level))},\"summary\":\"auto\"}")
+    } else if m.reasoning && m.provider != "github-copilot" && m.has_level("off") {
+        let word = m.level_word("off")
+        body.push(",\"reasoning\":{\"effort\":${quoted(if word == "off" { "none" } else { word })}}")
+    }
+    if m.reasoning && (level != "off" || m.provider == "xai") { body.push(",\"include\":[\"reasoning.encrypted_content\"]") }
+    body.push(",\"input\":${responses_input(m, a)}}")
+    let headers: Vec<str> = []
+    if !a.session.is_empty() && m.api == "openai-responses" {
+        let style = m.word("sessionAffinityFormat")
+        if style.is_empty() || style == "openai" { headers.push("session-id: ${a.session}") }
+        headers.push("x-client-request-id: ${a.session}")
+    }
+    Request { path: "/responses", headers, body }
+}
+
+/// Where the item at this place in OpenAI's list landed in the reply.
+priv fn Reply.place(r: Reply, c: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    let index = c.opt_u64("output_index")?
+    for s in r.slots { if s.index == index { return .Some(s.at) } }
+    .None
+}
+
+priv fn Reply.add_item(mut r: Reply, c: std.json.Cursor, item: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    let kind = item.field("type")?.as_str()?
+    let at = r.blocks.len()
+    if kind == "reasoning" {
+        r.blocks.push(Block { kind: "thinking" })
+    } else if kind == "message" {
+        r.blocks.push(Block { kind: "text" })
+    } else if kind == "function_call" {
+        r.blocks.push(Block { kind: "call", id: item.field("call_id")?.as_str()?, name: item.field("name")?.as_str()?, input: item.str_or("arguments", "")? })
+    } else {
+        return .None
+    }
+    r.slots.push(Slot { index: c.opt_u64("output_index")?, at })
+    .Some(at)
+}
+
+/// The finished item is the truth: it replaces whatever its pieces added up to.
+priv fn Reply.finish_item(mut r: Reply, at: u64, item: std.json.Cursor) fails { std.json.Bad } {
+    if r.blocks[at].kind == "thinking" {
+        r.blocks[at].signature = std.bytes.to_str(item.raw()?) ?? ""
+        r.blocks[at].text = r.blocks[at].text.trim().clone()
+    } else if r.blocks[at].kind == "call" {
+        let whole = item.str_or("arguments", "")?
+        if !whole.is_empty() { r.blocks[at].input = whole }
+        let own = item.str_or("id", "")?
+        r.blocks[at].signature = if own.starts_with("fc_") { own } else { "" }
+    } else {
+        let whole = ""
+        if item.opt_field("content")? is .Some(list) {
+            let parts = list
+            while parts.next_elem()? is .Some(p) { whole.push(p.opt_str("text")? ?? p.str_or("refusal", "")?) }
+        }
+        r.blocks[at].text = whole
+        if item.opt_str("id")? is .Some(id) { r.blocks[at].signature = std.json.encode(TextMark { id, phase: item.opt_str("phase")? }) }
+    }
+}
+
+priv fn Reply.end_response(mut r: Reply, done: std.json.Cursor) fails { std.json.Bad } {
+    // Azure may give a reasoning item's hidden part only here, so the last version of each item wins.
+    if done.opt_field("output")? is .Some(list) {
+        let items = list
+        while items.next_elem()? is .Some(item) {
+            if item.str_or("type", "")? != "reasoning" || item.opt_str("encrypted_content")?.is_none() { continue }
+            let id = item.str_or("id", "")?
+            for b in mut r.blocks { if b.kind == "thinking" && b.signature.contains(quoted(id)) { b.signature = std.bytes.to_str(item.raw()?) ?? "" } }
+        }
+    }
+    if done.opt_field("usage")? is .Some(u) {
+        let input = u.u64_or("input_tokens", 0)?
+        if u.opt_field("input_tokens_details")? is .Some(d) {
+            r.usage.cache_read = d.u64_or("cached_tokens", 0)?
+            r.usage.cache_write = d.u64_or("cache_write_tokens", 0)?
+        }
+        let cached = r.usage.cache_read + r.usage.cache_write
+        r.usage.input = if input > cached { input - cached } else { 0 }
+        r.usage.output = u.u64_or("output_tokens", 0)?
+        if u.opt_field("output_tokens_details")? is .Some(d) { r.usage.reasoning = d.u64_or("reasoning_tokens", 0)? }
+    }
+    r.stop = "stop"
+    for b in r.blocks { if b.kind == "call" { r.stop = "tools" } }
+    if done.str_or("status", "")? == "incomplete" {
+        let why = if done.opt_field("incomplete_details")? is .Some(d) { d.str_or("reason", "no reason given")? } else { "no reason given" }
+        r.stop = if why == "max_output_tokens" { "length" } else { "error" }
+        if r.stop == "error" { r.error = "the model stopped: $why" }
+    }
+}
+
+/// Applies one event of the stream and returns the words it added.
+pub fn Reply.responses(mut r: Reply, data: str) -> Piece fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(data))
+    let kind = c.str_or("type", "")?
+    if kind == "response.output_item.added" {
+        let _ = r.add_item(c, c.field("item")?)?
+    } else if kind == "response.output_item.done" {
+        let item = c.field("item")?
+        let at = r.place(c)? ?? r.add_item(c, item)? ?? return Piece {}
+        r.finish_item(at, item)?
+    } else if kind == "response.completed" || kind == "response.incomplete" {
+        r.end_response(c.field("response")?)?
+    } else if kind == "response.failed" || kind == "error" {
+        let from = if kind == "error" { c } else { c.field("response")? }
+        let e = from.opt_field("error")? ?? from
+        r.stop = "error"
+        r.error = "${e.str_or("code", "")?} ${e.str_or("message", "the provider gave no reason")?}".trim().clone()
+    } else if r.place(c)? is .Some(at) {
+        if kind == "response.reasoning_summary_part.done" && r.blocks[at].kind == "thinking" {
+            r.blocks[at].text.push("\n\n")
+            return Piece { kind: "thinking", text: "\n\n" }
+        }
+        let text = c.str_or("delta", "")?
+        if kind == "response.function_call_arguments.delta" && r.blocks[at].kind == "call" { r.blocks[at].input.push(text) }
+        if (kind == "response.reasoning_summary_text.delta" || kind == "response.reasoning_text.delta") && r.blocks[at].kind == "thinking" {
+            r.blocks[at].text.push(text)
+            return Piece { kind: "thinking", text }
+        }
+        if (kind == "response.output_text.delta" || kind == "response.refusal.delta") && r.blocks[at].kind == "text" {
+            r.blocks[at].text.push(text)
+            return Piece { kind: "text", text }
+        }
+    }
+    Piece {}
+}
+
+priv fn gpt(provider: str) -> Model {
+    Model { id: "g", name: "", api: "openai-responses", provider: provider.clone(), base_url: "", reasoning: true, input: ["image"], max_tokens: 9000 }
+}
+
+test "a reply goes back with its hidden reasoning, and another model gets only the words" {
+    let r = Reply {}
+    let shown = ""
+    for line in [
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}"#,
+        r#"{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"hm"}"#,
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"hm"}]}}"#,
+        r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"msg_1","content":[]}}"#,
+        r#"{"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":""}}"#,
+        r#"{"type":"response.function_call_arguments.delta","output_index":2,"delta":"{\"x\""}"#,
+        r#"{"type":"response.output_text.delta","output_index":1,"delta":"yo"}"#,
+        r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","phase":"commentary","content":[{"type":"output_text","text":"yo!"}]}}"#,
+        r#"{"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{\"x\":1}"}}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"E"}],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":30},"output_tokens":8,"output_tokens_details":{"reasoning_tokens":5}}}}"#,
+    ] { shown.push(r.responses(line)?.text) }
+    assert shown == "hmyo" && r.stop == "tools"
+    assert r.usage.input == 20 && r.usage.cache_read == 30 && r.usage.output == 8 && r.usage.reasoning == 5
+    let log: Vec<Message> = [Message { role: "assistant", api: "openai-responses", provider: "openai", model: "g", stop: "tools", blocks: r.blocks.clone() }]
+    assert responses_input(gpt("openai"), Ask { messages: log.clone() }) == r#"[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"E"},{"type":"message","role":"assistant","id":"msg_1","status":"completed","phase":"commentary","content":[{"type":"output_text","text":"yo!","annotations":[]}]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","status":"completed","arguments":"{\"x\":1}"},{"type":"function_call_output","call_id":"call_1","output":"stopped before it finished"}]"#
+    let other = responses_input(gpt("xai"), Ask { messages: log })
+    assert !other.contains("rs_1") && !other.contains("fc_1") && !other.contains("msg_1") && other.contains("yo!") && other.contains("call_1")
+}
+
+test "a reply cut by its limit is told apart from one the filter stopped" {
+    let long = Reply {}
+    let _ = long.responses(r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#)?
+    assert long.stop == "length" && long.error == ""
+    let filtered = Reply {}
+    let _ = filtered.responses(r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}"#)?
+    assert filtered.stop == "error" && filtered.error.contains("content_filter")
+    let failed = Reply {}
+    let _ = failed.responses(r#"{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"oops"}}}"#)?
+    assert failed.error == "server_error oops"
+}
+
+test "thinking off is said out loud, except to Copilot" {
+    assert responses_request(gpt("openai"), Ask {}).body.contains(r#""reasoning":{"effort":"none"}"#)
+    assert !responses_request(gpt("github-copilot"), Ask {}).body.contains("reasoning")
+    assert responses_request(gpt("openai"), Ask { level: "low" }).body.contains(r#""reasoning":{"effort":"low","summary":"auto"},"include":["reasoning.encrypted_content"]"#)
+}

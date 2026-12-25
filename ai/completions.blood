@@ -21,13 +21,6 @@ priv fn one_of(names: [str], name: str) -> bool {
     false
 }
 
-priv fn Model.word(m: Model, name: str) -> str {
-    match try m.compat.get(name) {
-        .Ok(v) => if v is std.json.Value.Str { value } { value.clone() } else { "" }
-        .Err(_) => ""
-    }
-}
-
 /// OpenAI allows 40 characters in a call's id. Longer ones keep their start and get a short code that tells them apart.
 priv fn completions_id(id: str) -> str {
     if id.len() <= 40 && !id.contains("|") { return id.clone() }
