@@ -1,4 +1,4 @@
-import { createPage } from "/core.js"
+import { createPage } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
 const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
@@ -278,7 +278,12 @@ if (location.hash.startsWith("#signed-in?")) {
 }
 const changes = new EventSource("/api/changes")
 // Also runs after a lost connection, so nothing written meanwhile is missed.
-changes.onopen = () => {
+let version = ""
+changes.onopen = async () => {
+  // Roam's own code can change too. What parts remember survives the reload.
+  const now = await fetch("/api/version").then((res) => (res.ok ? res.text() : ""), () => "")
+  if (version && now && now !== version) return location.reload()
+  version ||= now
   refresh()
   pluginsChanged()
   for (const name of page.names("")) if (name.includes("/")) load(name)

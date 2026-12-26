@@ -44,7 +44,7 @@ pub fn ask(run: str, name: str, c: Call, seconds: u64) -> str needs { std.sys.Cl
     loop {
         let got = try_ask("$run/$name.sock", question, patience, until) catch {
             Refused { message } => fail Refused { message: "$name: $message" }
-            _ => .Some("")
+            std.sys.IoError { .. } | std.Malformed { .. } => .Some("")
         }
         if got is .Some(text) {
             let reply = std.json.decode<Reply>(text) catch { std.json.Bad { .. } => fail Refused { message: "$name stopped before it answered" } }
@@ -56,4 +56,9 @@ pub fn ask(run: str, name: str, c: Call, seconds: u64) -> str needs { std.sys.Cl
         if now_ms() > patience { fail Refused { message: "$name is not running. Is Roam's server up?" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
+}
+
+/// Asks another plugin's server side, from inside a plugin. A plugin runs in `plugin-data/NAME`, two folders below `run`.
+pub fn other(name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
+    ask("../../run", name, Call { method: method.clone(), input: input.clone() }, 60)?
 }

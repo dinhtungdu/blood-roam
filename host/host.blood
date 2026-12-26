@@ -53,7 +53,7 @@ priv fn take(move fd: std.os.Fd) needs { Plugin, std.sys.Net } {
 /// How many calls can run at the same time. More wait for their turn.
 const HANDS: u64 = 32
 
-priv fn answer_all(calls: std.sync.Channel<std.os.Fd>) needs { Plugin, std.sys.Net, std.tasks.Tasks } {
+priv fn answer_all(calls: std.sync.Channel<std.os.Fd>) needs { Plugin, std.sys.Net } {
     loop {
         let fd: std.os.Fd = calls.recv() ?? return
         take(move fd)

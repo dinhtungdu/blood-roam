@@ -130,7 +130,7 @@ test "an agent that was cut off is told from one that only starts" {
     assert cut_off([user.clone(), Event { kind: "delta" }]) == .Some(0)
     assert cut_off([user.clone(), Event { kind: "delta" }, Event { kind: "resumed" }]) == .Some(1)
     assert cut_off([user.clone(), Event { kind: "resumed" }, reply.clone()]) == .Some(0)
-    let open = open_calls([user.clone(), reply.clone(), Event { kind: "call", call_id: "1" }, done.clone()])
+    let open = open_calls([user.clone(), reply.clone(), Event { kind: "call", call_id: "1" }, done])
     assert open.len() == 1 && open[0].id == "2"
 }
 

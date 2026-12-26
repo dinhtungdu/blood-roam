@@ -96,7 +96,7 @@ pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std
         build(work, server)?
         let said = call("$builds/$now.server", work, ["about"], [], 10)?
         if !(said.status is std.sys.Exit.Code { code: 0 }) || (try std.json.decode<roam.About>(said.stdout)).ok().is_none() {
-            fail Refused { message: "it doesn't say what it adds to Roam, so the old version stays live. `main` must be `host.run(about()) { provide { Mine } { host.serve()? } }?`, inside `provide { std.sys.Host, std.tasks.PoolTasks }`\n${said.stdout}${said.stderr}" }
+            fail Refused { message: "it doesn't say what it adds to Roam, so the old version stays live. `main` must be `host.run(about()) { provide { Mine } { host.serve()? } }?`, inside `provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc }`\n${said.stdout}${said.stderr}" }
         }
         std.sys.write_text("$builds/$now.about", said.stdout)?
     }
@@ -172,12 +172,17 @@ pub fn page_plugins(root: str, home: str, own: bool) -> Vec<PagePlugin> needs { 
     out
 }
 
-/// The file with a build, or none when the name or version isn't one.
-pub fn page_code(root: str, home: str, name: str, version: str) -> Option<str> {
+/// The file with a build, or none when the name or version isn't one. A built-in one is in the first of `homes` that has this very build.
+pub fn page_code(root: str, homes: [str], name: str, version: str) -> Option<str> needs { std.sys.Fs } {
     if !is_name(name) || version.is_empty() { return .None }
-    let digits = if version.starts_with("b") { version[1..version.len()].clone() } else { version.clone() }
-    if (try std.num.parse_u64(digits)).ok().is_none() { return .None }
-    .Some(if version.starts_with("b") { "$home/bin/page/$name.wasm" } else { "$root/builds/$name/$version.wasm" })
+    let built_in = version.starts_with("b")
+    if (try std.num.parse_u64(if built_in { version[1..version.len()].clone() } else { version.clone() })).ok().is_none() { return .None }
+    if !built_in { return .Some("$root/builds/$name/$version.wasm") }
+    for home in homes {
+        let file = "$home/bin/page/$name.wasm"
+        if (try std.sys.Fs.stat(file)).ok() is .Some(s) { if "b${s.modified.ns}" == version { return .Some(file) } }
+    }
+    .None
 }
 
 test "an own plugin is used instead of the built-in one, until it is undone" {
@@ -210,6 +215,11 @@ test "a build that breaks on the page gives way to the one before it, then to th
 }
 
 test "a build's address can't name another file" {
-    assert page_code("/r", "/h", "chat", "17") == .Some("/r/builds/chat/17.wasm") && page_code("/r", "/h", "chat", "b9") == .Some("/h/bin/page/chat.wasm")
-    assert page_code("/r", "/h", "..", "17").is_none() && page_code("/r", "/h", "chat", "../x").is_none() && page_code("/r", "/h", "chat", "b").is_none()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/bin/page")?
+        std.sys.write_text("/h/bin/page/chat.wasm", "")?
+        let now = page_plugins("/r", "/h", true)?[0].version.clone()
+        assert page_code("/r", ["/new", "/h"], "chat", "17") == .Some("/r/builds/chat/17.wasm") && page_code("/r", ["/new", "/h"], "chat", now) == .Some("/h/bin/page/chat.wasm")
+        for bad in [("..", "17"), ("chat", "../x"), ("chat", "b"), ("chat", "b1")] { assert page_code("/r", ["/h"], bad.0, bad.1).is_none() }
+    }
 }

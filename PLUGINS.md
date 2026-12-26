@@ -1,7 +1,8 @@
-# Plugins
+# Changing Roam and building on it
 
-Everything on Roam's page is drawn by plugins, and a plugin can also run programs on this computer and give the agent tools.
-All of it can be changed while Roam runs. The built-in plugins are in `plugins/`, and their source is the best example of each thing.
+Roam is a small core with plugins on it. Everything on the page is drawn by plugins, and a plugin can also run on this computer, keep data,
+work in the background, give the agent tools and change how the agent works. An app is a plugin too. All of it changes while Roam runs.
+The built-in plugins are in `plugins/`, and their source is the best example of each thing. The last part is about the core.
 
 | Command | What it does |
 | --- | --- |
@@ -22,16 +23,16 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | other colors, fonts or spacing | a part in the slot `over` that draws only a `<style>` |
 | a new screen | a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
 | you to be able to do something new | a tool on the server side |
-
-If a change makes the page unusable without crashing, open Roam at `/safe`. That page uses only the built-in plugins, so the
-person can still ask the agent to fix it.
+| something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
+| you to always or never do something, whatever you are told | a hook on the server side |
+| another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
 
 ## A plugin's folder
 
     NAME/page/     draws parts of the page. It runs in the browser as WebAssembly and can't reach files or the network
-    NAME/server/   runs on this computer. Leave it out when nothing needs it, and leave out `page` when it only adds tools
+    NAME/server/   keeps running on this computer. Leave it out when nothing needs it, and leave out `page` when it only adds tools
 
-Both use the library `roam`. Read `roam/part.blood` for its functions and `roam/data.blood` for the data.
+Both use the library `roam`, and the server side also uses `host`. Read `roam/part.blood` for its functions and `roam/data.blood` for the data.
 Never copy a whole built-in plugin to change one part of it: `replaces` does that.
 
 Blood in short: a list in a struct or one you `push` to is a `Vec<T>`, and `[T]` is only for a parameter that is read. An empty one needs its type:
@@ -149,11 +150,59 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 
 ## The server side
 
-It is a program that runs once for each question: `NAME METHOD`, with the arguments as JSON on stdin and the answer as JSON on stdout.
-To refuse, it prints the reason to stderr and exits with 1. It starts in `plugin-data/NAME`. Keep data there, in files directly in that
-folder: they outlive new versions, and a change to one reaches every open page. A call may take 60 seconds, and a tool 10 minutes.
+It is one program that stays up, and starts in `plugin-data/NAME`. `plugin new` shows all of it. A layer of `host.Plugin` has two functions:
 
-It must answer `about` with a `roam.About`: the tools it gives the agent, and words for the agent's instructions, or nothing (`roam.About {}`).
-A tool is called as a method with the tool's name, and then the program also gets the agent's working folder and the session's id as arguments.
-What it prints is what the agent reads, so it needn't be JSON. A tool named like one of Roam's own, such as `bash`, takes its place.
-New tools are there from the agent's next step on.
+- `call(c)` answers a call. `c.method` is what was asked and `c.input` is JSON. An agent's tool call also has its folder in `c.cwd` and its session in
+  `c.session`. Several calls can run at once. To refuse, `fail host.Refused { message }`. A call from the page may take 60 seconds, and a tool 10 minutes.
+- `work()` runs in the background as soon as the plugin is live. It answers after how many milliseconds it wants to run again, or `.None` for never. It never overlaps itself.
+
+What the layer makes with `let` is opened in order before the first call, and what it closes with `defer` is closed in reverse after the last one: a file, a program, a connection.
+A `let` takes one plain function call, so give it a function of its own, as `open_lines()` in the starter.
+
+`main` is always the same: `host.run(about()) { provide { Mine } { host.serve()? } }?`. Every service the layer needs, such as `std.sys.Clock`, is named in its `needs`.
+
+**What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.
+Inside `lines.with { mut all => ... }` read or change it, and `host.save("lines", all)?` keeps it. Give new fields a default, so older data still opens. A `?` in there leaves the whole function.
+Saving also makes every open page ask again for the data it reads. For data that is only in memory, `host.tell()` does that.
+
+**What must happen even if the computer goes down** is written down first: save what is to be done in a list, let `work` do it, and take it off the list when it is done.
+Whatever was cut off in the middle is then still on the list, so doing it twice must do no harm. A reminder is an entry with a time in that list.
+
+**New code** takes over without a gap. Calls that run get 5 seconds to finish on the old code, and calls that come meanwhile wait for the new code. Then the new program starts, so everything
+in memory starts over and only what was saved is there. A program that crashes starts again after 1 second, then 2, 4, up to a minute. New code that crashes in its first 10 seconds
+gives way to the version before it. What it writes to stderr is in `run/NAME.log`.
+
+### What it adds to the agent
+
+`about()` answers a `roam.About`:
+
+- `tools`: a tool is called as a method with the tool's name. What it answers is what the agent reads, so it needn't be JSON. One named like a tool of Roam, such as `bash`, takes its place.
+  With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
+- `prompt`: words for the agent's instructions, always the same.
+- `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
+  `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+
+New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
+
+### Asking another plugin
+
+`host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
+
+A server side can also use Roam's own library for models: add `Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }` to its `package.blood`, and see `ai.send` in `agent/main.blood`.
+
+## Roam's core
+
+What isn't a plugin is the core: `server/` (sessions, addresses, sign-in), `server/web/` (the JavaScript that swaps plugins and gives them data), `agent/` (you: the loop, the tools, the instructions),
+`ai/` (the models), `keys/`, `plugin/`, `host/` and `roam/` (the libraries plugins use), and the built-in plugins with this guide.
+
+| Command | What it does |
+| --- | --- |
+| `roam edit` | copies all of it to `core/source` in Roam's data folder, with a Git history of its own |
+| `roam apply` | builds the copy, starts it once with an empty data folder to try it, and then puts it live. It takes about a minute |
+| `roam undo` | goes back to Roam as it was shipped. The copy stays |
+
+The page is gone for less than a second and then loads itself again. You keep working through it, but this answer still runs on the old code: your own changes to `agent/` count from the next message.
+A version that doesn't come up gives way to the one before it. Change the core only when a plugin can't do it, because the copy no longer gets Roam's updates.
+After a change to `roam/` or `host/`, apply the person's own plugins again, because each has these libraries built in.
+
+If a change makes the page unusable without crashing, open Roam at `/safe`. That page is drawn by Roam as it was shipped, so the person can still ask you to fix it.

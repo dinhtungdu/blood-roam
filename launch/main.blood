@@ -1,0 +1,214 @@
+/// `roam` starts Roam and keeps it running, and lets it rebuild itself.
+///
+/// The agent changes Roam's own code in a copy, `DATA/core/source`, never in the shipped one. `roam apply` builds that copy,
+/// tries it with an empty data folder, and only then puts it live as `DATA/core/VERSION`. This program then ends the running server and
+/// starts the new one. If that doesn't come up, the version before it comes back, and at last the shipped one.
+/// So this program is the only part that always stays as it was shipped.
+namespace launch
+
+struct Refused { message: str }
+
+const USAGE: str = """
+roam [PORT]   start Roam and keep it running
+roam edit     copy Roam's own code, to change it
+roam apply    build that copy, try it, and put it live
+roam undo     go back to Roam as it was shipped
+"""
+
+/// How long a new server may take until it answers.
+const START_MS: i64 = 20_000
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// The folder of the version in use.
+fn live(data: str, shipped: str) -> str needs { std.sys.Fs } {
+    let version = std.sys.Fs.read_text("$data/core/live") ?? ""
+    if version.is_empty() { shipped.clone() } else { "$data/core/$version" }
+}
+
+/// Runs a shell script with arguments and answers what it printed.
+fn shell(script: str, args: [str], seconds: u64) -> str needs { std.sys.Process } fails { Refused, std.sys.IoError } {
+    let cmd = std.sys.command("bash")
+    for a in ["-euc", script.clone(), "roam"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status is std.sys.Exit.Code { code: 0 } { return out.stdout.trim().clone() }
+    fail Refused { message: "${out.stdout}${out.stderr}".trim() }
+}
+
+const COPY: str = """
+mkdir -p "$$2"
+tar -C "$$1" --exclude=./.git --exclude=./.blood --exclude=./.amp --exclude=./bin -cf - . | tar -C "$$2" -xf -
+cd "$$2"
+git init -q . && git add -A && git -c user.name=Roam -c user.email=roam@localhost commit -qm "Roam as it was shipped"
+"""
+
+/// The first build takes minutes, and later ones only build what changed.
+const BUILD: str = """
+export PATH="$$HOME/.blood/bin:$$PATH"
+cd "$$1"
+./build.sh --dev > build.log 2>&1 || { grep -av '^ok: built' build.log | tail -c 6000 >&2; exit 1; }
+mkdir -p "$$2"
+tar --exclude=./.git --exclude=./.blood --exclude=./build.log -cf - . | tar -C "$$2" -xf -
+"""
+
+/// Starts the new version with an empty data folder of its own, opens its page and looks whether its plugins run.
+const TRY: str = """
+try=$$(mktemp -d); trap 'exec 9>&- || true; rm -rf "$$try"' EXIT
+mkfifo "$$try/in"
+ROAM_DATA="$$try/data" "$$1/bin/server" 0 "$$2" < "$$try/in" 2> "$$try/err" & exec 9> "$$try/in"
+for i in $$(seq 100); do [ -s "$$try/data/run/server" ] && break; sleep 0.1; done
+[ -s "$$try/data/run/server" ] || { cat "$$try/err" >&2; echo "its server did not start" >&2; exit 1; }
+port=$$(tail -1 "$$try/data/run/server"); token=$$(cat "$$try/data/token")
+for path in / /app.js /core.js /api/page /api/sessions /api/plugins; do
+  curl -sf -m 10 -o /dev/null -b "roam=$$token" "http://127.0.0.1:$$port$$path" || { cat "$$try/err" >&2; echo "its server does not answer $$path" >&2; exit 1; }
+done
+sleep 1
+for f in "$$try"/data/run/*.failed; do [ -e "$$f" ] || continue; echo "its plugin $$(basename "$$f" .failed) stops at once: $$(cat "$$f")" >&2; exit 1; done
+"""
+
+/// What the server wrote last. A crash is there too, without its list of calls.
+fn said(data: str) -> str needs { std.sys.Fs } { ((std.sys.Fs.read_text("$data/run/server.log") ?? "").split("\nbacktrace:").get_cloned(0) ?? "").trim() }
+
+/// Puts the version before the broken one back, and says why.
+fn go_back(data: str, why: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("the new version did not come up, so the one before it is back: $why")
+    std.sys.Fs.write_atomic("$data/core/problem", std.bytes.of_str(why))?
+    let before = std.sys.Fs.read_text("$data/core/previous") ?? ""
+    if std.sys.Fs.exists("$data/core/previous")? { std.sys.Fs.remove("$data/core/previous")? }
+    if before.is_empty() { std.sys.Fs.remove("$data/core/live")? } else { std.sys.Fs.write_atomic("$data/core/live", std.bytes.of_str(before))? }
+}
+
+/// Runs one server until it ended. Answers whether Roam goes on.
+fn serve(data: str, shipped: str, port: str, watcher: std.sys.SignalWatcher, mut crashes: i64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let home = live(data, shipped)
+    std.sys.Fs.make_dir_all("$data/run")?
+    let up = "$data/run/server"
+    if std.sys.Fs.exists(up)? { std.sys.Fs.remove(up)? }
+    let cmd = std.sys.command("$home/bin/server")
+    for a in [port.clone(), shipped.clone()] { std.sys.arg(mut cmd, a) }
+    // The server ends when its stdin closes, so it can't outlive this program.
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .File { path: "$data/run/server.log" }, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, how)?
+    let began = now_ms()
+    let ending: i64 = 0
+    let stopped = false
+    let served = false
+    loop {
+        if (try std.sys.Signals.wait(watcher, .Some(50_000_000))) is .Ok(.Some(_)) { stopped = true }
+        let now = now_ms()
+        if (try child.try_wait()) is .Ok(.Some(_)) { break }
+        if !served && (std.sys.Fs.exists(up) ?? false) {
+            served = true
+            // The sign-in link.
+            std.sys.Stdio.eprintln(said(data))
+        }
+        if ending == 0 && (stopped || live(data, shipped) != home || !served && now - began > START_MS) {
+            ending = now
+            child.close_stdin()
+        }
+        // Its plugins get 5 seconds for their last calls.
+        if ending > 0 && now - ending > 9_000 { std.sys.Process.kill(child.pid().to_u64(), 9) ?? () }
+    }
+    child.abort()
+    if stopped { return false }
+    if !served {
+        if home != shipped && live(data, shipped) == home {
+            go_back(data, "its server did not start. ${said(data)}")?
+            return true
+        }
+        if home == shipped {
+            std.sys.Stdio.eprintln(said(data))
+            return false
+        }
+    }
+    if ending > 0 { return true }
+    crashes = if now_ms() - began > 60_000 { 1 } else { crashes + 1 }
+    let wait: i64 = if crashes > 5 { 30 } else { (1 << crashes.to_u32()).to_i64() }
+    std.sys.Stdio.eprintln("the server stopped. ${said(data)}\nIt starts again in $wait seconds")
+    std.sys.Clock.sleep(std.time.seconds(wait))
+    true
+}
+
+fn run(data: str, shipped: str, port: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let watcher = std.sys.Signals.open([.Term, .Int])?
+    defer watcher.close() ?? ()
+    let crashes: i64 = 0
+    while serve(data, shipped, port, watcher, mut crashes)? { }
+}
+
+/// Builds the copy, tries it, puts it live, and waits until it runs.
+fn apply(data: str, shipped: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let core = "$data/core"
+    if !std.sys.Fs.exists("$core/source")? { fail Refused { message: "there is no copy of Roam's code yet. Make it with: roam edit" } }
+    let version = "${now_ms()}"
+    try {
+        let _ = shell(BUILD, ["$core/source", "$core/$version"], 1800)?
+        let _ = shell(TRY, ["$core/$version", shipped.clone()], 60)?
+    } catch {
+        Refused { message } => {
+            if std.sys.Fs.exists("$core/$version")? { std.sys.Fs.remove_tree("$core/$version")? }
+            fail Refused { message: "nothing changed, because the new version does not work:\n$message" }
+        }
+        _ => ?
+    }
+    let _ = shell("cd \"$$1\"; git add -A; git -c user.name=Roam -c user.email=roam@localhost commit -qm \"Live as $$2\" || true", ["$core/source", version.clone()], 60)?
+    let old = std.sys.Fs.read_text("$core/live") ?? ""
+    if std.sys.Fs.exists("$core/problem")? { std.sys.Fs.remove("$core/problem")? }
+    if !old.is_empty() { std.sys.Fs.write_atomic("$core/previous", std.bytes.of_str(old))? }
+    std.sys.Fs.write_atomic("$core/live", std.bytes.of_str(version))?
+    for d in std.sys.Fs.list(core)? { if d.name.byte(0) <= '9' && d.name != version && d.name != old { std.sys.Fs.remove_tree("$core/${d.name}")? } }
+    let until = now_ms() + START_MS + 15_000
+    while now_ms() < until {
+        let why = std.sys.Fs.read_text("$core/problem") ?? ""
+        if !why.is_empty() { fail Refused { message: "it did not come up, so the version before it is back: $why" } }
+        if (std.sys.Fs.read_text("$data/run/server") ?? "").starts_with("$core/$version\n") { return "the new Roam is live, and open pages load it now" }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    "it works, but Roam wasn't started with `roam`, so it only counts from the next start"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let data = ai.data_dir()
+        // A rebuilt version has this program too. What it goes back to is still the one that was shipped.
+        let own = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
+        let shipped = std.sys.Fs.read_text("$data/core/shipped") ?? own.clone()
+        try {
+            let what = args.get_cloned(0) ?? "8799"
+            let done = match what {
+                "edit" => {
+                    let to = "$data/core/source"
+                    if !std.sys.Fs.exists(to)? {
+                        let _ = shell(COPY, [shipped.clone(), to.clone()], 120)?
+                        std.sys.Fs.write_atomic("$data/core/shipped", std.bytes.of_str(shipped))?
+                    }
+                    "Roam's own code is in $to. Change it, then run: roam apply"
+                }
+                "apply" => apply(data, shipped)?
+                "undo" => {
+                    if std.sys.Fs.exists("$data/core/live")? { std.sys.Fs.remove("$data/core/live")? }
+                    "Roam as it was shipped is back. Your copy is still in $data/core/source"
+                }
+                _ => {
+                    if (try std.num.parse_u64(what)).ok().is_none() { fail Refused { message: USAGE.trim() } }
+                    run(data, own, what)?
+                    ""
+                }
+            }
+            if !done.is_empty() { std.sys.Stdio.eprintln(done) }
+            0
+        } catch {
+            Refused { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("$kind: $path")
+                1
+            }
+        }
+    }
+}

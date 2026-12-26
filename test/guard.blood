@@ -1,0 +1,30 @@
+/// A plugin for the tests: it watches the agent's tools, works in the background and asks another plugin.
+namespace guard.server
+
+fn about() -> roam.About { roam.About { hooks: ["prompt", "before_tool", "after_tool"] } }
+
+layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    let ticks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "ticks" { return "${ticks.load(.Acquire)}" }
+        if c.method == "notes" { return host.other("notes", "lines", "null")? }
+        if c.method == "prompt" { return "It is tick ${ticks.load(.Acquire)} in ${c.cwd}." }
+        let asked = std.json.decode<roam.ToolCall>(c.input) ?? roam.ToolCall { tool: "", input: std.json.Value.Null }
+        let input = asked.input.encode()
+        let out = roam.Hooked {}
+        if c.method == "before_tool" && input.contains("forbidden") { out.refuse = "the guard says no" }
+        if c.method == "before_tool" && input.contains("replaced") { out.input = .Some(std.json.Value.parse(input.replace("replaced", "by the guard")) ?? std.json.Value.Null) }
+        if c.method == "after_tool" { out.text = .Some("${asked.text.trim()}, seen") }
+        std.json.encode(out)
+    }
+
+    fn work() -> Option<i64> {
+        let _ = ticks.fetch_add(1, .AcqRel)
+        .Some(100)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Guard } { host.serve()? } }? }
+}

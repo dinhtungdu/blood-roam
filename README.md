@@ -3,24 +3,28 @@
 [Pi Roam](https://pi.dev/roam), rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.22.
 
     ./build.sh
-    ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/server
+    ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
-It needs `clang` 16 or newer, `curl`, `setsid` and `pkill`, so Linux only for now. The server prints a sign-in link.
-The agent can run any command as you, so keep the link private. `test/agent.sh` and `test/server.sh` test the built programs without a key.
+It needs `clang` 16 or newer, `curl`, `setsid` and `pkill`, so Linux only for now. It prints a sign-in link.
+The agent can run any command as you, so keep the link private. `test/agent.sh`, `test/server.sh` and `test/roam.sh` test the built programs without a key.
 
+- `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
+  does not come up gives way to the one before it.
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing.
-- `agent/` answers one session in a process of its own and writes every event to that session's `log.jsonl`. Pictures go in `images/` next to it.
+- `agent/` answers one session in a process of its own and writes every event to that session's `log.jsonl`.
+  A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in `images/` next to it.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
 - `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
 - `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker and the keys. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
+- `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data.
 - `roam/` is the library plugins use, also for Markdown. `starter/` is what a new plugin begins as.
 - `plugin/` makes, builds and undoes plugins and apps while Roam stays up. A build that crashes gives way to the version before it.
 - `server/web/` is what's left in JavaScript: `core.js` swaps the plugins and draws their HTML, and `app.js` gives them data and does what they ask for.
 
-If a change of your own makes the page unusable, open `/safe`: it shows only the built-in plugins.
+If a change of your own makes the page unusable, open `/safe`: Roam as it was shipped draws it.
 
 ## Pi Roam's features
 
@@ -36,6 +40,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
 | subagents, agent-to-agent, context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |
-| plugins (Chord) | part: page parts, a server side, agent tools and instructions, live swaps with a way back. Missing: server programs that keep running, hooks into the agent's turn, plugins from npm |
+| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls between plugins, agent tools, instructions and hooks, live swaps with a way back. Missing: live values and events between plugins, tables, jobs, plugins from npm |
+| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. Missing: tools that sleep until something happens, several conversations in one session |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |

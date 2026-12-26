@@ -1,0 +1,6 @@
+Package {
+    name: "launch"
+    entry: "launch.main"
+    deps: [Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }]
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+}

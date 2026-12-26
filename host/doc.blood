@@ -18,3 +18,6 @@ pub fn open<T: std.Json + std.Portable>(name: str, move start: T) -> std.sync.Mu
 pub fn save<T: std.Json>(name: str, value: T) needs { std.sys.Fs } fails { Refused } {
     std.sys.Fs.write_atomic("$name.json", std.bytes.of_str(std.json.encode(value))) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
+
+/// Makes open pages ask again for the data they read from this plugin, for when it changed without a file being saved.
+pub fn tell() needs { std.sys.Fs } { std.sys.Fs.write_atomic("changed", []) ?? () }

@@ -118,6 +118,20 @@ want "$(me -X POST $url/api/ask/notes/lines)" '[{"text":"from the page","done":f
 want "$(tr '\n' ' ' < "$work/changes")" 'event: data data: notes' "open pages hear that the data changed"
 want "$(me -X POST -d '{"text":""}' $url/api/ask/notes/add)" "the line is empty" "a refusal keeps its reason"
 
+# A plugin that changes how the agent works, works by itself and asks another plugin.
+bin/plugin new guard 2> /dev/null; rm -r "$work/data/plugins/guard/page"
+rm "$work/data/plugins/guard/server/guard.blood"; cp test/guard.blood "$work/data/plugins/guard/server/"
+bin/plugin apply guard 2> "$work/applied" || { echo "FAIL: the guard"; cat "$work/applied"; exit 1; }
+want "$(me -X POST $url/api/ask/guard/notes)" "from the page" "a plugin asks another one"
+ticks=$(me -X POST $url/api/ask/guard/ticks); sleep 0.5
+[ "$(me -X POST $url/api/ask/guard/ticks)" -gt "$ticks" ] || { echo "FAIL: nothing works in the background"; exit 1; }
+say $'RUN {"name":"bash","input":{"command":"echo forbidden"}}\nRUN {"name":"bash","input":{"command":"echo replaced"}}'
+sleep 3
+results() { log | jq -c 'select(.kind=="result")' | tail -2; }
+want "$(results)" "the guard says no, seen" "a hook refuses a call"
+want "$(results)" "by the guard, seen" "hooks change a call and its answer"
+want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
+
 # Its server side is one program that stays up.
 notes=$work/data/plugins/notes/server/notes.blood
 cp "$notes" "$work/notes"

@@ -53,5 +53,5 @@ layer Starter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks } { host.run(about()) { provide { Starter } { host.serve()? } }? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Starter } { host.serve()? } }? }
 }

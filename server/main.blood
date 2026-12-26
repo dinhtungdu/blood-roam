@@ -1,7 +1,8 @@
-/// The server: `server [PORT]`. It keeps no session state in memory, so restarting it loses nothing.
+/// The server: `server [PORT] [SHIPPED]`. It keeps no session state in memory, so restarting it loses nothing.
+/// `roam` starts it with the folder of the Roam that was shipped, and then it ends when its stdin closes.
 namespace server
 
-struct Setup { data: str, home: str, token: str, host: str, agent: str, web: str }
+struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
 struct NewSession { cwd: str = "" }
@@ -43,6 +44,9 @@ const SAFE_PAGE: u32 = 24
 const BUILT_IN: u32 = 25
 const ASK: u32 = 26
 const DRAWN: u32 = 27
+const SAFE_SCRIPT: u32 = 28
+const SAFE_CORE: u32 = 29
+const VERSION: u32 = 30
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -93,13 +97,21 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 }
 
 priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, std.Malformed, http.Answered } {
-    if req.route_id == PAGE || req.route_id == SAFE_PAGE { return file("${setup.web}/index.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", PAGE_RULES) }
-    if req.route_id == SCRIPT { return file("${setup.web}/app.js", "text/javascript; charset=utf-8") }
-    if req.route_id == CORE { return file("${setup.web}/core.js", "text/javascript; charset=utf-8") }
+    // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
+    let safe = req.route_id == SAFE_PAGE || req.route_id == SAFE_SCRIPT || req.route_id == SAFE_CORE || req.route_id == BUILT_IN
+    let home = if safe { setup.shipped.clone() } else { setup.home.clone() }
+    if req.route_id == PAGE || req.route_id == SAFE_PAGE {
+        let page = std.sys.Fs.read_text("$home/server/web/index.html")?
+        if safe { page = page.replace("/app.js", "/safe/app.js") }
+        return http.Response.text(200, page).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-cache").with_header("Content-Security-Policy", PAGE_RULES)
+    }
+    if req.route_id == SCRIPT || req.route_id == SAFE_SCRIPT { return file("$home/server/web/app.js", "text/javascript; charset=utf-8") }
+    if req.route_id == CORE || req.route_id == SAFE_CORE { return file("$home/server/web/core.js", "text/javascript; charset=utf-8") }
+    if req.route_id == VERSION { return http.Response.text(200, setup.home.clone()) }
     if req.route_id == PAGE_PLUGINS { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, true)?) }
-    if req.route_id == BUILT_IN { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, false)?) }
+    if req.route_id == BUILT_IN { return http.Response.json(200, plugin.page_plugins(setup.data, home, false)?) }
     if req.route_id == CODE {
-        let path = plugin.page_code(setup.data, setup.home, req.param(0) ?? "", req.param(1) ?? "") ?? return http.Response.status(404)
+        let path = plugin.page_code(setup.data, [setup.home.clone(), setup.shipped.clone()], req.param(0) ?? "", req.param(1) ?? "") ?? return http.Response.status(404)
         // Another build has another address, so the browser can keep this one.
         return file(path, "application/wasm").with_header("Cache-Control", "private, max-age=31536000, immutable")
     }
@@ -162,6 +174,12 @@ priv fn revive(setup: Setup) needs { std.sys.Fs, std.sys.Process } fails { std.s
     }
 }
 
+/// Asks the server to end once stdin closes, which happens when `roam` wants that or is gone itself.
+priv fn listen_for_end(handle: http.ServerHandle) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new()
+    handle.shutdown()
+}
+
 priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     while !closing.load(.Acquire) {
         revive(setup) ?? ()
@@ -214,6 +232,9 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/safe", SAFE_PAGE)?
+        b.add(.Get, "/safe/app.js", SAFE_SCRIPT)?
+        b.add(.Get, "/safe/core.js", SAFE_CORE)?
+        b.add(.Get, "/api/version", VERSION)?
         b.add(.Get, "/app.js", SCRIPT)?
         b.add(.Get, "/core.js", CORE)?
         b.add(.Get, "/api/page", PAGE_PLUGINS)?
@@ -316,20 +337,25 @@ pub fn main() -> u8 {
         try {
             let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?
+            std.sys.Fs.make_dir_all("$data/run")?
             let root = std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
             let home = root.clone()
-            let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", web: "$root/server/web" }
+            let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", shipped: std.sys.Env.arg(1) ?? root.clone() }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
             provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(data, setup.host, setup.token, "$root/bin/keys"), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
-                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100) })?
+                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500 })?
                 defer handle.release()
-                std.sys.Stdio.eprintln("Open http://localhost:$port/?token=${setup.token}")
+                // Says that this version is up, and where.
+                std.sys.Fs.write_atomic("$data/run/server", std.bytes.of_str("$root\n${handle.port()}\n")) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$kind: $path") }
+                std.sys.Stdio.eprintln("Open http://localhost:${handle.port()}/?token=${setup.token}")
+                let kept = std.sys.Env.arg(1) is .Some(_)
                 let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let problem = scope {
                     let workers = fork { pool.run() }
                     let keeper = fork { plugin.keep(data, home, closing) }
+                    let roam = fork { if kept { listen_for_end(handle) } }
                     let agents = fork { keep_agents(setup, closing) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
@@ -348,6 +374,7 @@ pub fn main() -> u8 {
                     closing.store(true, .Release)
                     keeper.join_ok()
                     agents.join_ok()
+                    roam.join_ok()
                     ended
                 }
                 if !problem.is_empty() {
