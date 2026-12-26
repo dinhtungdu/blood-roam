@@ -1,0 +1,170 @@
+/// The Changes pane next to a session: what is not committed yet, the branch's commits, and one diff at a time.
+/// The address says which: `#SESSION/changes/work` or `#SESSION/changes/COMMIT`. A press on a line comments on it,
+/// and the comments go to the agent together, in one message.
+namespace changes.page
+
+@derive(std.Json)
+struct Commit { pub id: str, pub title: str, pub who: str, pub when: str }
+
+@derive(std.Json)
+struct Stack { pub root: str = "", pub branch: str = "", pub base: str = "", pub dirty: u64 = 0, pub commits: Vec<Commit> = [], pub problem: str = "" }
+
+@derive(std.Json)
+struct Diff { pub patch: str = "", pub left_out: u64 = 0, pub cut: bool = false, pub problem: str = "" }
+
+/// `line` is "PATH:NUMBER" with a - before the number for a line that is gone. `code` is what stood there.
+@derive(std.Json)
+struct Comment { pub line: str, pub code: str, pub text: str }
+
+/// `turned` has the files the person opened or closed themselves. `on` is the line being commented on.
+@derive(std.Json)
+struct Review { pub turned: Vec<str> = [], pub on: str = "", pub code: str = "", pub comments: Vec<Comment> = [], pub sending: bool = false, pub problem: str = "" }
+
+@derive(std.Json)
+struct Say { pub session: str, pub text: str }
+
+/// A file with more changed lines than this starts closed.
+const LONG: u64 = 300
+
+const STYLE: str = """
+.changes { flex: 1; min-height: 0; overflow: auto }
+.changes a.entry { display: block; padding: 9px 16px; color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.changes a.entry:hover { background: var(--soft) }
+.changes small { color: var(--quiet); font-size: 13px }
+.changes button.file { display: flex; gap: 8px; width: 100%; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; align-items: center; position: sticky; top: 0; z-index: 1; font-size: 14px }
+.changes button.file span { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.changes .plus { color: light-dark(#1a7f37, #7ee2a0) }
+.changes .minus { color: var(--bad) }
+.rows { font: 12.5px/1.5 ui-monospace, monospace; padding: 4px 0 }
+.rows > button { display: grid; grid-template-columns: 44px minmax(0, 1fr); width: 100%; min-height: 0; padding: 0 8px 0 0; border: 0; border-radius: 0; background: none; font: inherit; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere }
+.rows > button i { font-style: normal; color: var(--quiet); text-align: right; padding-right: 10px; user-select: none }
+.rows .add { background: light-dark(#e6f6ea, #12301c) }
+.rows .del { background: light-dark(#fdecec, #3a1a1d) }
+.rows > button:hover { box-shadow: inset 3px 0 #a3222e }
+.rows p { margin: 0; padding: 4px 8px; color: var(--quiet); overflow-wrap: anywhere }
+.comment { margin: 6px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: light-dark(#fff, #1c1c1f); font: 15px/1.5 system-ui, sans-serif; overflow-wrap: anywhere }
+"""
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "tab", slot: "side.tabs", order: 200, reads: ["place"] },
+        roam.Part { name: "pane", slot: "side.changes", reads: ["place", "session"] },
+        roam.Part { name: "stack", slot: "changes.stack", reads: ["place"] },
+        roam.Part { name: "diff", slot: "changes.diff", reads: ["place"] },
+    ] } }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    if a.what == "happened" { return happened(a.happened, place.name, roam.from<Review>(a.state) ?? Review {}) }
+    let html = match a.part {
+        "tab" => "<a href=\"#${roam.safe(place.name)}/changes\"${if place.pane == "changes" { " aria-current=\"page\"" } else { "" }}>Changes</a>"
+        "stack" => stack(roam.from<Stack>(a.given), place.name)
+        "diff" => diff(roam.from<Diff>(a.given), place, roam.from<Review>(a.state) ?? Review {})
+        _ => {
+            let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+            let inner = if place.what.is_empty() { roam.slot_from("changes.stack", s.cwd, "changes/stack/${s.cwd}") } else { roam.slot_from("changes.diff", place.what, "changes/diff/${place.what}${s.cwd}") }
+            "<style>$STYLE</style>$inner"
+        }
+    }
+    roam.Answer { html }
+}
+
+fn happened(h: roam.Happened, session: str, old: Review) -> roam.Answer {
+    let r = old.clone()
+    r.problem = ""
+    match h.name {
+        "turn" => if r.turned.contains(h.value) { r.turned.retain { one => one != h.value } } else { r.turned.push(h.value.clone()) }
+        "on" => {
+            // The line's place and what stands in it, with a line break between them.
+            let end = h.value.find("\n") ?? h.value.len()
+            let line = h.value[0..end].clone()
+            r.code = if end < h.value.len() { h.value[end + 1..h.value.len()].clone() } else { "" }
+            r.on = if r.on == line { "" } else { line }
+        }
+        "off" => r.on = ""
+        "comment" => {
+            let text = (h.fields.lookup("text") ?? "").trim().clone()
+            if !text.is_empty() { r.comments.push(Comment { line: r.on.clone(), code: r.code.clone(), text }) }
+            r.on = ""
+        }
+        "drop" => {
+            let i = std.num.parse_u64(h.value) ?? 0
+            let _ = try r.comments.remove(i)
+        }
+        "send" => {
+            if r.sending || r.comments.is_empty() { return roam.Answer {} }
+            r.sending = true
+            let text = "Please look at these comments on the changes:"
+            for c in r.comments { text.push("\n\n`${c.line}`\n> ${c.code.trim()}\n\n${c.text}") }
+            let out = roam.state(r)
+            out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { session: session.clone(), text }), then: "sent" }]
+            return out
+        }
+        "sent" => {
+            r.sending = false
+            if h.ok { r.comments.clear() } else { r.problem = h.value.clone() }
+        }
+        _ => ()
+    }
+    roam.state(r)
+}
+
+fn wrong(problem: str) -> str { "<p class=\"note center\" role=\"alert\">${roam.safe(problem)}</p>" }
+
+fn stack(got: Option<Stack>, session: str) -> str {
+    let s = got ?? return "<p class=\"note center\">Loading…</p>"
+    if !s.problem.is_empty() { return wrong(s.problem) }
+    let id = roam.safe(session)
+    let about = if s.branch.is_empty() { "No branch" } else { s.branch.clone() }
+    if !s.base.is_empty() { about.push(" · since ${s.base}") }
+    let out = "<div class=\"changes\"><p class=\"note\" style=\"padding: 0 16px\">${roam.safe(about)}</p>"
+    if s.dirty > 0 { out.push("<a class=\"entry\" href=\"#$id/changes/work\"><strong>Not committed yet</strong><br><small>${s.dirty} file${if s.dirty == 1 { "" } else { "s" }}</small></a>") }
+    for c in s.commits { out.push("<a class=\"entry\" key=\"${c.id}\" href=\"#$id/changes/${c.id}\">${roam.safe(c.title)}<br><small>${c.id[0..7]} · ${roam.safe(c.who)} · ${roam.safe(c.when)}</small></a>") }
+    if s.dirty == 0 && s.commits.is_empty() { out.push("<p class=\"note center\">Nothing has changed</p>") }
+    "$out</div>"
+}
+
+fn diff(got: Option<Diff>, place: roam.Place, r: Review) -> str {
+    let back = "<div class=\"filebar\" style=\"border-top: 0; border-bottom: 1px solid var(--line)\"><a href=\"#${roam.safe(place.name)}/changes\" style=\"color:inherit\">‹ All changes</a></div>"
+    let d = got ?? return "$back<p class=\"note center\">Loading…</p>"
+    if !d.problem.is_empty() { return "$back${wrong(d.problem)}" }
+    let files = read(d.patch)
+    let out = "$back<div class=\"changes\" key=\"${roam.safe(place.what)}\">"
+    if files.is_empty() { out.push("<p class=\"note center\">Nothing has changed here</p>") }
+    for f in files { out.push(file(f, r)) }
+    if d.left_out > 0 { out.push("<p class=\"note center\">${d.left_out} new files are too many or too large to show</p>") }
+    if d.cut { out.push("<p class=\"note center\">There is more, but it is too long to show</p>") }
+    out.push("</div>")
+    if !r.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"padding: 0 16px\">Not sent: ${roam.safe(r.problem)}</p>") }
+    let n = r.comments.len()
+    if n > 0 { out.push("<div style=\"padding: 10px 16px; border-top: 1px solid var(--line)\"><button class=\"primary\" on-click=\"send\">${if r.sending { "Sending…" } else { "Send $n comment${if n == 1 { "" } else { "s" }} to the agent" }}</button></div>") }
+    out
+}
+
+fn count(look: str, sign: str, n: u64) -> str { if n == 0 { "" } else { "<b class=\"$look\">$sign$n</b>" } }
+
+fn file(f: Changed, r: Review) -> str {
+    let path = roam.safe(f.path)
+    let open = (f.added + f.gone <= LONG) != r.turned.contains(f.path)
+    let how = if f.how.is_empty() { "" } else { " <small>${roam.safe(f.how)}</small>" }
+    let out = "<section key=\"$path\"><button class=\"file\" on-click=\"turn\" data-value=\"$path\" aria-expanded=\"$open\"><span>${if open { "▾" } else { "▸" }} $path$how</span>${count("plus", "+", f.added)}${count("minus", "−", f.gone)}</button>"
+    if !open { return "$out</section>" }
+    out.push("<div class=\"rows\">")
+    for row in f.rows {
+        if row.kind == '@' {
+            out.push("<p>${roam.safe(row.text)}</p>")
+            continue
+        }
+        let line = "${f.path}:${if row.kind == '-' { "-" } else { "" }}${row.at}"
+        let look = if row.kind == '+' { " class=\"add\"" } else if row.kind == '-' { " class=\"del\"" } else { "" }
+        out.push("<button$look on-click=\"on\" data-value=\"${roam.safe(line)}\n${roam.safe(row.text)}\"><i>${row.at}</i><span>${roam.safe(row.text)}</span></button>")
+        let i: u64 = 0
+        for c in r.comments {
+            if c.line == line { out.push("<div class=\"comment\">${roam.safe(c.text)}<div class=\"row\"><button on-click=\"drop\" data-value=\"$i\">Remove</button></div></div>") }
+            i += 1
+        }
+        if r.on == line { out.push("<form class=\"comment\" key=\"writing\" on-submit=\"comment\"><textarea name=\"text\" rows=\"2\" aria-label=\"Comment\" placeholder=\"What should change here?\"></textarea><div class=\"row\"><button class=\"primary\">Add comment</button><button type=\"button\" on-click=\"off\">Cancel</button></div></form>") }
+    }
+    "$out</div></section>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

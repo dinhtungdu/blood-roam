@@ -1,0 +1,194 @@
+/// What changed in a Git repository, for the page: the uncommitted work and the branch's commits, and their diffs.
+///
+/// Git runs without a shell and starts no other program to make a diff. Filters the repository has set up, such as Git LFS, still run,
+/// as they do for any Git command. It never takes a lock, so it can't get in the way of the agent's own commands.
+namespace changes.server
+
+@derive(std.Json)
+struct Commit { pub id: str, pub title: str, pub who: str, pub when: str }
+
+/// `base` is the branch this one is compared with. Without one all commits are listed, up to the limit.
+@derive(std.Json)
+struct Stack { pub root: str, pub branch: str, pub base: str, pub dirty: u64, pub commits: Vec<Commit> }
+
+/// `left_out` counts new files that are too many or too large to show.
+@derive(std.Json)
+struct Diff { pub patch: str, pub left_out: u64 = 0, pub cut: bool = false }
+
+/// A folder the page shows, and what its repository looked like then.
+struct Shown { path: str, print: str, asked: i64 }
+
+const MOST_COMMITS: str = "--max-count=200"
+const MOST_NEW: u64 = 100
+const MOST_PATCH: u64 = 1_000_000
+const FORGET_MS: i64 = 600_000
+
+const SAFE: [str; 10] = ["--no-optional-locks", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null", "--no-replace-objects"]
+
+/// Runs Git in a folder. `fine` is another exit code that isn't a failure.
+fn run(path: str, args: [str], fine: u8) -> str needs { std.sys.Process } fails { host.Refused } {
+    let cmd = std.sys.command("git")
+    for a in SAFE { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, path)
+    std.sys.timeout(mut cmd, 15_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail host.Refused { message: "Git could not be started in $path." } }
+    if out.timed_out { fail host.Refused { message: "Git took longer than 15 seconds." } }
+    if out.status is std.sys.Exit.Code { code } { if code == 0 || code == fine { return out.stdout.clone() } }
+    fail host.Refused { message: if out.stderr.contains("not a git repository") { "This folder is not in a Git repository." } else { "Git failed: ${out.stderr.trim()}" } }
+}
+
+fn git(path: str, args: [str]) -> str needs { std.sys.Process } fails { host.Refused } { run(path, args, 0)? }
+
+fn exists(path: str, rev: str) -> bool needs { std.sys.Process } { !(git(path, ["rev-parse", "--verify", "--quiet", "$rev^{commit}"]) ?? "").is_empty() }
+
+/// The branch others start from: what `origin` says, else the usual names. Empty when there is none.
+fn base_of(path: str) -> str needs { std.sys.Process } {
+    let said = (git(path, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) ?? "").trim().clone()
+    if !said.is_empty() { return said }
+    for name in ["origin/main", "origin/master", "main", "master"] { if exists(path, name) { return name.clone() } }
+    ""
+}
+
+/// Every changed file, as Git lists them.
+fn status(path: str) -> Vec<str> needs { std.sys.Process } fails { host.Refused } {
+    git(path, ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z"])?.split("\0").filter { one => !one.is_empty() }
+}
+
+fn stack(path: str) -> Stack needs { std.sys.Process } fails { host.Refused } {
+    let root = git(path, ["rev-parse", "--show-toplevel"])?.trim().clone()
+    let branch = git(path, ["branch", "--show-current"])?.trim().clone()
+    let out = Stack { root, branch: branch.clone(), base: base_of(path), dirty: status(path)?.len(), commits: [] }
+    if !exists(path, "HEAD") { return out }
+    // On the main branch itself there is nothing to compare with, so its latest commits are shown.
+    let range = if out.base.is_empty() || out.base == branch { "HEAD" } else { "${out.base}..HEAD" }
+    if out.base == branch { out.base = "" }
+    for line in git(path, ["log", MOST_COMMITS.clone(), "--format=%H%x00%s%x00%an%x00%ar", range, "--"])?.lines() {
+        let p = line.split("\0")
+        if p.len() == 4 { out.commits.push(Commit { id: p[0].clone(), title: p[1].clone(), who: p[2].clone(), when: p[3].clone() }) }
+    }
+    out
+}
+
+const DIFF: [str; 6] = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"]
+
+fn cut(move patch: str, left_out: u64) -> Diff {
+    if patch.len() <= MOST_PATCH { return Diff { patch, left_out } }
+    // Whole lines only.
+    let end = patch.floor_char_boundary(MOST_PATCH)
+    while end > 0 && patch.byte(end - 1) != '\n' { end -= 1 }
+    Diff { patch: patch[0..end].clone(), left_out, cut: true }
+}
+
+fn commit(path: str, id: str) -> Diff needs { std.sys.Process } fails { host.Refused } {
+    for b in std.bytes.of_str(id) { if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { fail host.Refused { message: "that is not a commit" } } }
+    let args: Vec<str> = ["show", "--format=", "--first-parent"]
+    for a in DIFF { args.push(a.clone()) }
+    args.push(id.clone())
+    args.push("--")
+    cut(git(path, args)?, 0)
+}
+
+/// Everything not committed, staged or not, with new files as if they had been added.
+fn uncommitted(path: str) -> Diff needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let root = git(path, ["rev-parse", "--show-toplevel"])?.trim().clone()
+    let args: Vec<str> = ["diff"]
+    for a in DIFF { args.push(a.clone()) }
+    // Before the first commit, the empty tree stands for it.
+    args.push(if exists(root, "HEAD") { "HEAD" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" })
+    args.push("--")
+    let patch = git(root, args)?
+    let new: u64 = 0
+    let left_out: u64 = 0
+    for one in status(root)? {
+        if !one.starts_with("?? ") { continue }
+        let file = one[3..one.len()].clone()
+        let size = (try std.sys.Fs.stat("$root/$file")).ok().map({ move s => s.len }) ?? MOST_PATCH
+        if new >= MOST_NEW || size >= MOST_PATCH || patch.len() >= MOST_PATCH {
+            left_out += 1
+            continue
+        }
+        new += 1
+        let args: Vec<str> = ["diff", "--no-index"]
+        for a in DIFF { args.push(a.clone()) }
+        for a in ["--", "/dev/null", file] { args.push(a.clone()) }
+        patch.push(run(root, args, 1)?)
+    }
+    cut(move patch, left_out)
+}
+
+/// Changes when a commit, the branch or a file does.
+fn print(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let out = git(path, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) ?? ""
+    let root = (git(path, ["rev-parse", "--show-toplevel"]) ?? "").trim().clone()
+    for one in status(path) ?? [] {
+        out.push(one)
+        if one.len() > 3 { if (try std.sys.Fs.stat("$root/${one[3..one.len()]}")).ok() is .Some(s) { out.push(" ${s.len} ${s.modified.ns}\n") } }
+    }
+    out
+}
+
+fn note(mut all: Vec<Shown>, path: str, seen: str, now: i64) {
+    all.retain { s => s.path != path && now - s.asked < FORGET_MS }
+    all.push(Shown { path: path.clone(), print: seen.clone(), asked: now })
+}
+
+fn seen(mut all: Vec<Shown>, path: str, now: str) -> bool {
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].path == path {
+            let changed = all[i].print != now
+            all[i].print = now.clone()
+            return changed
+        }
+        i += 1
+    }
+    false
+}
+
+fn no_places() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
+
+layer Changes: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let shown: std.sync.Mutex<Vec<Shown>> = no_places()
+
+    /// `stack` takes a folder, and `diff` takes a commit or `work` and then the folder: "work/home/me/project".
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        let what = std.json.decode<str>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is not a path" } }
+        let slash = what.find("/") ?? fail host.Refused { message: "the path must be a full one" }
+        let path = what[slash..what.len()].clone()
+        let which = what[0..slash].clone()
+        // Git doesn't run while the lock is held, so one slow repository can't hold up another.
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let print = print(path)
+        shown.with { mut all => note(mut all, path, print, now) }
+        match c.method {
+            "stack" => std.json.encode(stack(path)?)
+            "diff" => std.json.encode(if which == "work" { uncommitted(path)? } else { commit(path, which)? })
+            _ => fail host.Refused { message: "there is no ${c.method}" }
+        }
+    }
+
+    fn work() -> Option<i64> {
+        let paths: Vec<str> = []
+        shown.with { mut all => for s in all { paths.push(s.path.clone()) } }
+        let changed = false
+        for path in paths {
+            let now = print(path)
+            if (shown.with { mut all => seen(mut all, path, now) }) { changed = true }
+        }
+        if changed { host.tell() }
+        .Some(2_000)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Changes } { host.serve()? } }? }
+}
+
+test "a long diff ends at a whole line" {
+    let long = ""
+    while long.len() <= MOST_PATCH { long.push("+0123456789\n") }
+    let got = cut(long.clone(), 0)
+    assert got.cut && got.patch.ends_with("9\n") && got.patch.len() <= MOST_PATCH
+    assert !cut("+a\n", 2).cut
+}

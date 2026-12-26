@@ -30,8 +30,6 @@ const STYLE: str = """
 .files .shown { padding: 8px 16px }
 .files pre.source { max-height: none; margin: 0; background: none; border-radius: 0; padding: 8px 16px; white-space: pre; overflow: visible; width: max-content; min-width: 100% }
 .files .shown img { max-width: 100% }
-.filebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line) }
-.filebar :is(button, .button) { padding: 6px 10px; font-size: 14px }
 """
 
 fn answer(a: roam.Asked) -> roam.Answer {

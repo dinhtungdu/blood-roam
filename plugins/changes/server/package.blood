@@ -1,0 +1,7 @@
+Package {
+    name: "changes.server"
+    entry: "changes.server.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+}

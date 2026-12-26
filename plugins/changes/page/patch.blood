@@ -1,0 +1,90 @@
+/// Reads a patch as Git writes it.
+namespace changes.page
+
+/// `kind` is one of: a space for a line that stayed, + for a new one, - for one that is gone, @ for the start of a piece.
+/// `at` is the line's number in the new file, or in the old one when it is gone.
+struct Row { kind: u8, text: str, at: u64 }
+
+struct Changed { path: str, how: str, added: u64, gone: u64, rows: Vec<Row> }
+
+/// The numbers a piece starts at, from "@@ -1,2 +3,4 @@".
+fn starts(line: str) -> (u64, u64) {
+    let p = line.split(" ")
+    if p.len() < 3 { return (0, 0) }
+    let old = p[1][1..p[1].len()].clone().split(",")
+    let new = p[2][1..p[2].len()].clone().split(",")
+    (std.num.parse_u64(old[0]) ?? 0, std.num.parse_u64(new[0]) ?? 0)
+}
+
+/// A file name after "--- a/" or "+++ b/". Git puts one with odd characters in quotes, and one with spaces before a tab.
+fn name(text: str) -> str {
+    let t = text.trim().clone()
+    if t.starts_with("\"") && t.ends_with("\"") && t.len() > 1 { t = t[1..t.len() - 1].clone() }
+    if t.starts_with("a/") || t.starts_with("b/") { return t[2..t.len()].clone() }
+    t
+}
+
+fn read(patch: str) -> Vec<Changed> {
+    let out: Vec<Changed> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    // Inside a piece, a line such as "--- x" is a removed one and not a file's name.
+    let inside = false
+    for line in patch.split("\n") {
+        if line.starts_with("diff --git ") {
+            let half = line.split(" b/")
+            out.push(Changed { path: if half.len() > 1 { half[half.len() - 1].clone() } else { line.clone() }, how: "", added: 0, gone: 0, rows: [] })
+            inside = false
+            continue
+        }
+        if out.is_empty() || line.is_empty() { continue }
+        let last = out.len() - 1
+        if line.starts_with("@@ ") {
+            let (o, n) = starts(line)
+            old = o
+            new = n
+            inside = true
+            out[last].rows.push(Row { kind: '@', text: line.clone(), at: n })
+            continue
+        }
+        if !inside {
+            if line.starts_with("new file") { out[last].how = "new" }
+            if line.starts_with("deleted file") { out[last].how = "deleted" }
+            if line.starts_with("rename from ") { out[last].how = "was ${line[12..line.len()]}" }
+            if line.starts_with("rename to ") { out[last].path = line[10..line.len()].clone() }
+            if line.starts_with("Binary files ") { out[last].rows.push(Row { kind: '@', text: "Not a text file", at: 0 }) }
+            if line.starts_with("+++ ") && !line.starts_with("+++ /dev/null") { out[last].path = name(line[4..line.len()].clone()) }
+            continue
+        }
+        let kind = line.byte(0)
+        let text = line[1..line.len()].clone()
+        if kind == '+' {
+            out[last].rows.push(Row { kind, text, at: new })
+            out[last].added += 1
+            new += 1
+        } else if kind == '-' {
+            out[last].rows.push(Row { kind, text, at: old })
+            out[last].gone += 1
+            old += 1
+        } else if kind == ' ' {
+            out[last].rows.push(Row { kind, text, at: new })
+            old += 1
+            new += 1
+        }
+    }
+    out
+}
+
+test "lines keep their numbers, and a removed line that looks like a header stays a line" {
+    let got = read("diff --git a/x y.md b/x y.md\nindex 1..2 100644\n--- a/x y.md\t\n+++ b/x y.md\t\n@@ -3,3 +3,3 @@ top\n same\n--- old\n+++ new\n last\ndiff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\n")
+    assert got.len() == 2 && got[0].path == "x y.md" && got[0].added == 1 && got[0].gone == 1
+    let said = ""
+    for r in got[0].rows { said.push("${r.at}${r.text};") }
+    assert said == "3@@ -3,3 +3,3 @@ top;3same;4-- old;4++ new;5last;"
+    assert got[1].how == "new" && got[1].rows.len() == 2
+}
+
+test "a renamed file has its new name" {
+    let got = read("diff --git a/old.md b/new.md\nsimilarity index 100%\nrename from old.md\nrename to new.md\n")
+    assert got.len() == 1 && got[0].path == "new.md" && got[0].how == "was old.md" && got[0].rows.is_empty()
+}

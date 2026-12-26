@@ -16,7 +16,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "home" => "<p class=\"note center\">Pick a session or make a new one</p>"
         "app" => app(roam.data<Vec<roam.App>>(a, "apps") ?? [], place.name)
         "side" => side(place)
-        "toggle" => if place.pane.is_empty() { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Files</a>" } else { "" }
+        "toggle" => if place.pane.is_empty() { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Tools</a>" } else { "" }
         "problem" => problem(roam.data<str>(a, "problem") ?? "")
         _ => frame(place)
     }
