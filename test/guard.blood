@@ -1,14 +1,24 @@
 /// A plugin for the tests: it watches the agent's tools, works in the background and asks another plugin.
 namespace guard.server
 
-fn about() -> roam.About { roam.About { hooks: ["prompt", "before_tool", "after_tool"] } }
+fn about() -> roam.About { roam.About { hooks: ["prompt", "before_tool", "after_tool"], follows: ["notes/lines"], hears: ["guard/rang"] } }
 
 layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
     let ticks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let news: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "ticks" { return "${ticks.load(.Acquire)}" }
         if c.method == "notes" { return host.other("notes", "lines", "null")? }
+        if c.method == "followed" || c.method == "heard" {
+            news.with { mut all => all.push("${c.method} ${c.input}\n") }
+            return "null"
+        }
+        if c.method == "news" { return news.with { mut all => all.clone() } }
+        if c.method == "ring" {
+            for n in ["1", "2", "3"] { host.emit("rang", n)? }
+            return "null"
+        }
         if c.method == "prompt" { return "It is tick ${ticks.load(.Acquire)} in ${c.cwd}." }
         let asked = std.json.decode<roam.ToolCall>(c.input) ?? roam.ToolCall { tool: "", input: std.json.Value.Null }
         let input = asked.input.encode()

@@ -124,6 +124,14 @@ bin/plugin new guard 2> /dev/null; rm -r "$work/data/plugins/guard/page"
 rm "$work/data/plugins/guard/server/guard.blood"; cp test/guard.blood "$work/data/plugins/guard/server/"
 bin/plugin apply guard 2> "$work/applied" || { echo "FAIL: the guard"; cat "$work/applied"; exit 1; }
 want "$(me -X POST $url/api/ask/guard/notes)" "from the page" "a plugin asks another one"
+want "$(bin/plugin ask notes lines)$(bin/plugin ask notes add '{"text":""}' 2>&1 || true)" '}]the line is empty' "a plugin is asked from the command line"
+sleep 0.5; news() { me -X POST $url/api/ask/guard/news; }
+want "$(news)" 'followed {"name":"notes/lines","value":[{"text":"from the page"' "a followed value comes at the start"
+me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/tick > /dev/null; me -X POST $url/api/ask/guard/ring > /dev/null; sleep 0.5
+want "$(news)" 'followed {"name":"notes/lines","value":[{"text":"from the page","done":true}' "and again when it changes"
+want "$(news | grep -c followed)" 2 "but not when it is the same"
+want "$(news | grep heard | tr '\n' ' ')" 'heard {"name":"guard/rang","value":1} heard {"name":"guard/rang","value":2} heard {"name":"guard/rang","value":3} ' "events come once and in order"
+me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/tick > /dev/null
 ticks=$(me -X POST $url/api/ask/guard/ticks); sleep 0.5
 [ "$(me -X POST $url/api/ask/guard/ticks)" -gt "$ticks" ] || { echo "FAIL: nothing works in the background"; exit 1; }
 say $'RUN {"name":"bash","input":{"command":"echo forbidden"}}\nRUN {"name":"bash","input":{"command":"echo replaced"}}'

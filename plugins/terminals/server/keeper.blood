@@ -469,7 +469,7 @@ layer Keeper(info: Info): host.Plugin needs { pty.PtySys, std.os.Libc, std.sys.C
 }
 
 /// What this program does when it is started as `keep ID.sock`.
-fn keep() needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+fn keep() needs { std.sys.Stdio, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
     let id = (std.sys.Env.arg(1) ?? "").replace(".sock", "")
     let info = std.json.decode<Info>(std.sys.Fs.read_text("$id.json") ?? "") ?? return
     provide { Keeper(info) } { host.serve_until({ => while true { std.sys.Clock.sleep(std.time.seconds(3600)) } })? }

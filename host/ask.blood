@@ -5,7 +5,7 @@ namespace host
 /// How long a call waits for a plugin that is starting or changing to new code.
 const PATIENCE_MS: i64 = 15_000
 
-priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 /// Waits until there is something to read, but not longer than `until`.
 priv fn ready(fd: std.os.Fd, until: i64) -> bool needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
@@ -21,7 +21,7 @@ priv fn ready(fd: std.os.Fd, until: i64) -> bool needs { std.sys.Clock, std.sys.
 }
 
 /// Connects once. None when the plugin didn't take the call, so asking again is safe.
-priv fn try_ask(socket: str, question: str, patience: i64, until: i64) -> Option<str> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError, std.Malformed } {
+fn try_ask(socket: str, question: str, patience: i64, until: i64) -> Option<str> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused, std.sys.IoError, std.Malformed } {
     let fd: std.os.Fd = std.os.unix_connect(socket) ?? return .None
     defer std.sys.Net.close_quiet(move fd)
     let taken = std.bytes.Bytes.new()

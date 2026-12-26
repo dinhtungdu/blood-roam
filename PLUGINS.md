@@ -2,6 +2,7 @@
 
 Roam is a small core with plugins on it. Everything on the page is drawn by plugins, and a plugin can also run on this computer, keep data,
 work in the background, give the agent tools and change how the agent works. An app is a plugin too. All of it changes while Roam runs.
+The files this guide names, such as `host/news.blood`, are next to it, in the folder it is in. That is the code plugins are built with. `core/source` in Roam's data folder is only a copy to change the core in, and may be old.
 The built-in plugins are in `plugins/`, and their source is the best example of each thing. The last part is about the core.
 
 | Command | What it does |
@@ -10,7 +11,11 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
 | `plugin apply NAME` | builds it and puts it live. If that fails, the version before it stays and the output says why |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
+| `plugin ask NAME METHOD JSON` | asks the running server side, as the page does, and prints the answer. JSON can be left out |
 | `plugin app NAME` | makes an app: a page of its own in a frame, with its own JavaScript if it wants any |
+
+Before you say that it works, try it with `plugin ask`: do what the person would do, then read back what the page would show. That also goes for what
+should happen by itself after something in another plugin. Undo what you only did to try it.
 
 Prefer the smallest change. To add something, make a new plugin with a part in a place. To change one piece, make a new plugin
 with a part that `replaces` it. Use `edit` when most of a built-in plugin must change, because that copy no longer gets Roam's updates.
@@ -24,6 +29,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | a new screen | a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
+| one app to react to another | `follows` or `hears` on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
@@ -197,12 +203,35 @@ gives way to the version before it. What it writes to stderr is in `run/NAME.log
 - `prompt`: words for the agent's instructions, always the same.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+- `follows` and `hears`: what it wants to know of other plugins, as below.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 
 ### Asking another plugin
 
 `host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
+
+### Hearing from another plugin
+
+A server side can also be told when something changes in another plugin, so apps react to each other without asking again and again. It names what it wants in `about()`:
+
+- `follows: ["habits/list"]` is a live value: what the plugin habits answers to `list`. Your `call` gets the method `followed` with the value when your program starts, and with the newest one
+  each time it changes. Values in between may be left out. This is the right one nearly always, because nothing is missed while a program is down, and the other plugin needs no change.
+- `hears: ["habits/ticked"]` is an event: something that happened once. Your `call` gets the method `heard` for each one, in order. The other plugin sends it with `host.emit("ticked", json)?`.
+  Events are not kept for a program that isn't running.
+
+Both come within about a tenth of a second, one at a time, and what you answer is not read. The input is a `host.News`:
+
+```blood
+if c.method == "followed" {
+    let news = std.json.decode<host.News>(c.input) ?? return "null"
+    let habits = std.json.decode<Vec<Habit>>(news.value.encode()) ?? []
+    // news.name is "habits/list". Compare with what you saved before to see what is new.
+    return "null"
+}
+```
+
+A followed value is also told once at every start, when nothing changed, so doing the same for it twice must do no harm. A value is noticed when a file in the other plugin's data folder changes or it called `host.tell()`.
 
 A server side can also use Roam's own library for models: add `Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }` to its `package.blood`, and see `ai.send` in `agent/main.blood`.
 

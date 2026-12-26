@@ -55,8 +55,9 @@ pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Valu
 
 /// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool" and "after_tool".
+/// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 @derive(std.Json)
-pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [] }
+pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json)

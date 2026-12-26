@@ -43,7 +43,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
 | subagents, agent-to-agent, context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |
-| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls between plugins, agent tools, instructions and hooks, live swaps with a way back. Missing: live values and events between plugins, tables, jobs, plugins from npm |
+| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, live swaps with a way back. Missing: tables, jobs, plugins from npm |
 | the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. Missing: tools that sleep until something happens, several conversations in one session |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |
