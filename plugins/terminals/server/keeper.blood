@@ -1,0 +1,476 @@
+/// Keeps one terminal: its shell, its screen and the lines above it. Each terminal has a program of its own, started as
+/// `terminals keep ID.sock` in the plugin's data folder, so it goes on when the plugin changes or Roam restarts, and one that breaks takes no other with it.
+namespace terminals.server
+
+/// What `ID.json` says about a terminal. `number` is its window in the session: the lowest one that was free.
+@derive(std.Json)
+struct Info { pub id: str, pub session: str, pub number: u64, pub name: str = "", pub cwd: str, pub agent: bool = false, pub shell: str }
+
+/// A key with the browser's name for it, or typed text, or pasted text.
+@derive(std.Json)
+struct Press { pub key: str = "", pub text: str = "", pub paste: str = "", pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false }
+
+/// Without `cols` the size stays.
+@derive(std.Json)
+struct Typed { pub keys: Vec<Press> = [], pub cols: u64 = 0, pub rows: u64 = 0 }
+
+/// A piece of a line in one look. `w` is its width in cells where letters may not have the width of one. Colors are a number from 0 to 255, #rrggbb, or empty.
+/// `l` has a letter for each of bold, dim, italic, underlined, struck and reversed.
+@derive(std.Json)
+struct Run {
+    pub t: str
+    @std.Json(omit_empty: true) pub w: Option<u64> = Option.None
+    @std.Json(omit_empty: true) pub f: str = ""
+    @std.Json(omit_empty: true) pub b: str = ""
+    @std.Json(omit_empty: true) pub l: str = ""
+}
+
+@derive(std.Json)
+struct Spot { pub row: u64, pub col: u64 }
+
+/// The screen and the lines right above it, back to the last full block. `from` is the first line's number, counted since the terminal opened.
+/// `first` is the oldest line that is still kept, and `lap` counts the times lines were wrapped anew, which changes their numbers.
+/// `at` grows with every change. `full` is a program that uses the whole screen, such as an editor.
+@derive(std.Json)
+struct Screen {
+    pub id: str, pub at: u64, pub cols: u64, pub rows: u64, pub lines: Vec<Vec<Run>>, pub from: u64, pub first: u64, pub lap: u64
+    pub cursor: Option<Spot>, pub full: bool, pub ended: bool, pub code: str
+}
+
+/// A block of lines above the screen. They don't change any more.
+@derive(std.Json)
+struct Past { pub lines: Vec<Vec<Run>>, pub final: bool = true }
+
+@derive(std.Json)
+struct State { pub pid: u32, pub title: str, pub ended: bool, pub code: str }
+
+/// `wait` is quiet, exit or none. `pattern` waits for a regular expression instead.
+@derive(std.Json)
+struct Reading { pub keys: Vec<Press> = [], pub wait: str = "none", pub pattern: str = "", pub ignore_case: bool = false, pub ms: i64 = 0 }
+
+@derive(std.Json)
+struct Read { pub text: str, pub skipped: u64, pub full: bool, pub ended: bool, pub code: str, pub waited: str }
+
+/// How many lines a block has.
+const BLOCK: u64 = 50
+const QUIET_MS: i64 = 500
+const MOST_READ: u64 = 16_000
+
+/// `line` and `col` are where the agent has read to. `told` is false when a page has the newest screen, so it must hear of the next change.
+linear struct Kept { term: vt.Terminal, pty: pty.Pty, at: u64, last: i64, told: bool, line: u64, col: u64, ended: bool, code: str }
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn color(c: vt.Color) -> str {
+    match c {
+        .Default => ""
+        .Indexed(n) => "$n"
+        .Rgb { r, g, b } => "#${std.enc.hex_str([r, g, b])}"
+    }
+}
+
+fn look(s: vt.Style) -> str {
+    let out = ""
+    if s.has_attr(vt.ATTR_BOLD) { out.push("b") }
+    if s.has_attr(vt.ATTR_DIM) { out.push("d") }
+    if s.has_attr(vt.ATTR_ITALIC) { out.push("i") }
+    if !(s.underline() is .None) { out.push("u") }
+    if s.has_attr(vt.ATTR_STRIKE) { out.push("s") }
+    if s.has_attr(vt.ATTR_REVERSE) { out.push("r") }
+    out
+}
+
+fn blank(mut out: Vec<Run>, n: u64, b: str) {
+    if n > 0 { out.push(Run { t: std.text.repeat(" ", n), b: b.clone() }) }
+}
+
+/// The cells from `from` to `to` that hold nothing but perhaps a background.
+fn gap(mut out: Vec<Run>, spans: [vt.BgSpan], from: u64, to: u64) {
+    let at = from
+    for s in spans {
+        if s.end_col <= at || s.start_col >= to { continue }
+        if s.start_col > at {
+            blank(mut out, s.start_col - at, "")
+            at = s.start_col
+        }
+        let end = if s.end_col < to { s.end_col } else { to }
+        blank(mut out, end - at, color(s.color))
+        at = end
+    }
+    if at < to { blank(mut out, to - at, "") }
+}
+
+fn line_of(row: vt.RowSnapshot) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let at: u64 = 0
+    for r in row.runs {
+        if r.start_col > at { gap(mut out, row.bg_spans, at, r.start_col) }
+        let hidden = r.style.has_attr(vt.ATTR_HIDDEN)
+        out.push(Run {
+            t: if hidden { std.text.repeat(" ", r.end_col - r.start_col) } else { r.text.clone() }
+            w: if r.pinned { .Some(r.end_col - r.start_col) } else { .None }
+            f: color(r.style.fg()), b: color(r.style.bg()), l: look(r.style)
+        })
+        at = r.end_col
+    }
+    let end = at
+    for s in row.bg_spans { if s.end_col > end { end = s.end_col } }
+    if end > at { gap(mut out, row.bg_spans, at, end) }
+    out
+}
+
+/// Lines `from` to `to`, where 0 is the oldest one kept. It looks at them through the terminal's own window, and puts that back.
+fn lines(mut t: vt.Terminal, from: u64, to: u64) -> Vec<Vec<Run>> {
+    let out: Vec<Vec<Run>> = []
+    let above = t.scrollback_len()
+    let at = from
+    while at < to {
+        t.scroll(.Bottom)
+        if at < above { t.scroll(.Delta((above - at).to_i64())) }
+        let seen = t.snapshot()
+        let i = if at > above { at - above } else { 0 }
+        if i >= seen.rows.len() { break }
+        while i < seen.rows.len() && at < to {
+            out.push(line_of(seen.rows[i]))
+            i += 1
+            at += 1
+        }
+    }
+    t.scroll(.Bottom)
+    out
+}
+
+fn draw(mut k: Kept, id: str) -> Screen {
+    let full = k.term.is_alt_screen()
+    let above = k.term.scrollback_len()
+    let size = k.term.size()
+    let first = if full { 0 } else { k.term.primary.evicted_rows }
+    // Back to where the last full block ends, but not to lines that are gone.
+    let from = (first + above) / BLOCK * BLOCK
+    if from < first { from = first }
+    let c = k.term.cursor()
+    let hidden = k.ended || !c.visible || !k.term.modes().cursor_visible
+    Screen {
+        id: id.clone(), at: k.at, cols: size.cols, rows: size.rows, lines: lines(mut k.term, from - first, above + size.rows), from, first, lap: k.term.primary.reflow_gen
+        cursor: if hidden { .None } else { .Some(Spot { row: first + above - from + c.row, col: c.col }) }
+        full, ended: k.ended, code: k.code.clone()
+    }
+}
+
+/// A line's text, and whether it goes on in the next one.
+fn text_at(t: vt.Terminal, i: u64) -> (str, bool) {
+    let above = t.scrollback_len()
+    (if i < above { t.scrollback_row_text(i) } else { t.row_text(i - above) }, t.primary.row_meta(i).is_wrapped())
+}
+
+/// What was printed since the agent read last, as plain text, or the whole screen of a program that uses it.
+fn unread(k: Kept) -> str {
+    let out = ""
+    if k.term.is_alt_screen() {
+        for i: u64 in 0..k.term.rows() { out.push("${k.term.row_text(i)}\n") }
+        return out.trim_end().clone()
+    }
+    let first = k.term.primary.evicted_rows
+    let end = first + k.term.total_rows()
+    let cursor = first + k.term.scrollback_len() + k.term.cursor().row
+    // After the screen was cleared the cursor stands above where the agent was.
+    let from = if k.line > cursor { first + k.term.scrollback_len() } else if k.line < first { first } else { k.line }
+    let i = from
+    while i < end {
+        let (text, goes_on) = text_at(k.term, i - first)
+        // The start of the first line was read before.
+        let skip = if i == k.line { cells(text, k.col) } else { 0 }
+        out.push(text[skip..text.len()])
+        if !goes_on { out.push("\n") }
+        i += 1
+    }
+    out.trim_end().clone()
+}
+
+/// Where the cell `col` begins in a line, for letters one cell wide.
+fn cells(text: str, col: u64) -> u64 {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() && n < col {
+        at += 1
+        while at < text.len() && text.byte(at) & 0xC0 == 0x80 { at += 1 }
+        n += 1
+    }
+    at
+}
+
+fn mark(mut k: Kept) {
+    let c = k.term.cursor()
+    k.line = k.term.primary.evicted_rows + k.term.scrollback_len() + c.row
+    k.col = c.col
+}
+
+fn key_of(name: str) -> Option<vt.Key> {
+    match name {
+        "Enter" => .Some(.Enter)
+        "Tab" => .Some(.Tab)
+        "Backspace" => .Some(.Backspace)
+        "Escape" => .Some(.Escape)
+        "Insert" => .Some(.Insert)
+        "Delete" => .Some(.Delete)
+        "ArrowLeft" => .Some(.Left)
+        "ArrowRight" => .Some(.Right)
+        "ArrowUp" => .Some(.Up)
+        "ArrowDown" => .Some(.Down)
+        "Home" => .Some(.Home)
+        "End" => .Some(.End)
+        "PageUp" => .Some(.PageUp)
+        "PageDown" => .Some(.PageDown)
+        _ => {
+            if name.starts_with("F") && name.len() > 1 {
+                let n = std.num.parse_u64(name[1..name.len()]) ?? 0
+                return if n >= 1 && n <= 12 { .Some(.F(n.to_u8())) } else { .None }
+            }
+            if name.is_empty() { return .None }
+            let one = std.text.decode_char(name, 0)
+            if one.len == name.len() { .Some(.Char(one.c)) } else { .None }
+        }
+    }
+}
+
+/// What a program reads for a press. It depends on what the program asked for, such as arrows of its own or marked pastes.
+fn bytes_of(t: vt.Terminal, p: Press) -> std.bytes.Bytes {
+    if !p.paste.is_empty() { return t.encode_paste(p.paste) }
+    if !p.text.is_empty() {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(std.bytes.of_str(p.text.replace("\r\n", "\r").replace("\n", "\r")))
+        return out
+    }
+    let key = key_of(p.key) ?? return std.bytes.Bytes.new()
+    t.encode_key(vt.KeyEvent { key, mods: vt.KeyMods { shift: p.shift, alt: p.alt, ctrl: p.ctrl } }, .Both)
+}
+
+/// Waits until the terminal can be read or written, but not longer than this.
+fn ready(raw: i32, flag: std.sys.InterestFlag, ms: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+    let seen: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut seen, .Some(ms * 1_000_000))? > 0
+}
+
+/// Writes piece by piece and without holding on to the terminal, so a program that prints while it reads can't block both.
+fn put(kept: std.sync.Mutex<Kept>, bytes: [u8]) needs { pty.PtySys, std.os.Libc, std.sys.Poll } fails { host.Refused } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let raw = kept.with { mut k => if k.ended { Option.None } else { k.pty.wait_handle().as_raw_fd() } } ?? fail host.Refused { message: "nothing runs in this terminal any more" }
+        if !(ready(raw, .Writable, 5_000) ?? false) { fail host.Refused { message: "the program in this terminal does not read what is typed" } }
+        let end = if at + 256 < bytes.len() { at + 256 } else { bytes.len() }
+        at += try { kept.with { mut k => k.pty.write_some(bytes[at..end])? } } catch { std.sys.IoError { .. } => fail host.Refused { message: "this terminal can't be written to" } }
+    }
+}
+
+fn press(kept: std.sync.Mutex<Kept>, keys: [Press]) needs { pty.PtySys, std.os.Libc, std.sys.Poll } fails { host.Refused } {
+    for p in keys {
+        let bytes = kept.with { mut k => bytes_of(k.term, p) }
+        put(kept, bytes.view_of())?
+    }
+}
+
+fn resize(mut k: Kept, cols: u64, rows: u64) needs { pty.PtySys } {
+    let old = k.term.size()
+    if cols < 2 || rows < 2 || cols > 1000 || rows > 500 || old.cols == cols && old.rows == rows { return }
+    // Lines get new numbers, so what the agent has read is counted from the cursor.
+    let before = k.term.primary.evicted_rows + k.term.scrollback_len() + k.term.cursor().row
+    let behind = if before > k.line { before - k.line } else { 0 }
+    k.pty.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? return
+    k.term.resize(rows, cols)
+    let after = k.term.primary.evicted_rows + k.term.scrollback_len() + k.term.cursor().row
+    k.line = if after > behind { after - behind } else { 0 }
+    k.at += 1
+}
+
+/// Reads what the programs printed and answers what they asked the terminal. Answers false when nothing came for this long.
+fn take_in(kept: std.sync.Mutex<Kept>, ms: u64) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll } fails { std.sys.IoError } {
+    let raw = kept.with { mut k => k.pty.wait_handle().as_raw_fd() } ?? return false
+    if !ready(raw, .Readable, ms)? { return false }
+    let now = now_ms()
+    let before = kept.with { mut k => k.at }
+    let (answers, tell) = kept.with { mut k => read_in(mut k, now)? }
+    if tell { host.tell() }
+    put(kept, answers.view_of()) ?? ()
+    // Once nothing can print any more, it can always be read and there is nothing to read.
+    kept.with { mut k => k.at } != before
+}
+
+fn read_in(mut k: Kept, now: i64) -> (std.bytes.Bytes, bool) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let answers = std.bytes.Bytes.new()
+    if k.pty.read_some(mut got)? == 0 { return (answers, false) }
+    k.term.feed(got.view_of())
+    k.at += 1
+    k.last = now
+    let events: Vec<vt.Event> = []
+    k.term.drain_events(mut events)
+    for e in events { if e is .Reply(b) { answers.push_bytes(b.view_of()) } }
+    let tell = !k.told
+    k.told = true
+    (answers, tell)
+}
+
+/// Notes that the shell ended. Answers whether that is new.
+fn look_for_end(mut k: Kept) -> bool needs { pty.PtySys } {
+    if k.ended { return false }
+    let s = k.pty.try_wait() ?? return false
+    k.code = match s { .Exited(n) => "$n", .Signaled(n) => "signal $n", .Unknown => "" }
+    k.ended = true
+    k.at += 1
+    true
+}
+
+fn matcher(r: Reading) -> Option<regex.Matcher> fails { host.Refused } {
+    if r.pattern.is_empty() { return .None }
+    .Some(regex.Matcher.compile(if r.ignore_case { "(?im)${r.pattern}" } else { "(?m)${r.pattern}" }, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => fail host.Refused { message: "`pattern` is not a regular expression, so nothing was done: ${r.pattern}" }
+    })
+}
+
+/// Types the keys, waits as asked, and answers what was printed since the agent read last.
+fn read(kept: std.sync.Mutex<Kept>, r: Reading) -> Read needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Poll } fails { host.Refused } {
+    let wanted = matcher(r)?
+    press(kept, r.keys)?
+    let began = now_ms()
+    let seen: u64 = 0
+    let waited = ""
+    loop {
+        let (at, last, ended) = kept.with { mut k => (k.at, k.last, k.ended) }
+        let now = now_ms()
+        if wanted is .Some(m) {
+            if at != seen {
+                seen = at
+                if regex.is_match(m, kept.with { mut k => unread(k) }) {
+                    waited = "match"
+                    break
+                }
+            }
+        } else if r.wait == "none" { break }
+        if ended {
+            waited = "exit"
+            break
+        }
+        if wanted is .None && r.wait == "quiet" && now - (if last > began { last } else { began }) >= QUIET_MS {
+            waited = "quiet"
+            break
+        }
+        if now - began >= r.ms {
+            waited = "timeout"
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    kept.with { mut k =>
+        let text = unread(k)
+        mark(mut k)
+        let skipped = if text.len() > MOST_READ { text.floor_char_boundary(text.len() - MOST_READ) } else { 0 }
+        Read { text: text[skipped..text.len()].clone(), skipped, full: k.term.is_alt_screen(), ended: k.ended, code: k.code.clone(), waited }
+    }
+}
+
+/// Waits until a new shell printed its prompt. Typed earlier, a command would stand there twice.
+fn wait_for_prompt(kept: std.sync.Mutex<Kept>) needs { std.sys.Clock } {
+    let began = now_ms()
+    loop {
+        let (at, last, ended) = kept.with { mut k => (k.at, k.last, k.ended) }
+        let now = now_ms()
+        if ended || at > 0 && now - last >= 150 || now - began >= 5_000 { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+fn start(info: Info) -> std.sync.Mutex<Kept> needs { pty.PtySys } fails { std.sys.IoError } {
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Roam")]
+    let shell = pty.Pty.spawn(info.shell, [], pty.SpawnOptions { cwd: info.cwd.clone(), env: .Overlay(env), size: pty.WinSize.new(24, 80) })?
+    std.sync.Mutex.new(Kept { term: vt.Terminal.new(24, 80), pty: move shell, at: 0, last: 0, told: false, line: 0, col: 0, ended: false, code: "" })
+}
+
+/// Ends everything that runs in the terminal.
+fn end(move kept: std.sync.Mutex<Kept>) needs { pty.PtySys, std.os.Libc } {
+    let Kept { pty: shell, .. } = std.sync.Mutex.into_inner(move kept)
+    let _ = shell.kill_and_close()
+}
+
+layer Keeper(info: Info): host.Plugin needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Process } fails { std.sys.IoError } {
+    let kept: std.sync.Mutex<Kept> = start(info)?
+    defer end(move kept)
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        match c.method {
+            "state" => kept.with { mut k => std.json.encode(State { pid: k.pty.process_id().raw(), title: k.term.title(), ended: k.ended, code: k.code.clone() }) }
+            "screen" => kept.with { mut k =>
+                k.told = false
+                std.json.encode(draw(mut k, info.id))
+            }
+            "size" => {
+                let t = std.json.decode<Typed>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is not a size" } }
+                kept.with { mut k => resize(mut k, t.cols, t.rows) }
+                "null"
+            }
+            // Answers the screen as it is a moment later, which shows most keys without asking again.
+            "keys" => {
+                let t = std.json.decode<Typed>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "those are not keys" } }
+                let before = kept.with { mut k =>
+                    resize(mut k, t.cols, t.rows)
+                    k.at
+                }
+                press(kept, t.keys)?
+                let until = now_ms() + 40
+                while now_ms() < until && kept.with({ mut k => k.at }) == before { std.sys.Clock.sleep(std.time.millis(2)) }
+                std.sys.Clock.sleep(std.time.millis(4))
+                kept.with { mut k =>
+                    k.told = false
+                    std.json.encode(draw(mut k, info.id))
+                }
+            }
+            "past" => {
+                let p = c.input.split("/")
+                let lap = std.num.parse_u64(p[0]) ?? 0
+                let block = if p.len() > 1 { std.num.parse_u64(p[1]) ?? 0 } else { 0 }
+                kept.with { mut k =>
+                    let gone = k.term.primary.evicted_rows
+                    let end = gone + k.term.scrollback_len()
+                    let from = if block * BLOCK > gone { block * BLOCK } else { gone }
+                    let to = if (block + 1) * BLOCK < end { (block + 1) * BLOCK } else { end }
+                    let out: Vec<Vec<Run>> = if lap == k.term.primary.reflow_gen && from < to && !k.term.is_alt_screen() { lines(mut k.term, from - gone, to - gone) } else { [] }
+                    std.json.encode(Past { lines: out })
+                }
+            }
+            "ready" => {
+                wait_for_prompt(kept)
+                "null"
+            }
+            "read" => std.json.encode(read(kept, std.json.decode<Reading>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that can't be read" } })?)
+            "close" => {
+                // First as when a window closes, so an editor can save, and then without asking.
+                kept.with { mut k => k.pty.signal(.Hangup) ?? () }
+                let until = now_ms() + 1_000
+                while now_ms() < until && !kept.with({ mut k => k.ended }) { std.sys.Clock.sleep(std.time.millis(20)) }
+                kept.with { mut k => k.pty.signal(.Kill) ?? () }
+                std.sys.Process.exit(0)
+                ""
+            }
+            _ => fail host.Refused { message: "there is no ${c.method}" }
+        }
+    }
+
+    fn work() -> Option<i64> {
+        // A shell that ended can leave something running that still prints, so both are looked at.
+        let some = take_in(kept, 250) ?? false
+        if some { return .Some(0) }
+        if kept.with({ mut k => look_for_end(mut k) }) { host.tell() }
+        .Some(if kept.with({ mut k => k.ended }) { 250 } else { 0 })
+    }
+}
+
+/// What this program does when it is started as `keep ID.sock`.
+fn keep() needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    let id = (std.sys.Env.arg(1) ?? "").replace(".sock", "")
+    let info = std.json.decode<Info>(std.sys.Fs.read_text("$id.json") ?? "") ?? return
+    provide { Keeper(info) } { host.serve_until({ => while true { std.sys.Clock.sleep(std.time.seconds(3600)) } })? }
+}

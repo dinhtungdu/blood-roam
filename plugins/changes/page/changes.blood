@@ -87,7 +87,7 @@ fn happened(h: roam.Happened, session: str, old: Review) -> roam.Answer {
         }
         "drop" => {
             let i = std.num.parse_u64(h.value) ?? 0
-            let _ = try r.comments.remove(i)
+            let _ = r.comments.remove(i) ?? return roam.Answer {}
         }
         "send" => {
             if r.sending || r.comments.is_empty() { return roam.Answer {} }

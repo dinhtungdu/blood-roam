@@ -49,6 +49,9 @@ const keyOf = (n) => n.id || (n.nodeName === "ROAM-SLOT" ? `${n.getAttribute("na
 // A slot belongs to other plugins: only its attributes change here.
 function morph(old, next) {
   const keyed = new Map([...old.childNodes].filter(keyOf).map((n) => [n.nodeName + keyOf(n), n]))
+  // Items that are gone go first. Otherwise the ones after them would be moved, and a moved element loses its focus and scrolling.
+  const wanted = new Set([...next.childNodes].filter(keyOf).map((n) => n.nodeName + keyOf(n)))
+  for (const [key, n] of keyed) if (!wanted.has(key)) n.remove()
   let at = old.firstChild
   for (const n of [...next.childNodes]) {
     const key = keyOf(n)
@@ -186,8 +189,39 @@ export function createPage(root, { call, need, report, saved }) {
       if (around.checkVisibility() !== dialog.open) dialog.open ? dialog.close() : dialog.showModal()
     }
     for (const el of root.querySelectorAll("[keep-end]")) if (!el.away) el.scrollTop = el.scrollHeight
+    // Once, when it comes. On a phone that would only bring up the keyboard.
+    for (const el of root.querySelectorAll("[autofocus]")) {
+      if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
+      el.greeted = true
+    }
+    for (const el of root.querySelectorAll("[on-size]")) {
+      if (el.sized !== undefined) continue
+      el.sized = ""
+      sizes.observe(el)
+    }
   }
-  root.addEventListener("scroll", ({ target: el }) => (el.away = el.scrollHeight - el.scrollTop - el.clientHeight > 80), true)
+  // How many letters fit in an element, as "COLUMNSxROWS". It is told once it is on the page and whenever that changes.
+  const sizes = new ResizeObserver((all) => {
+    for (const { target: el, contentRect } of all) {
+      const box = el.closest("roam-part")
+      if (!box || !contentRect.width) continue
+      const letter = document.createElement("i")
+      letter.style.cssText = "position: absolute; visibility: hidden; width: 100ch; height: 100lh"
+      el.append(letter)
+      const { width, height } = letter.getBoundingClientRect()
+      letter.remove()
+      const size = `${Math.floor((contentRect.width * 100) / width)}x${Math.floor((contentRect.height * 100) / height)}`
+      if (size === el.sized) continue
+      el.sized = size
+      happened(box, { name: el.getAttribute("on-size"), value: size })
+    }
+  })
+  // Only scrolling up leaves the end. More below it, which may come before the browser tells of the last scroll, doesn't.
+  root.addEventListener("scroll", ({ target: el }) => {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 80) el.away = false
+    else if (el.scrollTop < el.last) el.away = true
+    el.last = el.scrollTop
+  }, true)
   root.addEventListener("load", settle, true) // a picture gets its height late
   addEventListener("resize", settle)
 
@@ -224,6 +258,50 @@ export function createPage(root, { call, need, report, saved }) {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends")) return
     event.preventDefault()
     event.target.form.requestSubmit()
+  })
+
+  // A field with `on-keys` gives every key, typed text and paste to its part and keeps nothing itself.
+  // It holds a mark no one sees, because a phone says nothing when a letter is deleted from an empty field.
+  const MARK = "\u200b"
+  const keysOf = (target) => (target.hasAttribute?.("on-keys") ? target : null)
+  const typed = (el, fields) => happened(el.closest("roam-part"), { name: el.getAttribute("on-keys"), fields })
+  const reset = (el) => {
+    el.value = MARK
+    el.setSelectionRange(1, 1)
+  }
+  root.addEventListener("focusin", ({ target }) => keysOf(target) && reset(target))
+  root.addEventListener("keydown", (event) => {
+    const el = keysOf(event.target)
+    const { key, ctrlKey: ctrl, altKey: alt, metaKey, shiftKey: shift } = event
+    // What the browser does itself: writing with several keys, its own commands, pasting, and copying what is selected.
+    if (!el || event.isComposing || metaKey || ["Shift", "Control", "Alt", "Meta", "Dead", "Process", "Unidentified"].includes(key)) return
+    const letter = [...key].length === 1
+    if (letter && ((!ctrl && !alt) || (ctrl && alt) || key > "~")) return
+    if (ctrl && (/^v$/i.test(key) || (/^c$/i.test(key) && (shift || !getSelection().isCollapsed)))) return
+    event.preventDefault()
+    typed(el, { key, ...(ctrl && { ctrl: "yes" }), ...(alt && { alt: "yes" }), ...(shift && { shift: "yes" }) })
+  })
+  const written = ({ target, isComposing }) => {
+    const el = keysOf(target)
+    if (!el || isComposing) return
+    const text = el.value
+    reset(el)
+    typed(el, text.includes(MARK) ? { text: text.replace(MARK, "") } : text ? { text } : { key: "Backspace" })
+  }
+  root.addEventListener("input", written)
+  root.addEventListener("compositionend", ({ target }) => written({ target }))
+  root.addEventListener("paste", (event) => {
+    const el = keysOf(event.target)
+    if (!el) return
+    event.preventDefault()
+    typed(el, { paste: event.clipboardData.getData("text") })
+  })
+  // A button for such a field must not take the focus, or a phone hides its keyboard.
+  root.addEventListener("pointerdown", (event) => event.target.closest("[keep-focus]") && event.preventDefault())
+  root.addEventListener("mousedown", (event) => event.target.closest("[keep-focus]") && event.preventDefault())
+  // A press on a label goes to its field, but not at the end of selecting text in it.
+  root.addEventListener("click", (event) => {
+    if (event.target.closest("label")?.querySelector("[on-keys]") && !getSelection().isCollapsed) event.preventDefault()
   })
 
   // Takes a change to several pieces of data at once and draws each part that uses one of them, once.

@@ -1,0 +1,319 @@
+/// The terminals of every session, for the page and for the agent. This program only finds them: `keeper.blood` holds each one.
+namespace terminals.server
+
+/// A terminal as the page lists it.
+@derive(std.Json)
+struct Window { pub id: str, pub number: u64, pub name: str, pub title: str, pub cwd: str, pub agent: bool, pub ended: bool, pub code: str }
+
+@derive(std.Json)
+struct Open { pub session: str, pub cwd: str }
+
+@derive(std.Json)
+struct Which { pub id: str }
+
+/// What the agent's tools get. `window` is a number or a name.
+@derive(std.Json)
+struct Asked {
+    pub window: std.json.Value = std.json.Value.Null
+    pub name: str = ""
+    pub cwd: str = ""
+    pub command: str = ""
+    pub keys: Vec<str> = []
+    pub wait: str = ""
+    pub pattern: str = ""
+    pub ignore_case: bool = false
+    pub timeout: Option<f64> = Option.None
+}
+
+const MOST_FOR_AGENTS: u64 = 8
+
+const WAITS: str = r#""wait":{"type":"string","enum":["quiet","exit","none"],"description":"What to wait for before answering: quiet (nothing new for a moment), exit (the shell ends) or none."},"pattern":{"type":"string","description":"Wait until the new output matches this regular expression, instead of `wait`."},"ignore_case":{"type":"boolean"},"timeout":{"type":"number","description":"The longest wait in seconds, at most 120. Running out of time is no failure."}"#
+const WINDOW: str = r#""window":{"type":["integer","string"],"description":"The window's number, or the name it was opened with."}"#
+
+fn tool(name: str, description: str, fields: str, required: str, safe: bool) -> roam.Tool {
+    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null
+    roam.Tool { name: name.clone(), description: description.clone(), schema, safe }
+}
+
+fn about() -> roam.About {
+    roam.About { tools: [
+        tool("terminal_open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", false)
+        tool("terminal_send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", false)
+        tool("terminal_read", "What a terminal window printed since you last read it. A program that uses the whole screen, such as an editor, answers its screen. Doesn't wait unless you say so.", "$WINDOW,$WAITS", "\"window\"", false)
+        tool("terminal_list", "The terminal windows of this session, yours and the person's.", "", "", true)
+        tool("terminal_close", "Close a terminal window and end what runs in it.", WINDOW, "\"window\"", false)
+    ] }
+}
+
+fn wrong(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+/// Ids are times, so one can't be a path.
+fn is_id(id: str) -> bool {
+    for b in std.bytes.of_str(id) { if b < '0' || b > '9' { return false } }
+    !id.is_empty()
+}
+
+fn keeper(id: str, method: str, input: str, seconds: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
+    if !is_id(id) || !(std.sys.Fs.exists("$id.json") ?? false) { fail wrong("this terminal is closed") }
+    host.ask(".", id, host.Call { method: method.clone(), input: input.clone() }, seconds)?
+}
+
+/// Whether a keeper listens. After the computer restarted only its files are left.
+fn lives(id: str) -> bool needs { std.sys.Net, std.os.Libc } {
+    let fd: std.os.Fd = std.os.unix_connect("$id.sock") ?? return false
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+fn forget(id: str) needs { std.sys.Fs } {
+    for end in ["json", "sock", "log"] { std.sys.Fs.remove("$id.$end") ?? () }
+}
+
+/// The session's terminals by number. Files of one that is gone are taken away.
+fn windows(session: str) -> Vec<(Info, State)> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    let out: Vec<(Info, State)> = []
+    for f in std.sys.Fs.list(".") ?? [] {
+        if !f.name.ends_with(".json") { continue }
+        let info = std.json.decode<Info>(std.sys.Fs.read_text(f.name) ?? "") ?? continue
+        if info.session != session { continue }
+        if !lives(info.id) {
+            // One that is only starting has no socket yet.
+            if now_ms() - (std.num.parse_i64(info.id) ?? 0) > 10_000 { forget(info.id) }
+            continue
+        }
+        let state = std.json.decode<State>(keeper(info.id, "state", "", 5) ?? "") ?? continue
+        out.push((info, state))
+    }
+    out.sort_by({ a, b => a.0.number.cmp(b.0.number) })
+    out
+}
+
+/// Starts a keeper of its own and waits until it listens.
+fn open(session: str, cwd: str, name: str, agent: bool, shell: str) -> Info needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { host.Refused } {
+    let number: u64 = 1
+    let mine: u64 = 0
+    for pair in windows(session) {
+        if pair.0.number == number { number += 1 }
+        if pair.0.agent && !pair.1.ended { mine += 1 }
+        if !name.is_empty() && pair.0.name == name { fail wrong("there is a window with that name already") }
+    }
+    if agent && mine >= MOST_FOR_AGENTS { fail wrong("8 of your windows are running. Close one first.") }
+    if !(std.sys.Fs.exists(cwd) ?? false) { fail wrong("there is no folder $cwd") }
+    let id = "${now_ms()}"
+    let info = Info { id: id.clone(), session: session.clone(), number, name: name.clone(), cwd: cwd.clone(), agent, shell: shell.clone() }
+    try {
+        std.sys.Fs.write_atomic("$id.json", std.bytes.of_str(std.json.encode(info)))?
+        let cmd = std.sys.command(std.sys.Process.self_path()?)
+        std.sys.arg(mut cmd, "keep")
+        std.sys.arg(mut cmd, "$id.sock")
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .File { path: "$id.log" }, own_group: true, reset_sigpipe: true, detached: true })?
+        match child.detach() {
+            .Ok(_) => ()
+            .Err(e) => {
+                let std.sys.IoDetachError { child, .. } = move e
+                child.abort()
+            }
+        }
+    } catch { std.sys.IoError { kind, path } => fail wrong("the terminal did not start: $kind: $path") }
+    let until = now_ms() + 5_000
+    while !lives(id) {
+        if now_ms() > until {
+            let why = std.sys.Fs.read_text("$id.log") ?? ""
+            forget(id)
+            fail wrong("the terminal did not start. ${why.trim()}")
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    info
+}
+
+fn close(id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    if !is_id(id) { return }
+    // It ends without an answer.
+    let _ = keeper(id, "close", "", 5) ?? ""
+    forget(id)
+}
+
+fn printed(cmd: std.sys.Command) -> str needs { std.sys.Process } { (try std.sys.Process.run_status(cmd)).ok().map({ move o => o.stdout.trim().clone() }) ?? "" }
+
+/// What runs in front of the shell, or nothing when the shell itself waits.
+fn job(pid: u32) -> str needs { std.sys.Process } {
+    let ps = std.sys.command("ps")
+    for a in ["-o", "tpgid=", "-p", "$pid"] { std.sys.arg(mut ps, a) }
+    let front = printed(ps)
+    if front.is_empty() || front == "$pid" || front.starts_with("-") { return "" }
+    let ps = std.sys.command("ps")
+    for a in ["-o", "comm=", "-p", front] { std.sys.arg(mut ps, a) }
+    printed(ps)
+}
+
+/// The window the agent means.
+fn find(all: [(Info, State)], window: std.json.Value) -> (Info, State) fails { host.Refused } {
+    let want = window.as_str() ?? window.encode()
+    for pair in all { if !pair.0.name.is_empty() && pair.0.name == want || "${pair.0.number}" == want { return pair.clone() } }
+    fail wrong("there is no window $want. terminal_list shows which there are.")
+}
+
+/// A key by its name in tmux: C-c, M-x, Up. None for anything else, which is typed as text.
+fn key(name: str) -> Option<Press> {
+    let p = Press {}
+    let rest = name.clone()
+    while rest.len() > 2 && rest.byte(1) == '-' {
+        let mod = rest.byte(0)
+        if mod == 'C' { p.ctrl = true } else if mod == 'M' { p.alt = true } else if mod == 'S' { p.shift = true } else { break }
+        rest = rest[2..rest.len()].clone()
+    }
+    if rest.len() == 2 && rest.starts_with("^") {
+        p.ctrl = true
+        rest = rest[1..2].clone()
+    }
+    p.key = match rest {
+        "Enter" | "Escape" | "Tab" | "Home" | "End" | "PageUp" | "PageDown" | "Insert" | "Delete" => rest.clone()
+        "BSpace" => "Backspace"
+        "BTab" => {
+            p.shift = true
+            "Tab"
+        }
+        "Up" | "Down" | "Left" | "Right" => "Arrow$rest"
+        "PgUp" | "PPage" => "PageUp"
+        "PgDn" | "NPage" => "PageDown"
+        "IC" => "Insert"
+        "DC" => "Delete"
+        "Space" => " "
+        _ => {
+            let f = rest.starts_with("F") && (std.num.parse_u64(rest[1..rest.len()]) ?? 0) > 0
+            // A letter is only a key together with Ctrl or Alt.
+            if !f && (rest == name || rest.is_empty() || std.text.decode_char(rest, 0).len != rest.len()) { return .None }
+            rest.clone()
+        }
+    }
+    // In every terminal Ctrl and [ are Escape.
+    if p.ctrl && p.key == "[" {
+        p.ctrl = false
+        p.key = "Escape"
+    }
+    if p.ctrl { p.key = if p.key.len() == 1 { std.text.lower(p.key) } else { p.key.clone() } }
+    if p.key == " " && !p.ctrl && !p.alt { return .Some(Press { text: " " }) }
+    .Some(p)
+}
+
+fn reading(a: Asked, wait: str, seconds: f64) -> Reading {
+    let most = a.timeout ?? seconds
+    let keys: Vec<Press> = []
+    for k in a.keys { keys.push(key(k) ?? Press { text: k.clone() }) }
+    Reading { keys, wait: if a.wait.is_empty() { wait.clone() } else { a.wait.clone() }, pattern: a.pattern.clone(), ignore_case: a.ignore_case, ms: ((if most > 120.0 { 120.0 } else if most > 0.0 { most } else { 0.0 }) * 1000.0).to_i64() }
+}
+
+fn label(info: Info) -> str { if info.name.is_empty() { "window ${info.number}" } else { "window ${info.number} (${info.name})" } }
+
+/// Reads as the agent asked and says it in words.
+fn told(info: Info, pid: u32, r: Reading) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { host.Refused } {
+    let got = std.json.decode<Read>(keeper(info.id, "read", std.json.encode(r), 130)?) ?? fail wrong("the terminal gave no answer")
+    let now = if got.ended { "ended${if got.code.is_empty() { "" } else { " with ${got.code}" }}" } else {
+        let front = job(pid)
+        if front.is_empty() { "its shell is waiting" } else { "`$front` is running" }
+    }
+    let out = "[${label(info)}, $now${if got.waited == "timeout" { ", stopped waiting" } else { "" }}${if got.full { ", the whole screen" } else { "" }}]\n"
+    if got.skipped > 0 { out.push("(${got.skipped} earlier characters left out)\n") }
+    out.push(if got.text.is_empty() { "(nothing new)" } else { got.text.clone() })
+    out
+}
+
+fn no_opening() -> std.sync.Mutex<bool> { std.sync.Mutex.new(false) }
+
+layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } {
+    /// One opens at a time, so two never get the same number.
+    let opening: std.sync.Mutex<bool> = no_opening()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method.starts_with("terminal_") {
+            let a = std.json.decode<Asked>(c.input) catch { std.json.Bad { .. } => fail wrong("the input does not fit this tool") }
+            let all = windows(c.session)
+            match c.method {
+                "terminal_open" => {
+                    let cwd = if a.cwd.is_empty() { c.cwd.clone() } else { std.path.join(c.cwd, a.cwd) }
+                    let info = opening.with { mut _o => open(c.session, cwd, a.name, true, shell)? }
+                    let _ = keeper(info.id, "ready", "", 10)?
+                    let r = reading(a, "quiet", 10.0)
+                    if !a.command.is_empty() { r.keys = [Press { text: a.command.clone() }, Press { key: "Enter" }] }
+                    let state = std.json.decode<State>(keeper(info.id, "state", "", 5)?) ?? fail wrong("the terminal gave no answer")
+                    return told(info, state.pid, r)?
+                }
+                "terminal_send" => {
+                    let (info, state) = find(all, a.window)?
+                    return told(info, state.pid, reading(a, "quiet", 5.0))?
+                }
+                "terminal_read" => {
+                    let (info, state) = find(all, a.window)?
+                    return told(info, state.pid, reading(a, "none", 10.0))?
+                }
+                "terminal_list" => {
+                    if all.is_empty() { return "There are no windows." }
+                    let out = ""
+                    for pair in all {
+                        let (info, state) = pair
+                        let front = if state.ended { "" } else { job(state.pid) }
+                        out.push("${label(info)}, opened by ${if info.agent { "you" } else { "the person" }}, in ${info.cwd}, ${if state.ended { "ended" } else if front.is_empty() { "its shell is waiting" } else { "`$front` is running" }}\n")
+                    }
+                    return out
+                }
+                "terminal_close" => {
+                    let (info, _s) = find(all, a.window)?
+                    close(info.id)
+                    return "Closed ${label(info)}."
+                }
+                _ => fail wrong("there is no ${c.method}")
+            }
+        }
+        // What the page reads comes as one text, and what it does as a struct.
+        let text = std.json.decode<str>(c.input) ?? ""
+        match c.method {
+            "list" => {
+                let out: Vec<Window> = []
+                for pair in windows(text) {
+                    let (i, s) = pair
+                    out.push(Window { id: i.id.clone(), number: i.number, name: i.name.clone(), title: s.title.clone(), cwd: i.cwd.clone(), agent: i.agent, ended: s.ended, code: s.code.clone() })
+                }
+                std.json.encode(out)
+            }
+            "screen" => keeper(text, "screen", "", 10)?
+            "past" => {
+                let slash = text.find("/") ?? fail wrong("which lines?")
+                keeper(text[0..slash], "past", text[slash + 1..text.len()], 10)?
+            }
+            "keys" | "size" => keeper((std.json.decode<Which>(c.input) ?? Which { id: "" }).id, c.method, c.input, 10)?
+            "open" => {
+                let o = std.json.decode<Open>(c.input) catch { std.json.Bad { .. } => fail wrong("a terminal needs a session and a folder") }
+                std.json.encode(opening.with { mut _o => open(o.session, o.cwd, "", false, shell)? })
+            }
+            // What closing it would end.
+            "job" => {
+                let s = std.json.decode<State>(keeper((std.json.decode<Which>(c.input) ?? Which { id: "" }).id, "state", "", 5)?) ?? fail wrong("the terminal gave no answer")
+                std.json.encode(if s.ended { "" } else { job(s.pid) })
+            }
+            "close" => {
+                close((std.json.decode<Which>(c.input) ?? Which { id: "" }).id)
+                "null"
+            }
+            _ => fail wrong("there is no ${c.method}")
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys } {
+        if (std.sys.Env.arg(0) ?? "") == "keep" { return keep()? }
+        let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
+        host.run(about()) { provide { Terminals(shell) } { host.serve()? } }?
+    }
+}
+
+test "a key's name is a key, and a word is text" {
+    assert key("C-c") is .Some(Press { key: "c", ctrl: true, alt: false, .. })
+    assert key("C-M-Up") is .Some(Press { key: "ArrowUp", ctrl: true, alt: true, .. })
+    assert key("C-[") is .Some(Press { key: "Escape", ctrl: false, .. })
+    assert key("F5") is .Some(Press { key: "F5", .. })
+    for word in ["a", "ls -la", "Foo", "C-", "é", ""] { assert key(word) is .None }
+}

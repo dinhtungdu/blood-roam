@@ -76,6 +76,11 @@ const DRAIN_MS: u64 = 5_000
 
 /// Takes calls until Roam closes this program's stdin.
 pub fn serve() needs { Plugin, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    serve_until({ => let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new() })?
+}
+
+/// Takes calls until `ended` returns, for a program that goes on without Roam. It listens on the socket its second argument names.
+pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
     let socket = std.sys.Env.arg(1) ?? ""
     let listener = std.sys.Unix.listen_with_mode(socket, 64, 0o600)?
     defer std.sys.Net.close_quiet(move listener)
@@ -96,8 +101,8 @@ pub fn serve() needs { Plugin, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Pro
             }
         }
         let ears = fork {
-            // Ends when Roam closes the pipe, or is gone itself.
-            let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new()
+            // For a plugin, when Roam closes the pipe or is gone itself.
+            ended()
             closing.store(true, .Release)
             closed.notify_all()
             // A last visitor, who only wakes the loop below.

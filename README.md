@@ -5,7 +5,7 @@
     ./build.sh
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
-It needs `clang` 16 or newer, `curl`, `setsid` and `pkill`, so Linux only for now. It prints a sign-in link.
+It needs `clang` 16 or newer, `curl`, `git`, `ps`, `setsid` and `pkill`, so Linux only for now. It prints a sign-in link.
 The agent can run any command as you, so keep the link private. `test/agent.sh`, `test/server.sh` and `test/roam.sh` test the built programs without a key.
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
@@ -17,7 +17,7 @@ The agent can run any command as you, so keep the link private. `test/agent.sh`,
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
 - `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
-- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker and the keys. The agent can change or replace
+- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes and terminals. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data.
 - `roam/` is the library plugins use, also for Markdown. `starter/` is what a new plugin begins as.
@@ -36,7 +36,10 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | sessions, transcript, coding, harness, control, sign-in, environments | part |
 | providers | part: models on the Anthropic, OpenAI Chat Completions, OpenAI Responses (also on Azure), Gemini, Vertex (with a key), Mistral, Amazon Bedrock and pi-messages (Radius) APIs, with thinking, images, caching and cost. A model and thinking picker, saved keys, sign-in with ChatGPT and OpenRouter, and new tries when a provider is busy. Missing: the other sign-ins, the Codex API, Google AI Ultra (Google must approve each app), classifiers on llama.cpp. Image and classifier models work on every API in pi.dev's list. Only the first two chat APIs have been tried on a real account |
 | prompt (AGENTS.md, skills, templates) | no |
-| files, git, vcs, terminals, ports, ssh, shell-env, secrets | no |
+| files | part: folders, text, Markdown and pictures next to the chat, which follow changes, and downloads. Missing: uploads, `@` mentions, sound, video and PDF |
+| git, vcs | part: what isn't committed, the branch's commits and their diffs, and comments on lines that go to the agent together. Missing: spans of commits, old and new side by side, colored code, comments the agent leaves or answers |
+| terminals | part: terminals next to the chat that outlive restarts and crashes of Roam, which the person and the agent both use, with a row of keys on a phone. Missing: mouse clicks in programs, terminals of other computers |
+| ports, ssh, shell-env, secrets | no |
 | model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
 | subagents, agent-to-agent, context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |

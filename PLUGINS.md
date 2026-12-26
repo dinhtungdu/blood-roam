@@ -22,6 +22,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something under a reply, next to Send or in the sidebar | a part in that place, from the list of places below |
 | other colors, fonts or spacing | a part in the slot `over` that draws only a `<style>` |
 | a new screen | a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
+| something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | you to always or never do something, whatever you are told | a hook on the server side |
@@ -88,12 +89,19 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `value`, `selected`, `checked` | drawn from the state, they follow it. A field without them keeps what the person typed |
 | `enter-sends` | on a textarea: Enter sends its form |
 | `keep-end` | on something that scrolls: stays at the end while it grows |
+| `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
+| `on-size` | how many letters fit in the element, as `80x24`. Told when it comes on the page and when that changes |
+| `keep-focus` | on a button: pressing it leaves the focus, and a phone's keyboard, where it is |
+| `autofocus` | on a field: gets the focus when it comes on the page, except on a phone |
 | `key` or `id` | tells apart the items of a list, so each keeps its focus and scrolling when others come and go |
+
+A list that loses items at one end needs a `key` on each item and on what stands after it, or the fields after it are made anew.
 
 A `<dialog>` opens as soon as it is drawn. Draw it only while the state says it is open, and close it on `on-close`.
 
 `roam.slot(name, key, given)` makes a place for other plugins. `roam.slot_from(name, key, data)` gives its parts one piece of data and
-draws only them again when that changes. `roam.built_in("chat/reply", a.given)` draws the part you replaced, to put something around it.
+draws only them again when that changes. The data can end in an argument, as in `"files/list/$path"`, which the server side gets as one text.
+When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": true` never changes, so it isn't asked for again. `roam.built_in("chat/reply", a.given)` draws the part you replaced, to put something around it.
 
 ### Places
 
@@ -108,6 +116,8 @@ draws only them again when that changes. `roam.built_in("chat/reply", a.given)` 
 | `sidebar.header` | its top | `keys/keys`, `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
 | `sidebar.foot` | its end | |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300) |
+| `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | the end of the chat's header | `models/model` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
@@ -130,6 +140,8 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
 `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
+A file of this computer is at `/api/raw/PATH`, for an `<img>` or a download. `roam.address(path)` makes a path fit for an address.
+
 `NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes.
 
 ### Calls
@@ -146,6 +158,7 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 | `roam/choose` | `session`, `model` ("provider/model"), `level` |
 | `roam/go` | `to`: what comes after `#` in the address |
 | `roam/copy` | `text`: to the clipboard |
+| `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
 | `roam/key`, `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |
 
 ## The server side
@@ -171,6 +184,9 @@ Whatever was cut off in the middle is then still on the list, so doing it twice 
 **New code** takes over without a gap. Calls that run get 5 seconds to finish on the old code, and calls that come meanwhile wait for the new code. Then the new program starts, so everything
 in memory starts over and only what was saved is there. A program that crashes starts again after 1 second, then 2, 4, up to a minute. New code that crashes in its first 10 seconds
 gives way to the version before it. What it writes to stderr is in `run/NAME.log`.
+
+**A program that must outlive all this**, as a terminal's shell does, needs a process of its own: start it `detached`, let it answer with `host.serve_until`, and ask it with `host.ask`.
+`plugins/terminals/server` shows how.
 
 ### What it adds to the agent
 

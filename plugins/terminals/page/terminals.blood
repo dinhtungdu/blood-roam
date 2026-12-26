@@ -1,0 +1,322 @@
+/// The Terminals pane next to a session: its windows, and the one that is open. `#SESSION/terminals/2` is window 2.
+/// The server side draws nothing: it sends the screen as lines of text with their look, and gets the keys.
+namespace terminals.page
+
+@derive(std.Json)
+struct Window { pub id: str, pub number: u64, pub name: str = "", pub title: str = "", pub agent: bool = false, pub ended: bool = false, pub code: str = "" }
+
+/// `closing` is what still runs in the window the person wants to close.
+@derive(std.Json)
+struct Choosing { pub closing: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Run { pub t: str, pub w: u64 = 0, pub f: str = "", pub b: str = "", pub l: str = "" }
+
+@derive(std.Json)
+struct Spot { pub row: u64, pub col: u64 }
+
+@derive(std.Json)
+struct Screen {
+    pub id: str = "", pub at: u64 = 0, pub cols: u64 = 0, pub rows: u64 = 0, pub lines: Vec<Vec<Run>> = [], pub from: u64 = 0, pub first: u64 = 0, pub lap: u64 = 0
+    pub cursor: Option<Spot> = Option.None, pub full: bool = false, pub ended: bool = false, pub code: str = "", pub problem: str = ""
+}
+
+@derive(std.Json)
+struct Past { pub lines: Vec<Vec<Run>> = [] }
+
+@derive(std.Json)
+struct Press { pub key: str = "", pub text: str = "", pub paste: str = "", pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false }
+
+/// Keys wait in `keys` while others are on their way, so they arrive in order and together. `shown` is the screen that came back with the last ones.
+/// `ctrl` and `alt` hold for the next key. `more` is how many older blocks the person asked for.
+@derive(std.Json)
+struct Typing {
+    pub keys: Vec<Press> = [], pub sending: bool = false, pub ctrl: bool = false, pub alt: bool = false, pub shown: Option<Screen> = Option.None
+    pub cols: u64 = 0, pub rows: u64 = 0, pub more: u64 = 0, pub problem: str = ""
+}
+
+@derive(std.Json)
+struct Typed { pub id: str, pub keys: Vec<Press> = [], pub cols: u64, pub rows: u64 }
+
+@derive(std.Json)
+struct Which { pub id: str }
+
+@derive(std.Json)
+struct Open { pub session: str, pub cwd: str }
+
+@derive(std.Json)
+struct To { pub to: str }
+
+@derive(std.Json)
+struct Opened { pub number: u64 }
+
+/// How many lines a block above the screen has, as the server side counts them.
+const BLOCK: u64 = 50
+const BLOCKS: u64 = 8
+
+const STYLE: str = """
+.windows a { max-width: 180px; overflow: hidden; text-overflow: ellipsis; font-size: 14px; padding: 6px 10px }
+.terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #16161a; color: #e4e4e7; color-scheme: dark }
+.terminal .scroll { flex: 1; min-height: 0; overflow: auto; margin: 8px 0 8px 12px; padding-right: 8px; font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; font-variant-ligatures: none; cursor: text }
+.terminal label { display: block; position: relative; min-height: 100% }
+.terminal .cells { height: 18px; white-space: pre }
+.terminal .cells span { display: inline-block; height: 18px; vertical-align: top; overflow: hidden; white-space: pre }
+.terminal .screen { position: relative }
+.terminal .cursor { position: absolute; width: 1ch; height: 18px; background: #e4e4e7; mix-blend-mode: difference; opacity: .5 }
+.terminal label:focus-within .cursor { opacity: 1 }
+.terminal textarea { position: absolute; width: 1ch; height: 18px; min-height: 0; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; overflow: hidden }
+.terminal .older { margin: 0 0 8px }
+.keysrow { display: none; flex-wrap: wrap; gap: 6px; padding: 8px }
+.keysrow button { flex: 1 0 auto; min-width: 40px; min-height: 40px; padding: 0 8px; font-size: 14px }
+.keysrow button[aria-pressed=true] { background: #e4e4e7; color: #16161a }
+@media (pointer: coarse) { .keysrow { display: flex } }
+"""
+
+/// The 16 colors of a terminal, readable on its dark ground.
+const COLORS: [str; 16] = ["#3f3f46", "#f47067", "#6bc46d", "#dcb35c", "#6cb6ff", "#d2a8ff", "#56d4dd", "#d4d4d8", "#8b8b94", "#ff938a", "#8ddb8c", "#f0cb7c", "#96d0ff", "#e2c5ff", "#7fe5ec", "#ffffff"]
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "tab", slot: "side.tabs", order: 300, reads: ["place"] },
+        roam.Part { name: "pane", slot: "side.terminals", reads: ["place"] },
+        roam.Part { name: "windows", slot: "terminals.windows", reads: ["place", "session"] },
+        roam.Part { name: "screen", slot: "terminals.screen" },
+        roam.Part { name: "past", slot: "terminals.past" },
+        roam.Part { name: "opened", slot: "chat.tool.terminal_open" },
+    ] } }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    if a.part == "screen" { return screen(a) }
+    if a.part == "windows" { return windows(a, place) }
+    let html = match a.part {
+        "tab" => "<a href=\"#${roam.safe(place.name)}/terminals\"${if place.pane == "terminals" { " aria-current=\"page\"" } else { "" }}>Terminals</a>"
+        "past" => lines((roam.from<Past>(a.given) ?? Past {}).lines)
+        "opened" => {
+            // The usual card, with a way to the window it opened: "[window 2 (dev), ...".
+            let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
+            let number = if item.text.starts_with("[window ") { first_word(item.text[8..item.text.len()].clone()) } else { "" }
+            "${roam.slot("part:chat/tool", "", a.given.encode())}${if number.is_empty() { "" } else { "<div class=\"item\"><a href=\"#${roam.safe(item.session)}/terminals/${roam.safe(number)}\">Open terminal ${roam.safe(number)}</a></div>" }}"
+        }
+        _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.name, "terminals/list/${place.name}")}"
+    }
+    roam.Answer { html }
+}
+
+/// The number at the start of "2 (dev), …" or "2, …".
+fn first_word(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+    text[0..i].clone()
+}
+
+fn name(w: Window) -> str { if !w.name.is_empty() { w.name.clone() } else if !w.title.is_empty() { w.title.clone() } else { "Terminal" } }
+
+/// The window the address names, or the newest one.
+fn chosen(all: [Window], what: str) -> Option<Window> {
+    for w in all { if "${w.number}" == what { return .Some(w.clone()) } }
+    if all.is_empty() || !what.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) }
+}
+
+fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
+    let state = roam.from<Choosing>(a.state) ?? Choosing {}
+    let given = roam.from<Vec<Window>>(a.given)
+    let all = given ?? []
+    let now = chosen(all, place.what)
+    let session = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if a.what == "happened" {
+        let h = a.happened
+        state.problem = if h.ok { "" } else { h.value.clone() }
+        let out = roam.Answer {}
+        let which = roam.json(Which { id: (now ?? Window { id: "", number: 0 }).id })
+        match h.name {
+            "new" => out.calls = [roam.Call { to: "terminals/open", args: roam.json(Open { session: session.id.clone(), cwd: session.cwd.clone() }), then: "opened" }]
+            "opened" => if h.ok { out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${session.id}/terminals/${(roam.from<Opened>(h.answer) ?? Opened { number: 1 }).number}" }) }] }
+            "close" => out.calls = [roam.Call { to: "terminals/job", args: which, then: "job" }]
+            "job" => {
+                state.closing = roam.from<str>(h.answer) ?? ""
+                if state.closing.is_empty() && h.ok { out.calls = [roam.Call { to: "terminals/close", args: which, then: "closed" }] }
+            }
+            "really" => {
+                state.closing = ""
+                out.calls = [roam.Call { to: "terminals/close", args: which, then: "closed" }]
+            }
+            "closed" => out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${session.id}/terminals" }) }]
+            _ => state.closing = ""
+        }
+        out.state = .Some(roam.json(state))
+        return out
+    }
+    let out = "<div class=\"filebar windows\" style=\"border-top: 0; border-bottom: 1px solid var(--line)\"><div class=\"tabs\">"
+    for w in all {
+        let here = now is .Some(n) && n.id == w.id
+        out.push("<a key=\"${w.id}\" href=\"#${roam.safe(place.name)}/terminals/${w.number}\" title=\"${roam.safe(name(w))}\"${if here { " aria-current=\"page\"" } else { "" }}>${w.number} ${roam.safe(name(w))}${if w.agent { " · agent" } else { "" }}</a>")
+    }
+    out.push("</div>${if now is .Some(_) { "<button on-click=\"close\">Close</button>" } else { "" }}<button on-click=\"new\">New</button></div>")
+    if !state.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"padding: 8px 16px; margin: 0\">${roam.safe(state.problem)}</p>") }
+    if !state.closing.is_empty() { out.push("<dialog on-close=\"keep\"><p style=\"margin-top: 0\"><strong>${roam.safe(state.closing)}</strong> is still running in this terminal. Closing ends it.</p><menu><button on-click=\"keep\">Keep it</button><button class=\"primary\" on-click=\"really\">Close terminal</button></menu></dialog>") }
+    match now {
+        .Some(w) => out.push(roam.slot_from("terminals.screen", w.id, "terminals/screen/${w.id}"))
+        .None => out.push("<p class=\"note center\">${if given is .None { "Loading…" } else if place.what.is_empty() { "No terminals yet. New opens one in ${roam.safe(session.cwd)}" } else { "This terminal is closed" }}</p>")
+    }
+    roam.Answer { html: out }
+}
+
+/// The newer of the screen the page fetched and the one that came back with the last keys.
+fn newest(a: roam.Asked, t: Typing) -> Option<Screen> {
+    let got = roam.from<Screen>(a.given)
+    if got is .Some(g) { if t.shown is .Some(s) { if s.at > g.at && g.problem.is_empty() { return .Some(s.clone()) } } }
+    got
+}
+
+fn send(id: str, t: Typing) -> roam.Answer {
+    if t.sending || t.keys.is_empty() { return roam.state(t) }
+    let next = t.clone()
+    let keys = t.keys.clone()
+    next.keys = []
+    next.sending = true
+    let out = roam.state(next)
+    out.calls = [roam.Call { to: "terminals/keys", args: roam.json(Typed { id: id.clone(), keys, cols: t.cols, rows: t.rows }), then: "sent" }]
+    out
+}
+
+/// Typed letters one after the other are one piece of text.
+fn add(mut t: Typing, p: Press) {
+    let last = t.keys.len()
+    if !p.text.is_empty() && last > 0 { if !t.keys[last - 1].text.is_empty() {
+        t.keys[last - 1].text.push(p.text)
+        return
+    } }
+    t.keys.push(p.clone())
+}
+
+fn screen(a: roam.Asked) -> roam.Answer {
+    let t = roam.from<Typing>(a.state) ?? Typing {}
+    let id = (roam.from<Screen>(a.given) ?? Screen {}).id
+    if a.what == "happened" {
+        let h = a.happened
+        match h.name {
+            "size" => {
+                let x = h.value.find("x") ?? 0
+                t.cols = std.num.parse_u64(h.value[0..x]) ?? 0
+                t.rows = std.num.parse_u64(h.value[x + 1..h.value.len()]) ?? 0
+                // Also the first thing that happens after the page loaded again, when no answer can come any more.
+                t.sending = false
+                t.keys = []
+                let out = roam.state(t)
+                out.calls = [roam.Call { to: "terminals/size", args: roam.json(Typed { id, cols: t.cols, rows: t.rows }), then: "fits" }]
+                return out
+            }
+            "keys" | "press" => {
+                let text = h.fields.lookup("text") ?? ""
+                let p = Press { key: if h.name == "press" { h.value.clone() } else { h.fields.lookup("key") ?? "" }, text: text.clone(), paste: h.fields.lookup("paste") ?? "", ctrl: h.fields.contains("ctrl") || t.ctrl, alt: h.fields.contains("alt") || t.alt, shift: h.fields.contains("shift") }
+                // Ctrl or Alt from the row of keys makes a key of the next letter.
+                if (t.ctrl || t.alt) && !text.is_empty() {
+                    let one = std.text.decode_char(text, 0).len
+                    p.key = text[0..one].clone()
+                    p.text = ""
+                }
+                if p.key.is_empty() && p.text.is_empty() && p.paste.is_empty() { return roam.Answer {} }
+                t.ctrl = false
+                t.alt = false
+                t.problem = ""
+                add(mut t, p)
+                return send(id, t)
+            }
+            "sent" => {
+                t.sending = false
+                if h.ok { t.shown = roam.from<Screen>(h.answer) } else {
+                    t.keys = []
+                    t.problem = h.value.clone()
+                }
+                return send(id, t)
+            }
+            "ctrl" => t.ctrl = !t.ctrl
+            "alt" => t.alt = !t.alt
+            "paste" => return roam.Answer { calls: [roam.Call { to: "roam/paste", then: "pasted" }] }
+            "pasted" => {
+                if h.ok { add(mut t, Press { paste: roam.from<str>(h.answer) ?? "" }) } else { t.problem = "The browser did not allow pasting" }
+                return send(id, t)
+            }
+            "older" => t.more += BLOCKS
+            _ => return roam.Answer {}
+        }
+        return roam.state(t)
+    }
+    let s = newest(a, t) ?? return roam.Answer { html: "<div class=\"terminal\"></div>" }
+    if !s.problem.is_empty() { return roam.Answer { html: "<p class=\"note center\" role=\"alert\">${roam.safe(s.problem)}</p>" } }
+    let out = "<div class=\"terminal\"><div class=\"scroll\" keep-end on-size=\"size\"><label>"
+    if !s.full {
+        let end = s.from / BLOCK
+        let oldest = s.first / BLOCK
+        let at = if end > BLOCKS + t.more { end - BLOCKS - t.more } else { 0 }
+        if at < oldest { at = oldest }
+        if at > oldest { out.push("<button class=\"older\" key=\"older\" on-click=\"older\">Show earlier lines</button>") }
+        // Full blocks never change, so only the lines below them come again with each change.
+        while at < end {
+            out.push(roam.slot_from("terminals.past", "${s.lap}/$at", "terminals/past/$id/${s.lap}/$at"))
+            at += 1
+        }
+    }
+    let c = s.cursor ?? Spot { row: 0, col: 0 }
+    let place = "left: ${c.col}ch; top: ${c.row * 18}px"
+    out.push("<div class=\"screen\" key=\"screen\">")
+    // It comes first, so it stays the same field however many lines there are, and keeps the focus.
+    if !s.ended { out.push("<textarea autofocus on-keys=\"keys\" aria-label=\"Terminal\" style=\"$place\" autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"off\" spellcheck=\"false\"></textarea>") }
+    out.push(lines(s.lines))
+    if s.cursor is .Some(_) { out.push("<div class=\"cursor\" style=\"$place\"></div>") }
+    out.push("</div></label></div>")
+    if s.ended { out.push("<p class=\"note\" style=\"padding: 8px 12px; margin: 0; color: #a1a1aa\">Ended${if s.code.is_empty() || s.code == "0" { "" } else { " with ${roam.safe(s.code)}" }}</p>") } else {
+        out.push("<div class=\"keysrow\" role=\"toolbar\" aria-label=\"Keys\"><button keep-focus on-click=\"ctrl\" aria-pressed=\"${t.ctrl}\">Ctrl</button><button keep-focus on-click=\"alt\" aria-pressed=\"${t.alt}\">Alt</button>")
+        for one in [("Escape", "Esc"), ("Tab", "Tab"), ("ArrowLeft", "←"), ("ArrowUp", "↑"), ("ArrowDown", "↓"), ("ArrowRight", "→")] { out.push("<button keep-focus on-click=\"press\" data-value=\"${one.0}\" aria-label=\"${one.0}\">${one.1}</button>") }
+        out.push("<button keep-focus on-click=\"paste\">Paste</button></div>")
+    }
+    if !t.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"padding: 8px 12px; margin: 0\">${roam.safe(t.problem)}</p>") }
+    roam.Answer { html: "$out</div>" }
+}
+
+fn step(v: u64) -> u64 { if v == 0 { 0 } else { 55 + v * 40 } }
+
+/// One of the 256 colors: 16 named ones, a cube of 216, and 24 grays.
+fn color(c: str) -> str {
+    if c.is_empty() || c.starts_with("#") { return c.clone() }
+    let n = std.num.parse_u64(c) ?? return ""
+    if n < 16 { return COLORS[n].clone() }
+    if n > 231 { return "rgb(${8 + (n - 232) * 10} ${8 + (n - 232) * 10} ${8 + (n - 232) * 10})" }
+    let i = n - 16
+    "rgb(${step(i / 36)} ${step(i / 6 % 6)} ${step(i % 6)})"
+}
+
+fn lines(all: [Vec<Run>]) -> str {
+    let out = ""
+    for l in all {
+        out.push("<div class=\"cells\">")
+        for r in l { run(mut out, r) }
+        out.push("</div>")
+    }
+    out
+}
+
+fn run(mut out: str, r: Run) {
+    let ink = color(r.f)
+    let ground = color(r.b)
+    if r.l.contains("r") {
+        ink = if r.b.is_empty() { "#16161a" } else { color(r.b) }
+        ground = if r.f.is_empty() { "#e4e4e7" } else { color(r.f) }
+    }
+    let css = ""
+    if !ink.is_empty() { css.push("color:$ink;") }
+    if !ground.is_empty() { css.push("background:$ground;") }
+    if r.w > 0 { css.push("width:${r.w}ch;") }
+    if r.l.contains("b") { css.push("font-weight:700;") }
+    if r.l.contains("d") { css.push("opacity:.65;") }
+    if r.l.contains("i") { css.push("font-style:italic;") }
+    if r.l.contains("u") { css.push("text-decoration:underline;") }
+    if r.l.contains("s") { css.push("text-decoration:line-through;") }
+    if css.is_empty() { out.push(roam.safe(r.t)) } else { out.push("<span style=\"$css\">${roam.safe(r.t)}</span>") }
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a color number has the color every terminal gives it" {
+    assert color("196") == "rgb(255 0 0)" && color("232") == "rgb(8 8 8)" && color("") == "" && color("#010203") == "#010203"
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "terminals.server"
+    entry: "terminals.server.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
+        Dep { name: "roam", caps: [] }
+        Dep { name: "vt", source: .Blood, caps: [] }
+        Dep { name: "pty", source: .Blood, caps: [], allow_ffi: true }
+        Dep { name: "regex", source: .Blood, caps: [] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+}

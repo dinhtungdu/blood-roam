@@ -8,7 +8,8 @@ sed 's/:1"/:8096"/g' test/models.json > "$work/models.json"
 python3 test/model.py 8096 & model=$!
 export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8096 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json OPENROUTER_API_KEY=media-key ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
+# Terminals outlive the server, so one that a failure left behind is ended here.
+trap 'kill $model $server 2>/dev/null; for f in "$work"/data/plugin-data/terminals/*.json; do pkill -f "keep $(basename "$f" .json).sock" || true; done; rm -rf "$work"' EXIT
 sleep 1
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")
@@ -167,6 +168,29 @@ want "$version" 1 "the copy is used instead"
 want "$(me $url/api/page/built-in)" '{"name":"chat","version":"b' "the safe page has the built-in one"
 me -X POST -d "{\"plugin\":\"chat\",\"version\":\"$version\",\"error\":\"boom\"}" $url/api/broke
 want "$(me $url/api/page)" '{"name":"chat","version":"b' "one that broke on the page gives way"
+
+# What is next to the chat: files, changes in Git, and terminals.
+ask() { me -X POST -d "$2" $url/api/ask/$1; }
+repo=$work/repo; mkdir "$repo"; echo one > "$repo/a file.txt"
+want "$(ask files/list "\"$repo/\"")" '"name":"a file.txt","dir":false' "a folder's files"
+want "$(ask changes/stack "\"$repo\"")" "not in a Git repository" "a folder without Git"
+git -C "$repo" init -qb main; git -C "$repo" add -A; git -C "$repo" -c user.name=a -c user.email=a@b.c commit -qm First; echo two >> "$repo/a file.txt"
+want "$(ask changes/stack "\"$repo\"")" '"dirty":1,"commits":[{' "a changed file and a commit"
+want "$(ask changes/diff "\"work$repo\"")" '+two' "what isn't committed"
+want "$(ask changes/diff "\"--output=x$repo\"")" "not a commit" "an option in place of a commit"
+window=$(ask terminals/open "{\"session\":\"$id\",\"cwd\":\"$repo\"}" | jq -r .id)
+sleep 1; ask terminals/keys "{\"id\":\"$window\",\"keys\":[{\"text\":\"echo \$((6*7))\"},{\"key\":\"Enter\"}],\"cols\":70,\"rows\":20}" > /dev/null; sleep 0.5
+want "$(ask terminals/screen "\"$window\"")" '"t":"42"' "a terminal runs what is typed"
+want "$(ask terminals/screen '"../../token"')" "closed" "a path in place of a terminal"
+say 'RUN {"name":"terminal_send","input":{"window":1,"keys":["cat","Enter"],"pattern":"cat"}}'
+sleep 3; want "$(results | tail -1)" "42" "the agent reads what it didn't yet"
 kill -9 $server; sleep 1
 [ -z "$(pid)" ] || { echo "FAIL: a plugin's program outlived the server"; exit 1; }
+bin/server $port 2> "$work/err" & server=$!
+sleep 2
+want "$(ask terminals/screen "\"$window\"")" '"t":"42"' "a terminal outlives the server"
+want "$(ask terminals/job "{\"id\":\"$window\"}")" cat "and so does what runs in it"
+ask terminals/close "{\"id\":\"$window\"}" > /dev/null
+want "$(ask terminals/list "\"$id\"")" "[]" "a closed terminal is gone"
+[ -z "$(ps -eo args | grep "[k]eep $window")" ] || { echo "FAIL: a closed terminal still runs"; exit 1; }
 echo "server: ok"

@@ -162,11 +162,22 @@ async function load(name) {
   if (name === "problem") return
   const [plugin, method, ...rest] = name.split("/")
   if (!method || method.startsWith("..") || plugin === "item") return
-  // What follows the method is its argument, as one text.
-  const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
-  // A part that asked for one thing, such as a folder, says itself what is wrong with it.
-  page.setData(got.ok ? { [name]: got.answer } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
+  // One question at a time, so an older answer can't come last. A change meanwhile asks once more after it.
+  const again = asking.has(name)
+  asking.set(name, again)
+  if (again) return
+  do {
+    asking.set(name, false)
+    // What follows the method is its argument, as one text.
+    const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
+    if (got.answer?.final) finals.add(name)
+    // A part that asked for one thing, such as a folder, says itself what is wrong with it.
+    page.setData(got.ok ? { [name]: got.answer } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
+  } while (asking.get(name))
+  asking.delete(name)
 }
+const asking = new Map() // data being asked for -> whether to ask again
+const finals = new Set() // data that said it never changes
 
 async function loadProviders() {
   const res = await fetch("/api/models").catch(() => null)
@@ -202,6 +213,7 @@ const ACTIONS = {
   },
   go: ({ to }) => void (location.hash = to),
   copy: ({ text }) => navigator.clipboard.writeText(text),
+  paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
   key: ({ provider, key }) => changeKeys("/api/keys", { provider, key }),
   providers: loadProviders,
   // The secret half of a sign-in waits in this tab until the person is back.
@@ -299,5 +311,5 @@ changes.onmessage = (event) => {
 changes.addEventListener("plugin", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {
-  for (const name of page.names(`${event.data}/`)) load(name)
+  for (const name of page.names(`${event.data}/`)) if (!finals.has(name)) load(name)
 })
