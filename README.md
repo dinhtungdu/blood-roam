@@ -47,3 +47,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. Missing: tools that sleep until something happens, several conversations in one session |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |
+
+## License
+
+[MIT](LICENSE). Blood Roam is a rewrite of [Pi Roam](https://pi.dev/roam) by Earendil Inc., which is under the MIT license too.
