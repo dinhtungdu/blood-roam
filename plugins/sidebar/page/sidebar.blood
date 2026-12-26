@@ -50,7 +50,10 @@ fn line(to: str, text: str, now: bool) -> str {
 
 fn sessions(all: [roam.Session], place: roam.Place) -> str {
     let out = "<div class=\"list\">"
-    for s in all { out.push(line(s.id, s.title, place.kind == "session" && place.name == s.id)) }
+    // One that belongs to another session is reached from there, so that one is marked.
+    let now = place.name.clone()
+    for s in all { if s.id == now && !s.parent.is_empty() { now = s.parent.clone() } }
+    for s in all { if s.parent.is_empty() { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
     "$out</div>"
 }
 

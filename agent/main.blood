@@ -14,6 +14,12 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
     let tries: u64 = 0
     loop {
         let events = read(log)?
+        if !open_calls(events).is_empty() {
+            let calls = ready(events, clock_now())
+            if calls.is_empty() { return }
+            run_calls(s, log, from_plugins(s)?, calls)?
+            continue
+        }
         if !needs_reply(events) { return }
         // Looked up for every request, so another model or a new key works in the middle of the work.
         let (name, level) = chosen(events)
@@ -54,28 +60,48 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
             api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone()
         })?
         if !has_calls(blocks) { append(log, Event { kind: "done" })? }
-        run_calls(s, log, added, blocks)?
+        let calls: Vec<Open> = []
+        for b in blocks { if b.kind == "call" { calls.push(Open { call: b.clone() }) } }
+        run_calls(s, log, added, calls)?
     }
 }
 
 /// Runs the calls one after another. Each is written down before it runs, so a later agent knows that it may have done something.
-priv fn run_calls(s: Settings, log: str, added: Added, blocks: [ai.Block]) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
-    for c in blocks {
-        if c.kind != "call" { continue }
-        append(log, Event { kind: "call", call_id: c.id.clone(), tool: c.name.clone() })?
-        let result = run_call(s, added, c)?
-        result.call_id = c.id.clone()
-        result.tool = c.name.clone()
-        append(log, result)?
+priv fn run_calls(s: Settings, log: str, added: Added, calls: [Open]) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    for o in calls {
+        // One that runs again after it was cut off is written down already.
+        if !o.running { append(log, Event { kind: "call", call_id: o.call.id.clone(), tool: o.call.name.clone(), wake: o.wake.clone(), text: if o.wake == "signal" { o.value.clone() } else { "" } })? }
+        let out = run_call(s, added, o)?
+        out.call_id = o.call.id.clone()
+        out.tool = o.call.name.clone()
+        append(log, out)?
     }
 }
 
 /// How often an agent goes on after it was cut off in the same place.
 const MOST_RESUMES: u64 = 3
 
+/// Works until nothing is left that can be done now. What waits is left to the server, which starts an agent again when it is time.
+priv fn work(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let working = std.path.join(s.dir, "working")
+    let go = resume(s, log)?
+    loop {
+        if go { turn(s, log)? }
+        let open = open_calls(read(log)?)
+        if open.is_empty() {
+            host.settled_in(ai.data_dir(), s.session())?
+            if std.sys.Fs.exists(working)? { std.sys.Fs.remove(working)? }
+        } else { std.sys.write_text(working, "${first_time(open)}")? }
+        // Something that came in just before the file changed would be missed without this look.
+        if !has_more(read(log)?, clock_now()) { return }
+        std.sys.write_text(working, "")?
+        go = true
+    }
+}
+
 /// Goes on where an earlier agent was cut off, by a crash or because the computer went down. Answers false when that keeps happening.
 /// A tool that was running may have done half of its work, so it only runs again when that does no harm.
-priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
     let events = read(log)?
     let times = cut_off(events) ?? return true
     if times >= MOST_RESUMES {
@@ -86,15 +112,10 @@ priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock
     let open = open_calls(events)
     if open.is_empty() { return true }
     let added = from_plugins(s)?
-    let rest: Vec<ai.Block> = []
-    for c in open {
-        let began = false
-        for e in events { if e.kind == "call" && e.call_id == c.id { began = true } }
-        if !began || added.safe.contains(c.name) { rest.push(c.clone()) } else {
-            append(log, Event { kind: "result", call_id: c.id.clone(), tool: c.name.clone(), failed: true, text: "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again." })?
-        }
+    for o in open {
+        if !o.running || added.safe.contains(o.call.name) { continue }
+        append(log, Event { kind: "result", call_id: o.call.id.clone(), tool: o.call.name.clone(), failed: true, text: "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again." })?
     }
-    run_calls(s, log, added, rest)?
     true
 }
 
@@ -107,6 +128,7 @@ Roam is a program that people shape into whatever they need: a notebook, a dashb
 - `plugin new NAME` makes a plugin that works from the start, `plugin edit NAME` makes the person's copy of a built-in one, `plugin apply NAME` builds it and puts it live, and `plugin undo NAME` goes back. `plugin ask NAME METHOD JSON` asks its running server side: use it to try your work before you say it works.
 - What no plugin can change, such as the server, the models and how you yourself work, is Roam's core. `roam edit` copies its code to change, `roam apply` builds, tries and starts it, and `roam undo` goes back. Read the part about it in PLUGINS.md first.
 - Applying needs no reload by the person. If something doesn't build or crashes, the version before it stays or comes back, and the output says what to fix.
+- To do something later, or again and again, or once something is ready, use the `wait` tool: it costs nothing and outlives restarts. For what must go on without you, make a plugin.
 - Never edit files in `$home`. They are what Roam goes back to.
 Run `blood guide std` for Blood's standard library and `blood guide` for the language.
 """.trim()
@@ -128,8 +150,7 @@ pub fn main() -> u8 {
                 std.sys.write_text(std.path.join(s.dir, "pid"), "${std.sys.Process.pid()}")?
                 // Roam starts another agent as long as this file is there and no agent runs.
                 std.sys.write_text(std.path.join(s.dir, "working"), "")?
-                if resume(s, log)? { turn(s, log)? }
-                std.sys.Fs.remove(std.path.join(s.dir, "working"))?
+                work(s, log)?
             }?
             0
         } catch {

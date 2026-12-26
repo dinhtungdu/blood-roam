@@ -18,11 +18,14 @@ pub struct Session {
     pub title: str
     pub cwd: str = ""
     pub created: i64 = 0
+    /// The session this one belongs to, and the tool call in it that started this one. Empty for one the person started.
+    pub parent: str = ""
+    pub call: str = ""
     /// "provider/model".
     pub model: str = ""
     /// How much the model thinks.
     pub level: str = ""
-    /// Whether the agent is working.
+    /// Whether the agent is working or waits for something.
     pub busy: bool = false
 }
 
@@ -44,6 +47,9 @@ pub struct Item {
     pub input: std.json.Value = std.json.Value.Null
     pub failed: bool = false
     pub images: Vec<str> = []
+    /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
+    pub call: str = ""
+    pub waits: str = ""
 }
 
 /// "apps" is a list of these.

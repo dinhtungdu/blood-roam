@@ -3,11 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 port=8098
-work=$(mktemp -d)
+data=$(mktemp -d); work=$data/sessions/1
+mkdir -p "$work" "$data/run"
 python3 test/model.py $port & model=$!
-trap 'kill $model; rm -rf "$work"' EXIT
+trap 'kill $model; rm -rf "$data"' EXIT
 sleep 1
-export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test ROAM_DATA=$work/data
+export ANTHROPIC_BASE_URL=http://127.0.0.1:$port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test ROAM_DATA=$data
 log=$work/log.jsonl
 say() { jq -nc --arg t "$1" '{kind:"user",text:$t}' >> "$log"; }
 last() { jq -rc 'select(.kind!="delta" and .kind!="call")' "$log" | tail -"${1:-1}"; }
@@ -94,4 +95,25 @@ bin/agent "$work" "$work"
 want "$(last 4)" '"text":"that prompt is not allowed"'
 want "$(last 4)" '"cost":0.01'
 want "$(last 4)" 'openrouter has no classifier model called lab/painter'
+
+# A wait takes no process, and ends when it is time or when the person writes.
+say 'RUN {"name":"wait","input":{"seconds":3,"reason":"for a test"}}'
+cuts=$(grep -c '"resumed"' "$log"); SECONDS=0; bin/agent "$work" "$work"
+[ $SECONDS -lt 3 ] || { echo "FAIL: the agent stayed to wait"; exit 1; }
+want "$(last)" '"kind":"waiting"'
+[ "$(cat "$work/working")" -gt "$(date +%s000)" ] || { echo "FAIL: nobody knows when to go on"; exit 1; }
+lines=$(wc -l < "$log"); bin/agent "$work" "$work"
+[ "$(wc -l < "$log")" = "$lines" ] || { echo "FAIL: an agent that came too early did something"; exit 1; }
+sleep 3; bin/agent "$work" "$work"
+want "$(last 3)" 'The time is up. It is now'
+want "$(last)" '"done"'
+say $'RUN {"name":"wait","input":{"seconds":900,"reason":"a"}}\nRUN {"name":"bash","input":{"command":"echo meanwhile"}}'
+bin/agent "$work" "$work"
+want "$(last)" 'meanwhile'
+say 'how is it going?'
+bin/agent "$work" "$work"
+want "$(last 3)" 'you were woken with 89'
+want "$(last 2)" 'Done: how is it going?'
+[ ! -e "$work/working" ] || { echo "FAIL: a woken agent looks cut off"; exit 1; }
+[ "$(grep -c '"resumed"' "$log")" = "$cuts" ] || { echo "FAIL: a wait looks like a crash"; exit 1; }
 echo "agent: ok"

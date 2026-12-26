@@ -18,13 +18,17 @@ const LONGEST_EVENTS: u64 = 1_000_000
 pub fn emit(event: str, value: str) needs { std.sys.Fs } fails { Refused } {
     // A plugin runs in `plugin-data/NAME`.
     let own = std.path.file_name(std.sys.Fs.read_link("/proc/self/cwd") ?? "") ?? ""
-    let news = News { name: "$own/$event", value: std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "an event's value must be JSON" } } }
-    let path = "../../run/$own.events"
-    if (try std.sys.Fs.stat(path)).ok() is .Some(s) { if s.len > LONGEST_EVENTS { std.sys.Fs.remove(path) ?? () } }
-    add_line(path, "${std.json.encode(news)}\n") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+    let parsed = std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "an event's value must be JSON" } }
+    tell_all("../../run", own, event, parsed) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
 
-priv fn add_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn tell_all(run: str, own: str, event: str, value: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$run/$own.events"
+    if (try std.sys.Fs.stat(path)).ok() is .Some(s) { if s.len > LONGEST_EVENTS { std.sys.Fs.remove(path) ?? () } }
+    add_line(path, "${std.json.encode(News { name: "$own/$event", value: value.clone() })}\n")?
+}
+
+fn add_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, std.bytes.of_str(line))?

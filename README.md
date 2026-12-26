@@ -12,7 +12,7 @@ The agent can run any command as you, so keep the link private. `test/agent.sh`,
   does not come up gives way to the one before it.
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing.
 - `agent/` answers one session in a process of its own and writes every event to that session's `log.jsonl`.
-  A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in `images/` next to it.
+  An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in `images/` next to it.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
@@ -41,10 +41,11 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | terminals | part: terminals next to the chat that outlive restarts and crashes of Roam, which the person and the agent both use, with a row of keys on a phone. Missing: mouse clicks in programs, terminals of other computers |
 | ports, ssh, shell-env, secrets | no |
 | model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
-| subagents, agent-to-agent, context, mentions, search, mcp, debug, docs | no |
+| subagents, agent-to-agent | no plugin of its own, but a plugin can start sessions that belong to another one and wait for them, so the agent can build it |
+| context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |
 | plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Left out on purpose: plugins from npm, several people with different rights, other computers, and versions of what one plugin gives another |
-| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. Missing: tools that sleep until something happens, several conversations in one session |
+| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. Missing: branches of one conversation, and shortening a long one |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |
 

@@ -12,6 +12,7 @@ pub fn tools() -> Vec<ai.Tool> {
         ai.Tool { name: "write", description: "Write a text file, replacing it if it exists.", schema: object("\"path\":$text,\"content\":$text", "\"path\",\"content\"") },
         ai.Tool { name: "edit", description: "Replace one exact piece of text in a file. The old text must occur exactly once.", schema: object("\"path\":$text,\"old\":$text,\"new\":$text", "\"path\",\"old\",\"new\"") },
         ai.Tool { name: "bash", description: "Run a shell command and return its output.", schema: object("\"command\":$text", "\"command\"") },
+        ai.Tool { name: "wait", description: "Do nothing for some seconds, up to a year, and then go on: to look at something again later, or to do something at a certain time (`date` in bash says what time it is now). Nothing runs meanwhile, so a long wait costs nothing, and it outlives restarts. The person sees `reason`, a few words such as \"to look at the build again\". When they write, you are woken early.", schema: object("\"seconds\":{\"type\":\"integer\"},\"reason\":$text", "\"seconds\",\"reason\"") },
         ai.Tool { name: "models", description: "List the image or classifier models you may use, by provider. `query` narrows the list by the starts of words in a provider's or model's name.", schema: object("\"type\":{\"type\":\"string\",\"enum\":[\"image\",\"classifier\"]},\"query\":$text", "\"type\"") },
         ai.Tool { name: "classify", description: "Ask a classifier model questions about `state`, any JSON object, and about pictures (paths; only for a model whose input has image). One call answers all questions. Each question has an id and a `type`: `bool` with criteria {\"true\": meaning, \"false\": meaning}, `choice` with criteria {label: meaning}, or `score` with criteria [lowest level, ..., highest level]. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each.", schema: object("$model,\"state\":{\"type\":\"object\"},$images,\"questions\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\",\"enum\":[\"bool\",\"choice\",\"score\"]},\"instructions\":$text,\"criteria\":{\"type\":[\"object\",\"array\"]}},\"required\":[\"type\",\"instructions\",\"criteria\"]}}", "\"provider\",\"model\",\"state\",\"questions\"") },
         ai.Tool { name: "generate_images", description: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. `images` are paths of pictures to change or to take ideas from (only for a model whose input has image). `aspectRatio` is like 16:9, `size` is 1K, 2K or 4K, and `name` names the files. It costs money and can take minutes.", schema: object("$model,\"prompt\":$text,$images,\"aspectRatio\":$text,\"size\":$text,\"name\":$text", "\"provider\",\"model\",\"prompt\"") },
@@ -26,12 +27,20 @@ priv fn add_from_person(events: [Event], mut sent: u64, end: u64, mut out: Vec<a
     }
 }
 
+priv fn place(calls: [ai.Block], id: str) -> u64 {
+    let i: u64 = 0
+    while i < calls.len() && calls[i].id != id { i += 1 }
+    i
+}
+
 /// The conversation in the order the model saw it, not the order things were written to the log.
 pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs } {
     let out: Vec<ai.Message> = []
     let sent: u64 = 0
+    let calls: Vec<ai.Block> = []
     for e in events {
         if e.kind == "assistant" {
+            calls = e.blocks.clone()
             add_from_person(events, mut sent, e.seen, mut out)
             out.push(ai.Message { role: "assistant", blocks: e.blocks.clone(), api: e.api.clone(), provider: e.provider.clone(), model: e.model.clone(), stop: e.stop.clone() })
         } else if e.kind == "result" {
@@ -39,20 +48,27 @@ pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs
             // The model sees what it asked to read. Pictures it made are only named, because seeing them costs tokens too.
             if e.tool == "read" { for file in e.images { if (try picture("$dir/images/$file")) is .Ok(.Some(b)) { blocks.push(b.clone()) } } }
             out.push(ai.Message { role: "result", call_id: e.call_id.clone(), tool: e.tool.clone(), failed: e.failed, blocks })
+            // One that waited can be done after a later one, but the model wants them in the order of its calls.
+            let at = out.len() - 1
+            while at > 0 && out[at - 1].role == "result" && place(calls, out[at - 1].call_id) > place(calls, out[at].call_id) {
+                out.swap(at - 1, at)
+                at -= 1
+            }
         }
     }
     add_from_person(events, mut sent, events.len(), mut out)
     out
 }
 
-test "a message sent during a reply goes after it" {
+test "a message sent during a reply goes after it, and results are in the order of their calls" {
     let log: Vec<Event> = [
         Event { kind: "user", text: "hi" },
         Event { kind: "user", text: "and?" },
-        Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a" }] },
+        Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a" }, ai.Block { kind: "call", id: "b" }] },
+        Event { kind: "result", call_id: "b", text: "2" },
         Event { kind: "result", call_id: "a", text: "1" },
     ]
     let got: Vec<str> = []
     provide { std.sys.MemFs } { for m in messages(log, "/s") { got.push("${m.role} ${m.blocks[0].text}") } }
-    assert std.text.join(got, ",") == "user hi,assistant ,result 1,user and?"
+    assert std.text.join(got, ",") == "user hi,assistant ,result 1,result 2,user and?"
 }

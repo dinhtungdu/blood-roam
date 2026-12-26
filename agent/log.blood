@@ -2,8 +2,9 @@
 /// The server and the page both read a session from this file.
 namespace agent
 
-/// `kind` is start, model, user, delta, thinking, assistant, call, result, retry, resumed, error, stopped or done.
+/// `kind` is start, model, user, delta, thinking, assistant, call, waiting, signal, result, retry, resumed, error, stopped or done.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
+/// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
 @derive(std.Json)
@@ -15,6 +16,8 @@ pub struct Event {
     @std.Json(omit_empty: true) pub call_id: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
     pub failed: bool = false
+    @std.Json(omit_empty: true) pub wake: str = ""
+    @std.Json(omit_empty: true) pub waits: Option<Waits> = Option.None
     /// For a result: the pictures it made or read, as file names in the session's `images` folder.
     @std.Json(omit_empty: true) pub images: Vec<str> = []
     /// For a reply: how many events the model had been given. Messages after that are still unanswered.
@@ -83,7 +86,7 @@ pub fn needs_reply(events: [Event]) -> bool {
 }
 
 /// Whether an agent that ended now would leave something undone.
-pub fn unfinished(events: [Event]) -> bool {
+priv fn unfinished(events: [Event]) -> bool {
     let out = false
     for e in events { if e.kind != "model" { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
     out
@@ -91,7 +94,7 @@ pub fn unfinished(events: [Event]) -> bool {
 
 /// How often the agent was cut off without getting any further. None when nothing was cut off.
 priv fn cut_off(events: [Event]) -> Option<u64> {
-    if !unfinished(events) { return .None }
+    if !unfinished(events) || all_wait(open_calls(events)) { return .None }
     let began = false
     let again: u64 = 0
     for e in events {
@@ -101,7 +104,7 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
                 again = 0
             }
             "resumed" => again += 1
-            "user" | "model" => ()
+            "user" | "model" | "signal" => ()
             "delta" | "thinking" | "retry" => began = true
             _ => {
                 began = true
@@ -110,16 +113,6 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
         }
     }
     if began { .Some(again) } else { .None }
-}
-
-/// The calls of the last reply that have no result yet.
-priv fn open_calls(events: [Event]) -> Vec<ai.Block> {
-    let out: Vec<ai.Block> = []
-    for e in events {
-        if e.kind == "assistant" { out = e.blocks.filter { b => b.kind == "call" } }
-        if e.kind == "result" { out.retain { b => b.id != e.call_id } }
-    }
-    out
 }
 
 test "an agent that was cut off is told from one that only starts" {
@@ -131,7 +124,7 @@ test "an agent that was cut off is told from one that only starts" {
     assert cut_off([user.clone(), Event { kind: "delta" }, Event { kind: "resumed" }]) == .Some(1)
     assert cut_off([user.clone(), Event { kind: "resumed" }, reply.clone()]) == .Some(0)
     let open = open_calls([user.clone(), reply.clone(), Event { kind: "call", call_id: "1" }, done])
-    assert open.len() == 1 && open[0].id == "2"
+    assert open.len() == 1 && open[0].call.id == "2"
 }
 
 test "a message sent while the model was answering still needs a reply" {

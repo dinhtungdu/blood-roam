@@ -141,6 +141,41 @@ want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
 want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
 
+# An agent that waits, helpers in sessions of their own, and a tool that needs a yes.
+bin/plugin new helper 2> /dev/null; rm -r "$work/data/plugins/helper/page"
+rm "$work/data/plugins/helper/server/helper.blood"; cp test/helper.blood "$work/data/plugins/helper/server/"
+bin/plugin apply helper 2> "$work/applied" || { echo "FAIL: the helper"; cat "$work/applied"; exit 1; }
+helpers() { me $url/api/sessions | jq -r --arg id "$id" '.[] | select(.parent==$id).id'; }
+running() { pgrep -fc "bin/agent $work/data/sessions" || true; }
+say 'RUN {"name":"wait","input":{"seconds":6,"reason":"for a test"}}'
+sleep 2; want "$(log | tail -1)" '"waiting"' "the agent waits"; want "$(running)" 0 "and no program runs meanwhile"
+kill $server; wait $server 2>/dev/null || true; bin/server $port 2>> "$work/err" & server=$!
+sleep 7; want "$(log)" "The time is up" "a wait outlives a restart"; want "$(log | tail -1)" done "and then the agent goes on"
+say $'RUN {"name":"helper","input":{"task":"RUN {\\"name\\":\\"bash\\",\\"input\\":{\\"command\\":\\"sleep 2; echo first\\"}}"}}\nRUN {"name":"helper","input":{"task":"second"}}'
+sleep 1.5; say 'a word meanwhile'
+sleep 9
+want "$(helpers | wc -l)" 2 "each call has one helper"
+want "$(results)" "Done: second" "a helper's answer"; want "$(results)" "'text': 'first, seen'" "and the other's, which ran at the same time"
+want "$(log | tail -1)" done "the agent goes on after its helpers"
+want "$(me -X POST $url/api/ask/helper/ended)" '"how":"done","text":"Done: second' "plugins hear that a session is done"
+say 'RUN {"name":"helper","input":{"task":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 81\"}}"}}'
+sleep 4; pgrep -f '^sleep 81' > /dev/null || { echo "FAIL: the helper did not start"; exit 1; }
+me -X POST $url/api/sessions/$id/stop; sleep 0.5
+if pgrep -f '^sleep 81'; then echo "FAIL: Stop left a helper running"; exit 1; fi
+want "$(log | tail -1)" stopped "nothing wakes a stopped agent"
+decide() { me -X POST -d "$1" $url/api/ask/helper/decide; }
+say 'RUN {"name":"bash","input":{"command":"echo careful"}}'
+sleep 2; want "$(log | tail -1)" '"text":"for a yes"' "a hook lets a tool wait"
+pkill -KILL -f "serve $work/data/run/helper.sock"; sleep 2
+want "$(log | tail -1)" '"text":"for a yes"' "and it waits on while the plugin starts again"
+me -X POST $url/api/sessions/$id/stop
+for yes in true false; do
+  say 'RUN {"name":"bash","input":{"command":"echo careful"}}'; sleep 2; decide $yes > /dev/null; sleep 3
+  want "$(results | tail -1)" "$([ $yes = true ] && echo '"text":"careful, seen"' || echo 'the person said no, seen')" "the answer $yes counts"
+done
+want "$(decide true)" "nobody waits for that" "an answer that comes too late"
+want "$(running)" 0 "no agent is left"
+
 # A plugin with tables and jobs. What it was doing goes on after a crash, and is kept once.
 mkdir -p "$work/data/plugins/ledger/server"; cp test/ledger/* "$work/data/plugins/ledger/server/"
 bin/plugin apply ledger 2> "$work/applied" || { echo "FAIL: the ledger"; cat "$work/applied"; exit 1; }

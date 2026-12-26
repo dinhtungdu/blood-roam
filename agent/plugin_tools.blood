@@ -4,11 +4,11 @@ namespace agent
 struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, before: Vec<str>, after: Vec<str> }
 
 /// Tools that may run twice, because running them changes nothing.
-const SAFE: [str; 3] = ["read", "models", "classify"]
+const SAFE: [str; 4] = ["read", "models", "classify", "wait"]
 
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
-priv fn ask_plugin(s: Settings, name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
-    plugin.ask(ai.data_dir(), name, host.Call { method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session() }, 600) catch {
+priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
+    plugin.ask(ai.data_dir(), name, host.Call { method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
         host.Refused { message } => fail ToolFailed { message: message.clone() }
     }
 }
@@ -31,7 +31,7 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
         }
         let words = about.prompt.clone()
         // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.
-        if about.hooks.contains("prompt") { words = ask_plugin(s, name, "prompt", "null") ?? "" }
+        if about.hooks.contains("prompt") { words = ask_plugin(s, name, "prompt", "null", Open { call: ai.Block { kind: "" } }) ?? "" }
         if !words.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n$words") }
         if about.hooks.contains("before_tool") { out.before.push(name.clone()) }
         if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
@@ -39,28 +39,46 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
     out
 }
 
-priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall) -> roam.Hooked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
-    std.json.decode<roam.Hooked>(ask_plugin(s, name, method, std.json.encode(about))?) ?? roam.Hooked {}
+priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall, o: Open) -> roam.Hooked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
+    std.json.decode<roam.Hooked>(ask_plugin(s, name, method, std.json.encode(about), o)?) ?? roam.Hooked {}
 }
 
-/// Runs a tool between the hooks of the plugins. The answer still lacks the call it belongs to.
-priv fn run_call(s: Settings, added: Added, c: ai.Block) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
-    let now = roam.ToolCall { tool: c.name.clone(), input: std.json.Value.parse(c.input) ?? std.json.Value.Null }
+/// Runs a tool between the hooks of the plugins, or lets it go on after it waited. The answer still lacks the call it belongs to.
+priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let c = o.call.clone()
+    let new = Open { call: c.clone() }
+    let kept = o.waits.clone() ?? Waits {}
+    // The hooks before a tool are asked until all let it through, and then never again for this call.
+    let let_through = !o.wake.is_empty() && kept.gate.is_empty()
+    let input = if let_through { kept.input.clone() } else { "" }
+    let now = roam.ToolCall { tool: c.name.clone(), input: std.json.Value.parse(if input.is_empty() { c.input.clone() } else { input.clone() }) ?? std.json.Value.Null }
     let out = try {
-        for name in added.before {
-            let said = ask_hook(s, name, "before_tool", now)?
+        if !let_through { for name in added.before {
+            let said = ask_hook(s, name, "before_tool", now, if name == kept.gate { o } else { new })?
             if !said.refuse.is_empty() { fail ToolFailed { message: said.refuse.clone() } }
-            if said.input is .Some(input) { now.input = input.clone() }
-        }
-        call_tool(s, added.owners, c.name, now.input.encode())?
+            if said.wait is .Some(w) {
+                let out = waiting(w)
+                out.waits = .Some(Waits { until: w.until, state: w.state.clone(), gate: name.clone() })
+                return out
+            }
+            if said.input is .Some(changed) {
+                now.input = changed.clone()
+                input = changed.encode()
+            }
+        } }
+        call_tool(s, added.owners, c.name, now.input.encode(), if let_through { o } else { new })?
     } catch {
         ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
         _ => ?
     }
+    if out.waits is .Some(w) {
+        out.waits = .Some(Waits { until: w.until, state: w.state.clone(), input })
+        return out
+    }
     for name in added.after {
         now.text = out.text.clone()
         now.failed = out.failed
-        let said = ask_hook(s, name, "after_tool", now) ?? roam.Hooked {}
+        let said = ask_hook(s, name, "after_tool", now, new) ?? roam.Hooked {}
         if said.text is .Some(text) { out.text = text.clone() }
     }
     out

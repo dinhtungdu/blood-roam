@@ -47,7 +47,14 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, model: s.model, level: s.level, busy: s.busy }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy }
+
+// A time on the person's own clock, with the day when it isn't today.
+function clock(ms) {
+  const at = new Date(ms)
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  return at.toDateString() === new Date().toDateString() ? time : `${at.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`
+}
 
 // Puts one event of the log into the session's items. `changed` collects the data that must be drawn again.
 function take(s, e, changed) {
@@ -78,7 +85,7 @@ function take(s, e, changed) {
     for (const b of e.blocks ?? []) {
       if (b.kind === "text" && b.text.trim()) add({ kind: "reply", text: b.text })
       if (b.kind === "thinking" && b.text.trim()) add({ kind: "thinking", text: b.text })
-      if (b.kind === "call") s.calls.set(b.id, add({ kind: "tool", tool: b.name, input: JSON.parse(b.input), live: true }))
+      if (b.kind === "call") s.calls.set(b.id, add({ kind: "tool", tool: b.name, call: b.id, input: JSON.parse(b.input), live: true }))
     }
   } else if (e.kind === "model") {
     s.model = e.model
@@ -87,16 +94,22 @@ function take(s, e, changed) {
     dropPieces()
     s.busy = true
     add({ kind: "note", text: e.text || "The agent was cut off and goes on from here" })
+  } else if (e.kind === "waiting" || e.kind === "call") {
+    const item = s.calls.get(e.call_id)
+    const waits = e.kind === "waiting" ? [e.text, e.waits.until && `until ${clock(e.waits.until)}`].filter(Boolean).join(", ") || "for something to happen" : ""
+    if (!item || (item.waits ?? "") === waits) return
+    changed[`item/${item.key}`] = Object.assign(item, { waits })
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return
-    Object.assign(item, { live: false, text: e.text ?? "", failed: e.failed, images: e.images ?? [] })
+    Object.assign(item, { live: false, waits: "", text: e.text ?? "", failed: e.failed, images: e.images ?? [] })
     changed[`item/${item.key}`] = item
   } else if (e.kind === "error" || e.kind === "stopped") {
     s.busy = false
     for (const item of s.items) {
       if (!item.live) continue
       item.live = false
+      item.waits = ""
       if (item.kind === "tool") Object.assign(item, { failed: true, text: "Stopped" })
       changed[`item/${item.key}`] = item
     }

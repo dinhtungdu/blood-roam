@@ -17,6 +17,13 @@ pub struct Call {
     pub input: str = ""
     pub cwd: str = ""
     pub session: str = ""
+    /// A tool call's id. With the session, it says where `host.signal` goes.
+    pub call: str = ""
+    /// Why a tool that answered `host.wait` is asked again: time, signal or message (the person wrote something). Empty the first time.
+    pub wake: str = ""
+    /// The signal, and the `state` it waited with. Both are JSON.
+    pub value: str = "null"
+    pub state: str = "null"
 }
 
 @derive(std.Json)

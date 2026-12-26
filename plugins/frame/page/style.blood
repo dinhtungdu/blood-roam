@@ -51,6 +51,7 @@ th.end, td.end { text-align: end }
 pre { margin: 6px 0 0; padding: 10px 12px; background: var(--soft); border-radius: 8px; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; max-height: 320px; overflow: auto }
 .pictures { display: flex; flex-wrap: wrap; gap: 8px }
 .pictures img { display: block; max-width: 100%; max-height: 420px; border-radius: 10px }
+.helper { display: block; width: fit-content; margin: -6px 0 14px 18px; padding: 4px 0; color: inherit }
 details .pictures { margin-top: 6px }
 details .pictures img { max-height: 200px }
 .composer { display: flex; gap: 8px; align-items: end; padding: 12px max(16px, calc(50% - 380px)) }

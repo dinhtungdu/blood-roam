@@ -33,6 +33,9 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | an app with a lot of data, or one to search in | tables on the server side |
 | something that takes long, with its progress on the page | a job on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
+| you to do something later or again and again, in this chat | nothing: use your `wait` tool |
+| a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
+| helpers that work next to you, or an app that has an agent do something | a session started by the server side |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
 
@@ -180,7 +183,8 @@ It is one program that stays up, and starts in `plugin-data/NAME`. `plugin new` 
 What the layer makes with `let` is opened in order before the first call, and what it closes with `defer` is closed in reverse after the last one: a file, a program, a connection.
 A `let` takes one plain function call, so give it a function of its own, as `open_lines()` in the starter.
 
-`main` is always the same: `host.run(about()) { provide { Mine } { host.serve()? } }?`. Every service the layer needs, such as `std.sys.Clock`, is named in its `needs`.
+`main` is always the same: `host.run(about()) { provide { Mine } { host.serve()? } }?`. Every service the layer needs, such as `std.sys.Clock`, is named in its `needs`. A function of your own names what it uses too, as in
+`fn begin(c: host.Call) -> str needs { std.sys.Fs } fails { host.Refused }`, and a call to one that can fail ends in `?`.
 
 **What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.
 Inside `lines.with { mut all => ... }` read or change it, and `host.save("lines", all)?` keeps it. Give new fields a default, so older data still opens. A `?` in there leaves the whole function.
@@ -271,6 +275,43 @@ After five crashes without progress it is given up. A `finish` that fails is tri
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
+
+### A tool that waits
+
+A tool can wait for days without a program running: for a time, for something from outside, or for the person. It answers `host.wait(...)`, and is asked again with the same input once there is a reason:
+
+```blood
+if c.method == "ask_person" {
+    // The signal is the JSON that `answer` below was given.
+    if c.wake == "signal" { return c.value.clone() }
+    return host.wait(roam.Wait { text: "for your answer" })
+}
+if c.method == "answer" {
+    let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a session, a call and a text" }
+    host.signal(a.session, a.call, roam.json(a.text).encode())?
+    return "null"
+}
+```
+
+- `c.wake` is empty the first time, then `signal`, `time` (the `until` of the wait is there, in milliseconds) or `message` (the person wrote something, which you read once every tool has answered).
+  Handle each: on `message`, answer what there is so far, or wait on.
+- `c.session` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.session` and `item.call`, and `item.waits` isn't empty while the tool waits.
+- `host.signal(session, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
+- `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
+- The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
+
+### Sessions of its own
+
+A server side can start sessions, each with an agent of its own that has all the tools. The layer needs `std.sys.Clock` and `std.sys.Fs`.
+
+- `host.begin_session(host.Begin { text })?` starts one and answers its id. `text` is all its agent knows, so say everything it needs. It needs a `cwd` or a `parent`. `title`, `model` ("provider/model") and `level` can be left out.
+- With `parent: c.session` it belongs to that session: it gets its folder and model, stops when it is stopped, and isn't in the sidebar. With `call: c.call` as well, the chat links to it under that tool call, and that call gets a signal when it is done: a `host.SessionNow`, with `how` (done, failed or stopped) and `text`, its last reply.
+  A call that starts several gives each a `key`. The same call and key never start a second one, so such a tool can be `safe: true`.
+- `host.say(session, text)?` sends it a message, as the person does. `host.session_now(session)?` says how it does, with its last reply. `host.session(session)?` has its title, folder and parent. `host.stop_session(session)?` stops it, and needs `std.sys.Process`.
+- `hears: ["roam/settled"]` is told of every session that has nothing left to do, with a `host.SessionNow` as the value.
+
+So a tool that has a helper do something is: start a session with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
+A helper has the same tools, so it could start helpers too. To forbid that, refuse when `host.session(c.session)?.parent` isn't empty.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 

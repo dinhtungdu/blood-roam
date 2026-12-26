@@ -1,0 +1,60 @@
+/// A plugin for the tests: a tool that has another agent do something, and a hook that asks before a careful command.
+namespace helper.server
+
+@derive(std.Json)
+struct Task { pub task: str }
+
+/// What the hook keeps for the page: the call that waits for a yes or a no.
+@derive(std.Json)
+struct Asked { pub session: str = "", pub call: str = "" }
+
+fn about() -> roam.About {
+    let schema = std.json.Value.parse(r#"{"type":"object","properties":{"task":{"type":"string"}},"required":["task"]}"#) ?? std.json.Value.Null
+    roam.About { tools: [roam.Tool { name: "helper", description: "Have a helper do a task.", schema, safe: true }], hooks: ["before_tool"], hears: ["roam/settled"] }
+}
+
+fn open_asked() -> std.sync.Mutex<Asked> { std.sync.Mutex.new(Asked {}) }
+
+layer Helper: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
+    let asked: std.sync.Mutex<Asked> = open_asked()
+    let ended: std.sync.Mutex<str> = std.sync.Mutex.new("")
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "helper" {
+            if c.wake == "signal" { return (std.json.decode<host.SessionNow>(c.value) ?? fail host.Refused { message: "that is not an end" }).text.clone() }
+            if c.wake.is_empty() {
+                let t = std.json.decode<Task>(c.input) ?? fail host.Refused { message: "a task is needed" }
+                let _ = host.begin_session(host.Begin { text: t.task.clone(), parent: c.session.clone(), call: c.call.clone() })?
+            }
+            return host.wait(roam.Wait { text: "for a helper" })
+        }
+        if c.method == "before_tool" {
+            let out = roam.Hooked {}
+            if c.wake == "signal" { if c.value != "true" { out.refuse = "the person said no" } } else if c.input.contains("careful") {
+                asked.with { mut a =>
+                    a.session = c.session.clone()
+                    a.call = c.call.clone()
+                }
+                out.wait = .Some(roam.Wait { text: "for a yes" })
+            }
+            return std.json.encode(out)
+        }
+        if c.method == "decide" {
+            let a = asked.with { mut a => a.clone() }
+            host.signal(a.session, a.call, c.input)?
+            return "null"
+        }
+        if c.method == "heard" {
+            ended.with { mut all => all.push("${c.input}\n") }
+            return "null"
+        }
+        if c.method == "now" { return std.json.encode(host.session_now(std.json.decode<str>(c.input) ?? "")?) }
+        ended.with { mut all => all.clone() }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Helper } { host.serve()? } }? }
+}

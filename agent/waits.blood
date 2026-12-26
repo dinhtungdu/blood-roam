@@ -1,0 +1,164 @@
+/// Tool calls that wait: for a time, for a signal, or for the person.
+///
+/// A tool that isn't done says so, and that goes in the log as a waiting event. When all that is left to do waits, the agent ends,
+/// so nothing runs meanwhile and a restart changes nothing. The server starts an agent again when it is time or something comes in.
+namespace agent
+
+/// What a call waits for, in a waiting event.
+/// `gate` is the plugin whose hook made it wait before the tool ran. `input` is what the tool got, when a hook had changed it.
+@derive(std.Json)
+pub struct Waits {
+    pub until: i64 = 0
+    pub state: std.json.Value = std.json.Value.Null
+    @std.Json(omit_empty: true) pub gate: str = ""
+    @std.Json(omit_empty: true) pub input: str = ""
+}
+
+/// Where a call without a result stands. It is running when an agent began or woke it and it didn't say more: then that agent was cut off.
+struct Open {
+    call: ai.Block
+    began: bool = false
+    running: bool = false
+    waits: Option<Waits> = Option.None
+    /// Why it was woken last, with the signal.
+    wake: str = ""
+    value: str = "null"
+    /// The signals that came for it, and how many of them it got.
+    signals: Vec<str> = []
+    used: u64 = 0
+    /// A message of the person after this event is new to it.
+    since: u64 = 0
+}
+
+/// The calls of the last reply that have no result yet. A stop or an error ends them all.
+priv fn open_calls(events: [Event]) -> Vec<Open> {
+    let out: Vec<Open> = []
+    let i: u64 = 0
+    for e in events {
+        match e.kind {
+            "assistant" => {
+                out = []
+                for b in e.blocks { if b.kind == "call" { out.push(Open { call: b.clone(), since: e.seen }) } }
+            }
+            "stopped" | "error" => out = []
+            "result" => out.retain { o => o.call.id != e.call_id }
+            "call" | "waiting" | "signal" => {
+                let at: u64 = 0
+                while at < out.len() && out[at].call.id != e.call_id { at += 1 }
+                if at < out.len() {
+                    if e.kind == "signal" { out[at].signals.push(e.text.clone()) } else {
+                        out[at].running = e.kind == "call"
+                        if e.kind == "waiting" { out[at].waits = e.waits.clone() } else {
+                            out[at].began = true
+                            out[at].wake = e.wake.clone()
+                            out[at].value = if e.wake == "signal" { e.text.clone() } else { "null" }
+                            if e.wake == "signal" { out[at].used += 1 }
+                            if e.wake == "message" { out[at].since = i }
+                        }
+                    }
+                }
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether nothing is left to do but wait.
+priv fn all_wait(open: [Open]) -> bool {
+    for o in open { if !o.began || o.running { return false } }
+    !open.is_empty()
+}
+
+/// Why a waiting call goes on now, and the signal it gets. None when it still waits.
+priv fn woken(o: Open, events: [Event], now: i64) -> Option<(str, str)> {
+    if o.signals.len() > o.used { return .Some(("signal", o.signals[o.used].clone())) }
+    if o.waits is .Some(w) { if w.until > 0 && now >= w.until { return .Some(("time", "null")) } }
+    let i: u64 = 0
+    for e in events {
+        if e.kind == "user" && i >= o.since { return .Some(("message", "null")) }
+        i += 1
+    }
+    .None
+}
+
+/// The calls that can run now, each with why.
+priv fn ready(events: [Event], now: i64) -> Vec<Open> {
+    let out: Vec<Open> = []
+    let open = open_calls(events)
+    for o in mut open {
+        if o.began && !o.running {
+            let (wake, value) = woken(o, events, now) ?? continue
+            o.wake = wake
+            o.value = value
+        }
+        out.push(o.clone())
+    }
+    out
+}
+
+/// Whether an agent that ends now would leave something it could do.
+priv fn has_more(events: [Event], now: i64) -> bool {
+    if open_calls(events).is_empty() { unfinished(events) && needs_reply(events) } else { !ready(events, now).is_empty() }
+}
+
+/// When the first of the waiting calls goes on by itself. Far away when only a signal or a message can wake them.
+priv fn first_time(open: [Open]) -> i64 {
+    let out: i64 = 9_999_999_999_999
+    for o in open { if o.waits is .Some(w) { if w.until > 0 && w.until < out { out = w.until } } }
+    out
+}
+
+priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.clone(), waits: .Some(Waits { until: w.until, state: w.state.clone() }) } }
+
+@derive(std.Json)
+struct WaitArgs { pub seconds: i64, pub reason: str }
+
+const LONGEST_WAIT: i64 = 366 * 24 * 3600
+
+priv fn clock_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// The `wait` tool. The date comes from the system, so it is in the person's time zone.
+priv fn wait_tool(a: WaitArgs, o: Open) -> Event needs { std.sys.Clock, std.sys.Process } fails { ToolFailed } {
+    if o.wake.is_empty() {
+        if a.seconds < 1 || a.seconds > LONGEST_WAIT { fail ToolFailed { message: "seconds must be from 1 to $LONGEST_WAIT" } }
+        return waiting(roam.Wait { until: clock_now() + a.seconds * 1000 })
+    }
+    let date = match (try std.sys.Process.run_status(std.sys.command("date"))) { .Ok(out) => out.stdout.trim().clone(), .Err(_) => "" }
+    let until = match o.waits { .Some(w) => w.until, .None => 0 }
+    let left = (until - clock_now()) / 1000
+    let text = if left > 0 { "The person wrote something, so you were woken with $left seconds left. Answer them first. Then wait for the rest if it still makes sense." } else { "The time is up." }
+    Event { kind: "result", text: "$text It is now $date." }
+}
+
+test "a call goes on when it is time, when a signal comes, or when the person writes" {
+    let call = ai.Block { kind: "call", id: "1" }
+    let log: Vec<Event> = [
+        Event { kind: "user", text: "a" },
+        Event { kind: "assistant", seen: 1, blocks: [call] },
+        Event { kind: "call", call_id: "1" },
+        Event { kind: "waiting", call_id: "1", waits: .Some(Waits { until: 50 }) },
+    ]
+    assert all_wait(open_calls(log)) && !has_more(log, 49) && first_time(open_calls(log)) == 50
+    assert ready(log, 50)[0].wake == "time" && cut_off(log).is_none()
+    let wrote = log.clone()
+    wrote.push(Event { kind: "user", text: "still there?" })
+    assert ready(wrote, 1)[0].wake == "message"
+    // Once it knows of a message it waits on, and only a newer one wakes it.
+    wrote.push(Event { kind: "call", call_id: "1", wake: "message" })
+    assert cut_off(wrote) == .Some(0)
+    wrote.push(Event { kind: "waiting", call_id: "1", waits: .Some(Waits {}) })
+    assert !has_more(wrote, 1000)
+    wrote.push(Event { kind: "user", text: "hello?" })
+    assert has_more(wrote, 1)
+    // Signals come one by one, also when they were early.
+    let told = log.clone()
+    for text in ["1", "2"] { told.push(Event { kind: "signal", call_id: "1", text: text.clone() }) }
+    assert ready(told, 1)[0].value == "1"
+    told.push(Event { kind: "call", call_id: "1", wake: "signal", text: "1" })
+    told.push(Event { kind: "waiting", call_id: "1", waits: .Some(Waits {}) })
+    assert ready(told, 1)[0].value == "2"
+    told.push(Event { kind: "stopped" })
+    assert !has_more(told, 1000) && open_calls(told).is_empty()
+}

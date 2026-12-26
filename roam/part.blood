@@ -62,6 +62,12 @@ pub struct Job { pub name: str, pub safe: bool = false, pub most: u64 = 0 }
 @derive(std.Json)
 pub struct Add { pub to: str, pub value: std.json.Value }
 
+/// What a tool waits for when it isn't done yet, or a hook before the tool runs. A server side answers it with `host.wait`.
+/// `text` says it to the person after the word "waiting", as in "for the build". `until` is the time in milliseconds at which it goes on, 0 for none.
+/// A signal or a message of the person wakes it earlier. `state` is what it wants to know then.
+@derive(std.Json)
+pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null }
+
 /// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool" and "after_tool".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
@@ -73,12 +79,14 @@ pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: V
 pub struct ToolCall { pub tool: str, pub input: std.json.Value, pub text: str = "", pub failed: bool = false }
 
 /// What they answer. Nothing in it means: go on as it is.
+/// With `wait` the tool doesn't run yet, and the hook is asked again later, as a tool that waits is.
 /// With `refuse` the tool doesn't run, and the agent reads why. `input` changes what the tool gets, and `text` what the agent reads of its answer.
 @derive(std.Json)
 pub struct Hooked {
     @std.Json(omit_empty: true) pub refuse: str = ""
     @std.Json(omit_empty: true) pub input: Option<std.json.Value> = Option.None
     @std.Json(omit_empty: true) pub text: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub wait: Option<Wait> = Option.None
 }
 
 @derive(std.Json)
