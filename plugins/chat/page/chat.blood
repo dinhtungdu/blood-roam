@@ -50,19 +50,11 @@ ${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}
 
 /// What a tool call is about, in a few words.
 fn summary(item: roam.Item) -> str {
-    let get = field(item.input, "model")
-    match item.tool {
-        "models" => "List ${field(item.input, "type")} models"
-        "wait" => "Wait ${field(item.input, "reason")}"
-        "classify" => "Classify with $get"
-        "generate_images" => "Generate images with $get"
-        _ => {
-            let about = field(item.input, "command")
-            if about.is_empty() { about = field(item.input, "path") }
-            let all = "${item.tool} $about"
-            all[0..all.floor_char_boundary(if all.len() > 160 { 160 } else { all.len() })].clone()
-        }
-    }
+    if item.tool == "wait" { return "Wait ${field(item.input, "reason")}" }
+    let about = ""
+    for name in ["command", "path", "model", "type", "task", "prompt", "query", "text", "name"] { if about.is_empty() { about = field(item.input, name) } }
+    let all = "${item.tool.replace("_", " ")} $about"
+    all[0..all.floor_char_boundary(if all.len() > 160 { 160 } else { all.len() })].clone()
 }
 
 fn field(input: std.json.Value, name: str) -> str {

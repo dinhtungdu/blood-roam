@@ -94,7 +94,7 @@ priv fn run_calls(s: Settings, log: str, added: Added, calls: [Open]) needs { st
     for o in calls {
         // One that runs again after it was cut off is written down already.
         if !o.running { append(log, Event { kind: "call", call_id: o.call.id.clone(), tool: o.call.name.clone(), wake: o.wake.clone(), text: if o.wake == "signal" { o.value.clone() } else { "" } })? }
-        let out = run_call(s, added, o)?
+        let out = run_call(s, added, o)
         out.call_id = o.call.id.clone()
         out.tool = o.call.name.clone()
         append(log, out)?

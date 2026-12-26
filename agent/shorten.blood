@@ -229,7 +229,7 @@ priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, 
     .Done
 }
 
-fn said(all: [ai.Message]) -> str {
+priv fn said(all: [ai.Message]) -> str {
     let out = ""
     for m in all { out.push("${m.role} ${m.blocks[0].text[0..m.blocks[0].text.floor_char_boundary(12)]},") }
     out

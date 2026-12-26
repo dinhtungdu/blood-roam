@@ -4,7 +4,7 @@ namespace agent
 struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
 
 /// Tools that may run twice, because running them changes nothing.
-const SAFE: [str; 4] = ["read", "models", "classify", "wait"]
+const SAFE: [str; 2] = ["read", "wait"]
 
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
 priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
@@ -45,7 +45,7 @@ priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall, o: O
 }
 
 /// Runs a tool between the hooks of the plugins, or lets it go on after it waited. The answer still lacks the call it belongs to.
-priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
     let c = o.call.clone()
     let new = Open { call: c.clone() }
     let kept = o.waits.clone() ?? Waits {}
@@ -70,7 +70,6 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
         call_tool(s, added.owners, c.name, now.input.encode(), if let_through { o } else { new })?
     } catch {
         ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
-        _ => ?
     }
     if out.waits is .Some(w) {
         out.waits = .Some(Waits { until: w.until, state: w.state.clone(), input })

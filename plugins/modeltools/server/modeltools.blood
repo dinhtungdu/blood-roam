@@ -1,0 +1,188 @@
+/// The agent's tools that use other models: `models` lists them, `classify` asks one questions and `generate_images` makes pictures.
+namespace modeltools.server
+
+@derive(std.Json)
+struct ListArgs { @std.Json(rename: "type") pub kind: str, pub query: str = "" }
+
+@derive(std.Json)
+struct ClassifyArgs { pub provider: str, pub model: str, pub state: std.json.Value, pub questions: std.json.Value, pub images: Vec<str> = [] }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DrawArgs { pub provider: str, pub model: str, pub prompt: str, pub images: Vec<str> = [], pub aspect_ratio: str = "", pub size: str = "", pub name: str = "image" }
+
+@derive(std.Json)
+struct FoundModel { pub model: str, pub name: str, pub input: Vec<str>, @std.Json(omit_empty: true) pub output: Vec<str> }
+
+@derive(std.Json)
+struct FoundProvider { pub provider: str, pub models: Vec<FoundModel> }
+
+@derive(std.Json)
+struct MadePictures { pub images: Vec<str>, @std.Json(omit_empty: true) pub text: str }
+
+priv fn letters(s: str) -> Vec<str> {
+    let out = ""
+    for b in std.bytes.of_str(std.text.ascii_lower_str(s)) { out.push(if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { std.bytes.to_str([b]) ?? " " } else { " " }) }
+    std.text.split_whitespace(out)
+}
+
+/// Whether every word asked for starts a word of `text`.
+priv fn matches(asked: [str], text: str) -> bool {
+    let words = letters(text)
+    for a in asked {
+        let found = false
+        for w in words { if w.starts_with(a) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// The image or classifier models there is a key for.
+priv fn list_models(all: std.Map<str, Vec<ai.Model>>, a: ListArgs) -> Vec<FoundProvider> needs { std.sys.Env, std.sys.Fs } fails { host.Refused } {
+    let saved = try { ai.saved_keys()? } catch { _ => fail host.Refused { message: "the saved keys can't be read" } }
+    let asked = letters(a.query)
+    let names = all.keys()
+    names.sort()
+    let out: Vec<FoundProvider> = []
+    for provider in names {
+        let own = saved.lookup(provider)
+        if own.is_none() && !ai.in_environment(provider) { continue }
+        // OpenAI's classifiers take a key, but not a ChatGPT sign-in.
+        if provider == "openai" && a.kind == "classifier" && own is .Some(s) && !s.refresh.is_empty() { continue }
+        let models: Vec<FoundModel> = []
+        for m in all.lookup(provider) ?? [] {
+            if m.kind == a.kind && ai.can_use(m.api) && matches(asked, "$provider ${m.id} ${m.name}") { models.push(FoundModel { model: m.id.clone(), name: m.name.clone(), input: m.input.clone(), output: m.output.clone() }) }
+        }
+        if !models.is_empty() { out.push(FoundProvider { provider: provider.clone(), models }) }
+    }
+    out
+}
+
+/// The model a tool was asked to use, and the way in.
+priv fn asked_model( provider: str, id: str, kind: str, images: u64) -> (ai.Model, ai.Access) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let m = match ai.find(ai.models(), "$provider/$id", kind) {
+        .Some(m) => m.located()
+        .None => fail host.Refused { message: "$provider has no $kind model called $id. The models tool lists them." }
+    }
+    if !ai.can_use(m.api) { fail host.Refused { message: "Roam can't use ${m.api} models yet" } }
+    if images > 0 && !m.input.contains("image") { fail host.Refused { message: "$id can't take pictures" } }
+    let access = ai.access(provider)
+    if !access.problem.is_empty() { fail host.Refused { message: access.problem.clone() } }
+    (m, access)
+}
+
+priv fn look(path: str) -> Option<ai.Block> needs { std.sys.Fs } fails { host.Refused } {
+    ai.picture(path) catch { ai.CallFailed { message } => fail host.Refused { message } }
+}
+
+priv fn pictures(cwd: str, paths: [str]) -> Vec<ai.Block> needs { std.sys.Fs } fails { host.Refused } {
+    let out: Vec<ai.Block> = []
+    for p in paths { out.push(look(std.path.join(cwd, p))? ?? fail host.Refused { message: "$p is not a PNG, JPEG, GIF or WebP picture" }) }
+    out
+}
+
+/// A name that is safe in a path and in an address.
+priv fn file_name(asked: str) -> str {
+    let name = std.text.join(letters(asked), "-")
+    if name.is_empty() { "image" } else { name[0..name.floor_char_boundary(if name.len() > 60 { 60 } else { name.len() })].clone() }
+}
+
+priv fn args<T: std.Json>(input: str) -> T fails { host.Refused } {
+    std.json.decode<T>(input) catch { std.json.Bad { .. } => fail host.Refused { message: "an argument is missing or has the wrong type" } }
+}
+
+priv fn classify(c: host.Call, a: ClassifyArgs) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused, std.sys.IoError } {
+    if !a.state.is_object() || !a.questions.is_object() { fail host.Refused { message: "state and questions must be JSON objects" } }
+    let (m, access) = asked_model( a.provider, a.model, "classifier", a.images.len())?
+    let got = ai.classify(m, ai.Judging { state: a.state.encode(), questions: a.questions.encode(), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, "../../sessions/${c.session}/media.json")?
+    roam.ToolAnswer { text: if got.error.is_empty() { got.answers.clone() } else { got.error.clone() }, failed: !got.error.is_empty(), usage: roam.json(got.usage) }
+}
+
+priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError } {
+    if a.prompt.trim().is_empty() { fail host.Refused { message: "the prompt is empty" } }
+    let (m, access) = asked_model( a.provider, a.model, "image", a.images.len())?
+    let got = ai.draw(m, ai.Drawing { prompt: a.prompt.clone(), images: pictures(c.cwd, a.images)?, aspect: a.aspect_ratio.clone(), size: a.size.clone(), session: c.session.clone() }, access, "../../sessions/${c.session}/media.json")?
+    let out = roam.ToolAnswer { text: got.error.clone(), failed: !got.error.is_empty(), usage: roam.json(got.usage) }
+    if out.failed { return out }
+    let made = MadePictures { images: [], text: "" }
+    for b in got.blocks {
+        if b.kind == "text" {
+            made.text.push(b.text)
+            continue
+        }
+        // The pictures are paid for, so one that can't be saved doesn't hide the others or the price.
+        match try ai.keep_picture("../../sessions/${c.session}", file_name(a.name), b) {
+            .Ok(file) => {
+                made.images.push("${std.path.join(ai.data_dir(), "sessions/${c.session}")}/images/$file")
+                out.images.push(file.clone())
+            }
+            .Err(e) => {
+                out.failed = true
+                made.text.push("\n${e.message}")
+            }
+        }
+    }
+    out.text = std.json.encode(made)
+    out
+}
+
+fn schema(fields: str, required: str) -> std.json.Value { std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null }
+
+fn about() -> roam.About {
+    let text = r#"{"type":"string"}"#
+    let model = "\"provider\":$text,\"model\":$text"
+    let images = "\"images\":{\"type\":\"array\",\"items\":$text}"
+    roam.About { tools: [
+        roam.Tool { name: "models", description: "List the image or classifier models you may use, by provider. `query` narrows the list by the starts of words in a provider's or model's name.", schema: schema("\"type\":{\"type\":\"string\",\"enum\":[\"image\",\"classifier\"]},\"query\":$text", "\"type\""), safe: true },
+        roam.Tool { name: "classify", description: "Ask a classifier model questions about `state`, any JSON object, and about pictures (paths; only for a model whose input has image). One call answers all questions. Each question has an id and a `type`: `bool` with criteria {\"true\": meaning, \"false\": meaning}, `choice` with criteria {label: meaning}, or `score` with criteria [lowest level, ..., highest level]. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each.", schema: schema("$model,\"state\":{\"type\":\"object\"},$images,\"questions\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\",\"enum\":[\"bool\",\"choice\",\"score\"]},\"instructions\":$text,\"criteria\":{\"type\":[\"object\",\"array\"]}},\"required\":[\"type\",\"instructions\",\"criteria\"]}}", "\"provider\",\"model\",\"state\",\"questions\""), safe: true },
+        roam.Tool { name: "generate_images", description: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. `images` are paths of pictures to change or to take ideas from (only for a model whose input has image). `aspectRatio` is like 16:9, `size` is 1K, 2K or 4K, and `name` names the files. It costs money and can take minutes.", schema: schema("$model,\"prompt\":$text,$images,\"aspectRatio\":$text,\"size\":$text,\"name\":$text", "\"provider\",\"model\",\"prompt\"") },
+    ] }
+}
+
+fn answer(c: host.Call) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError } {
+    if c.method == "classify" { return classify(c, args<ClassifyArgs>(c.input)?)? }
+    if c.method == "generate_images" { return generate(c, args<DrawArgs>(c.input)?)? }
+    if c.method != "models" { fail host.Refused { message: "there is no ${c.method}" } }
+    let a = args<ListArgs>(c.input)?
+    if a.kind != "image" && a.kind != "classifier" { fail host.Refused { message: "type must be image or classifier" } }
+    let found = list_models(ai.models(), a)?
+    let none = found.is_empty() && a.query.trim().is_empty()
+    roam.ToolAnswer { text: if none { "There is no key for a provider with ${a.kind} models. The person can add one with the Keys button, for example for openrouter." } else { std.json.encode(found) } }
+}
+
+/// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.
+layer ModelTools(env: std.sys.EnvMap): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.session.is_empty() { fail host.Refused { message: "only an agent can use this" } }
+        try { provide { std.sys.Env.Fixed(env.clone()) } { host.answer(answer(c)?) } } catch {
+            host.Refused { message } => fail host.Refused { message }
+            std.sys.IoError { kind, path } => fail host.Refused { message: "$kind: $path" }
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { ModelTools(std.sys.Env.snapshot()) } { host.serve()? } }? }
+}
+
+test "a search finds models by the starts of words, and only where there is a key" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("ROAM_DATA", "/d")
+        std.sys.Env.TestControl.set("OPENROUTER_API_KEY", "k")
+        let all: std.Map<str, Vec<ai.Model>> = std.Map.new()
+        let one = ai.Model { id: "google/gemini-image", name: "Nano Banana", api: "openrouter-images", provider: "openrouter", base_url: "", kind: "image" }
+        let chat = one.clone()
+        chat.kind = "chat"
+        all.insert("openrouter", [one.clone(), chat])
+        all.insert("radius", [one])
+        assert list_models(all, ListArgs { kind: "image", query: "bana Gem" })?.len() == 1
+        assert list_models(all, ListArgs { kind: "image" })?[0].models.len() == 1
+        assert list_models(all, ListArgs { kind: "image", query: "anana" })?.is_empty() && list_models(all, ListArgs { kind: "classifier" })?.is_empty()
+    }
+}
+
+test "a picture's name can't leave its folder" {
+    assert file_name("../../A Red.cat") == "a-red-cat" && file_name("..") == "image"
+}

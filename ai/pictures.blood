@@ -1,5 +1,5 @@
 /// Pictures in a session. They are kept as files in its `images` folder, and the log holds their names.
-namespace agent
+namespace ai
 
 /// Providers refuse a whole conversation over one picture that is too large. The smallest limit is 5 MB in base64.
 const MAX_PICTURE: u64 = 3_700_000
@@ -25,16 +25,16 @@ priv fn ending(mime: str) -> str {
 }
 
 /// The picture in a file as a model takes it. None when the file is something else.
-priv fn picture(path: str) -> Option<ai.Block> needs { std.sys.Fs } fails { ToolFailed } {
-    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" } }
+pub fn picture(path: str) -> Option<Block> needs { std.sys.Fs } fails { CallFailed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail CallFailed { message: "could not read $path" } }
     let mime = picture_type(bytes.view_of())
     if mime.is_empty() { return .None }
-    if bytes.len() > MAX_PICTURE { fail ToolFailed { message: "$path is ${bytes.len() / 1000} kB, and models take at most ${MAX_PICTURE / 1000} kB. Make a smaller copy first." } }
-    .Some(ai.Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) })
+    if bytes.len() > MAX_PICTURE { fail CallFailed { message: "$path is ${bytes.len() / 1000} kB, and models take at most ${MAX_PICTURE / 1000} kB. Make a smaller copy first." } }
+    .Some(Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) })
 }
 
 /// Keeps a picture in the session and returns its file name. The name starts with a few random letters, so no two are the same.
-priv fn keep(dir: str, name: str, b: ai.Block) -> str needs { std.sys.Fs, std.sys.Random } fails { ToolFailed } {
+pub fn keep_picture(dir: str, name: str, b: Block) -> str needs { std.sys.Fs, std.sys.Random } fails { CallFailed } {
     try {
         let bytes = std.enc.base64_decode_vec(std.bytes.of_str(b.text), .Standard)?
         let file = ""
@@ -44,9 +44,9 @@ priv fn keep(dir: str, name: str, b: ai.Block) -> str needs { std.sys.Fs, std.sy
         std.sys.Fs.write_atomic("$dir/images/$file", bytes.view_of())?
         file
     } catch {
-        std.Malformed { .. } => fail ToolFailed { message: "the model sent a picture that could not be read" }
-        std.sys.IoError { kind, path } => fail ToolFailed { message: "the picture could not be saved: $kind: $path" }
-        std.os.Errno { .. } => fail ToolFailed { message: "the system gave no random numbers" }
+        std.Malformed { .. } => fail CallFailed { message: "the model sent a picture that could not be read" }
+        std.sys.IoError { kind, path } => fail CallFailed { message: "the picture could not be saved: $kind: $path" }
+        std.os.Errno { .. } => fail CallFailed { message: "the system gave no random numbers" }
     }
 }
 

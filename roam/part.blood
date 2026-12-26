@@ -68,6 +68,11 @@ pub struct Add { pub to: str, pub value: std.json.Value }
 @derive(std.Json)
 pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null }
 
+/// What a tool can answer with `host.answer` when it is more than text. `images` are files it put in the session's folder of pictures, which
+/// `host.images_dir` names, and the chat shows them. `usage` is what another model cost, as `ai.Usage`.
+@derive(std.Json)
+pub struct ToolAnswer { pub text: str = "", pub failed: bool = false, pub images: Vec<str> = [], pub usage: std.json.Value = std.json.Value.Null }
+
 /// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool", "after_tool" and "before_shorten".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.

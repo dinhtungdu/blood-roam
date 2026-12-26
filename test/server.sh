@@ -52,9 +52,18 @@ want "$(me -X POST -d '{}' $url/api/sessions | jq -r .id | xargs -I{} curl -s -b
 
 say 'RUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"a cat"}}'
 sleep 3
+want "$(log)" '"cost":0.04' "a picture's price is kept"; want "$(log | jq -r 'select(.images).images[]' | tr '\n' ' ')" "-image.svg" "both pictures are kept"
 for name in $(log | jq -r 'select(.images).images[]'); do want "$(me -D - -o /dev/null "$url/api/sessions/$id/images/$name")" "sandbox; default-src 'none'" "a picture that can't run programs"; done
 want "$(status "$url/api/sessions/$id/images/$name")" 401 "a picture without a sign-in"
 want "$(status -b "roam=$token" "$url/api/sessions/$id/images/..%2Flog.jsonl")$(status -b "roam=$token" "$url/api/sessions/$id/images/request.json")" 404 "a file that is not a picture"
+
+cp "$work/data/sessions/$id/images/$(log | jq -r 'select(.images).images[0]' | head -1)" "$work/cat.dat"
+say $'RUN {"name":"models","input":{"type":"image","query":"pai"}}\nRUN {"name":"classify","input":{"provider":"openrouter","model":"lab/judge","state":{"a":1},"images":["cat.dat"],"questions":{"ok":{"type":"bool","instructions":"Is it?","criteria":{"true":"yes","false":"no"}}}}}\nRUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"forbidden"}}\nRUN {"name":"classify","input":{"provider":"openrouter","model":"lab/painter","state":{},"questions":{}}}'
+sleep 4; media=$(log | jq -c 'select(.kind=="result")' | tail -4)
+want "$media" '[{\"provider\":\"openrouter\",\"models\":[{\"model\":\"lab/painter\"' "the agent finds image models"
+want "$media" '{\"ok\":{\"type\":\"bool\",\"probability\":0.75}}' "a classifier answers"; want "$media" '"cost":0.001' "and its price is kept"
+want "$media" '"text":"that prompt is not allowed","call_id"' "a provider's refusal"; want "$media" '"cost":0.01' "which costs money too"
+want "$media" 'openrouter has no classifier model called lab/painter' "a model of the wrong kind"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 77 & sleep 78"}}'
 sleep 2

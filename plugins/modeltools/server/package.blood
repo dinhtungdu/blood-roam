@@ -1,0 +1,11 @@
+Package {
+    name: "modeltools.server"
+    entry: "modeltools.server.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
+        Dep { name: "roam", caps: [] }
+        Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

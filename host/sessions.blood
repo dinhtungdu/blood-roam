@@ -272,6 +272,19 @@ pub fn as_wait(text: str) -> Option<roam.Wait> {
     (try std.json.decode<roam.Wait>(text[WAIT.len()..text.len()])).ok()
 }
 
+/// The same for an answer that is more than text.
+const ANSWER: str = "\u{0}answer "
+
+pub fn answer(a: roam.ToolAnswer) -> str { "$ANSWER${std.json.encode(a)}" }
+
+pub fn as_answer(text: str) -> Option<roam.ToolAnswer> {
+    if !text.starts_with(ANSWER) { return .None }
+    (try std.json.decode<roam.ToolAnswer>(text[ANSWER.len()..text.len()])).ok()
+}
+
+/// The folder a session, by its id, keeps its pictures in.
+pub fn images_dir(session: str) -> str { "$ROOT/sessions/$session/images" }
+
 test "ids can't leave the sessions folder" {
     assert is_id("1766600000000") && !is_id("") && !is_id("..") && !is_id("1/2")
 }

@@ -277,6 +277,11 @@ After five crashes without progress it is given up. A `finish` that fails is tri
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
 
+### A tool that answers more than text
+
+`host.answer(roam.ToolAnswer { text, images, usage, failed })` is for a tool that makes pictures or uses another model. Put the pictures in `host.images_dir(c.session)`, and name the files in `images`: they show in the chat.
+`usage` is what it cost, as `roam.json` of an `ai.Usage`. `plugins/modeltools/server` shows all of it.
+
 ### A tool that waits
 
 A tool can wait for days without a program running: for a time, for something from outside, or for the person. It answers `host.wait(...)`, and is asked again with the same input once there is a reason:
@@ -347,7 +352,8 @@ if c.method == "followed" {
 
 A followed value is also told once at every start, when nothing changed, so doing the same for it twice must do no harm. A value is noticed when a file in the other plugin's data folder changes or it called `host.tell()`.
 
-A server side can also use Roam's own library for models: add `Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }` to its `package.blood`, and see `ai.send` in `agent/main.blood`.
+A server side can also use Roam's own library for models: add `Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }` to its `package.blood`. It reads the environment, which several calls can't share, so give the layer a copy:
+`layer Mine(env: std.sys.EnvMap)`, made with `provide { Mine(std.sys.Env.snapshot()) }`, and `provide { std.sys.Env.Fixed(env.clone()) } { ... }` around what uses it. `plugins/modeltools/server` shows this. `ai.send` in `agent/main.blood` asks a chat model.
 
 ## Roam's core
 

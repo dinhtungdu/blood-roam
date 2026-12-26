@@ -17,7 +17,7 @@ The agent can run any command as you, so keep the link private. `test/agent.sh`,
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
 - `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
-- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes and terminals. The agent can change or replace
+- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes and terminals. `plugins/modeltools` gives the agent its tools for image and classifier models. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data.
 - `roam/` is the library plugins use, also for Markdown. `starter/` is what a new plugin begins as.
@@ -25,6 +25,11 @@ The agent can run any command as you, so keep the link private. `test/agent.sh`,
 - `server/web/` is what's left in JavaScript: `core.js` swaps the plugins and draws their HTML, and `app.js` gives them data and does what they ask for.
 
 If a change of your own makes the page unusable, open `/safe`: Roam as it was shipped draws it.
+
+## What is core, and what is a plugin
+
+The core is what must work for the agent to repair the rest: the server and its sign-in, the sessions' logs, the agent's loop with shortening and waiting, the models' APIs, and the building and running of plugins.
+It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wait`. A plugin's tool with the same name takes their place. Everything else is a plugin, and new things should be too.
 
 ## Pi Roam's features
 
@@ -45,7 +50,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |
 | plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Left out on purpose: plugins from npm, several people with different rights, other computers, and versions of what one plugin gives another |
-| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. A conversation that gets too long for the model is summed up by it, and the page keeps all of it. Missing: branches of one conversation, and shortening one by hand |
+| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. A conversation that gets too long for the model is summed up by it, and the page keeps all of it. A plugin can write that summary instead, or refuse. Missing: branches of one conversation, and shortening one by hand |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |
 

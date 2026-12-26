@@ -66,6 +66,29 @@ pub fn run_tool(cwd: str, name: str, input: str) -> str needs { std.sys.Fs, std.
     fail ToolFailed { message: "no such tool: $name" }
 }
 
+/// Runs any tool. The answer still lacks the call it belongs to. `owners` says which tools are a plugin's, and `o` why it goes on when it waited.
+priv fn call_tool(s: Settings, owners: std.Map<str, str>, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
+    if owners.lookup(name) is .Some(plugin) {
+        let text = ask_plugin(s, plugin, name, input, o)?
+        if host.as_wait(text) is .Some(w) { return waiting(w) }
+        if host.as_answer(text) is .Some(a) {
+            return Event { kind: "result", text: tail(a.text), failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
+        }
+        return Event { kind: "result", text: tail(text) }
+    }
+    if name == "wait" {
+        let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }
+        return wait_tool(a, o)?
+    }
+    if name == "read" {
+        let path = std.path.join(s.cwd, field(input, "path")?)
+        try {
+            if ai.picture(path)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.dir, "read", b)?] } }
+        } catch { ai.CallFailed { message } => fail ToolFailed { message } }
+    }
+    Event { kind: "result", text: run_tool(s.cwd, name, input)? }
+}
+
 test "edit refuses text that occurs twice" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/w")?
