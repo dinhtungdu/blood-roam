@@ -1,0 +1,20 @@
+/// Places for other plugins on the server side, as slots are on the page. A plugin that offers one names it, such as "search.sources",
+/// and says what it wants there. Others put something in with `adds` in their `roam.About`.
+namespace host
+
+/// What the plugin `from` added.
+@derive(std.Json)
+pub struct Added { pub from: str, pub value: std.json.Value }
+
+/// What the running plugins added to `place`. It changes as plugins come and go, so ask each time.
+pub fn added(place: str) -> Vec<Added> needs { std.sys.Fs } {
+    let out: Vec<Added> = []
+    let files = std.sys.Fs.list("../../run") ?? []
+    files.sort_by({ a, b => a.name.cmp(b.name) })
+    for f in files {
+        if !f.name.ends_with(".sock") { continue }
+        let about = std.json.decode<roam.About>(std.sys.Fs.read_text("../../run/${f.name}.about") ?? "") ?? continue
+        for a in about.adds { if a.to == place { out.push(Added { from: f.name.replace(".sock", ""), value: a.value.clone() }) } }
+    }
+    out
+}

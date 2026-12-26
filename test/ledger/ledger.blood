@@ -1,0 +1,87 @@
+/// A plugin for the tests: it keeps what was spent in a table, and imports lines with a job.
+namespace ledger.server
+
+@derive(sql.Row, std.Json)
+struct Line { pub id: i64, pub text: str, pub cents: i64 }
+
+@derive(std.Json)
+struct Import { pub count: i64 = 0, pub fails: bool = false }
+
+fn about() -> roam.About {
+    roam.About { jobs: [roam.Job { name: "import", safe: true, most: 1 }, roam.Job { name: "once" }], adds: [roam.Add { to: "ledger.names", value: std.json.Value.parse("\"itself\"") ?? std.json.Value.Null }] }
+}
+
+/// The tables. A change to them is a new entry at the end, because the ones before it ran already.
+fn tables() -> bool needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    provide { sql.sqlite.Open("tables.db", trusted: true) } {
+        let _ = sql.migrate([
+            sql.Migration { version: 1, name: "lines", up: "CREATE TABLE lines(id INTEGER PRIMARY KEY, text TEXT NOT NULL, cents INTEGER NOT NULL)" }
+            sql.Migration { version: 2, name: "done", up: "CREATE TABLE done(job TEXT PRIMARY KEY, why TEXT NOT NULL)" }
+        ])?
+    }
+    true
+}
+
+fn answer(c: host.Call) -> str needs { sql.Db } fails { sql.Error, host.Refused } {
+    match c.method {
+        "add" => "${sql"INSERT INTO lines(text, cents) VALUES(${c.input}, 1)".exec()?}"
+        "count" => "${sql"SELECT count(*) FROM lines".scalar<i64>()?}"
+        "done" => "${sql"SELECT coalesce(group_concat(why, ','), '') FROM done".scalar<str>()?}"
+        _ => {
+            let like = "%${c.input}%"
+            std.json.encode(sql"SELECT id, text, cents FROM lines WHERE text LIKE $like ORDER BY id DESC LIMIT 2".query_as<Line>()?)
+        }
+    }
+}
+
+/// The lines and that the job is done go in together, so a second try changes nothing.
+fn keep(e: host.Ended) needs { sql.Db } fails { sql.Error } {
+    let count = (std.json.decode<Import>(e.args) ?? Import {}).count
+    let why = if e.why.is_empty() { "ok" } else { e.why.clone() }
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        if tx.exec(sql"INSERT OR IGNORE INTO done(job, why) VALUES(${e.id}, $why)")? == 0 || why != "ok" { return }
+        for i in 0..count { let _ = tx.exec(sql"INSERT INTO lines(text, cents) VALUES(${"import $i"}, $i)")? }
+    })?
+}
+
+fn refused(e: sql.Error) -> host.Refused { host.Refused { message: "the tables: $e" } }
+
+layer Ledger: host.Plugin needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let ready: bool = tables()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "import" || c.method == "once" { return host.start(c.method, c.input, "all")? }
+        if c.method == "jobs" { return std.json.encode(host.jobs()) }
+        if c.method == "names" { return std.json.encode(host.added("ledger.names")) }
+        if c.method == "stop" {
+            host.stop(c.input)?
+            return "null"
+        }
+        try { provide { sql.sqlite.Open("tables.db", trusted: true) } { answer(c)? } } catch {
+            host.Refused { message } => fail host.Refused { message }
+            e => fail refused(e)
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+
+    /// Takes a tenth of a second for each step, and goes on from the step it kept.
+    fn run(j: host.Job) -> str fails { host.Refused } {
+        let step = std.num.parse_i64(j.state) ?? 0
+        while step < 30 {
+            if host.stopping(j.id) { fail host.Refused { message: "asked to stop at $step" } }
+            std.sys.Clock.sleep(std.time.millis(100))
+            step += 1
+            host.progress(j.id, "$step")?
+        }
+        "$step"
+    }
+
+    fn finish(e: host.Ended) fails { host.Refused } {
+        try { provide { sql.sqlite.Open("tables.db", trusted: true) } { keep(e)? } } catch { x => fail refused(x) }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, sql.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Ledger } { host.serve()? } }? }
+}

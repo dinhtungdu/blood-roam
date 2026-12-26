@@ -190,6 +190,12 @@ export function createPage(root, { call, need, report, saved }) {
     }
     for (const el of root.querySelectorAll("[keep-end]")) if (!el.away) el.scrollTop = el.scrollHeight
     // Once, when it comes. On a phone that would only bring up the keyboard.
+    // The open tab stays in sight when there are more than fit.
+    for (const tabs of root.querySelectorAll(".tabs")) {
+      const open = tabs.querySelector("[aria-current]")
+      if (open && tabs.shown !== open) open.scrollIntoView({ block: "nearest", inline: "nearest" })
+      tabs.shown = open
+    }
     for (const el of root.querySelectorAll("[autofocus]")) {
       if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
       el.greeted = true

@@ -88,7 +88,12 @@ pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std
         copy_tree("$root/plugins/$name/$part", "$work/$part", "starter")?
         members.push(", \"$part\"")
     }
-    std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members] }\n")?
+    let needs = "${std.sys.Fs.read_text("$work/page/package.blood") ?? ""}${std.sys.Fs.read_text("$work/server/package.blood") ?? ""}"
+    // The package for tables reads and writes files in one of its own, which has to be allowed here.
+    let grants = if needs.contains("\"sql.sqlite\"") { ", grants: [Grant { via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Stdio] }]" } else { "" }
+    std.sys.write_text("$work/workspace.blood", "Workspace { members: [$members]$grants }\n")?
+    // Packages from Blood itself have to be fetched and written down first.
+    if needs.contains("source: .Blood") { build(work, ["pkg", "lock"])? }
     let page = ["build", "$name.page", "--dev", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$builds/$now.wasm"]
     let server = ["build", "$name.server.main", "--dev", "-o", "$builds/$now.server"]
     if std.sys.Fs.exists("$work/page")? { build(work, page)? }

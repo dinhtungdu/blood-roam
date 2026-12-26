@@ -30,6 +30,8 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
 | one app to react to another | `follows` or `hears` on the server side |
+| an app with a lot of data, or one to search in | tables on the server side |
+| something that takes long, with its progress on the page | a job on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
@@ -184,8 +186,9 @@ A `let` takes one plain function call, so give it a function of its own, as `ope
 Inside `lines.with { mut all => ... }` read or change it, and `host.save("lines", all)?` keeps it. Give new fields a default, so older data still opens. A `?` in there leaves the whole function.
 Saving also makes every open page ask again for the data it reads. For data that is only in memory, `host.tell()` does that.
 
-**What must happen even if the computer goes down** is written down first: save what is to be done in a list, let `work` do it, and take it off the list when it is done.
-Whatever was cut off in the middle is then still on the list, so doing it twice must do no harm. A reminder is an entry with a time in that list.
+A file is written whole at each change, which is right for some hundred lines. **For more, or to search and add up, use tables**, as described below.
+
+**What must happen even if the computer goes down** is a job, as described below. A reminder is an entry with a time in what you keep, and `work` looks for the ones that are due.
 
 **New code** takes over without a gap. Calls that run get 5 seconds to finish on the old code, and calls that come meanwhile wait for the new code. Then the new program starts, so everything
 in memory starts over and only what was saved is there. A program that crashes starts again after 1 second, then 2, 4, up to a minute. New code that crashes in its first 10 seconds
@@ -193,6 +196,70 @@ gives way to the version before it. What it writes to stderr is in `run/NAME.log
 
 **A program that must outlive all this**, as a terminal's shell does, needs a process of its own: start it `detached`, let it answer with `host.serve_until`, and ask it with `host.ask`.
 `plugins/terminals/server` shows how.
+
+### Tables
+
+Tables are SQLite, in `tables.db` of the plugin's folder. Add both packages to `deps` in `server/package.blood`:
+
+```blood
+Dep { name: "sql", source: .Blood, caps: [.Clock] }
+Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+```
+
+Open the file for each call. That takes 2 milliseconds, and many calls can do it at once. Values as `$text` in a `sql"..."` are safe, so never build SQL from text yourself.
+
+```blood
+@derive(sql.Row, std.Json)
+struct Line { pub id: i64, pub text: str, pub cents: i64 }
+
+fn tables() -> bool needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    provide { sql.sqlite.Open("tables.db", trusted: true) } {
+        let _ = sql.migrate([sql.Migration { version: 1, name: "lines", up: "CREATE TABLE lines(id INTEGER PRIMARY KEY, text TEXT NOT NULL, cents INTEGER NOT NULL)" }])?
+    }
+    true
+}
+
+fn answer(c: host.Call) -> str needs { sql.Db } fails { sql.Error, host.Refused } {
+    if c.method == "add" {
+        let line = std.json.decode<Line>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "a line needs a text and cents" } }
+        return "${sql"INSERT INTO lines(text, cents) VALUES(${line.text}, ${line.cents})".exec()?}"
+    }
+    let like = "%${std.json.decode<str>(c.input) ?? ""}%"
+    std.json.encode(sql"SELECT id, text, cents FROM lines WHERE text LIKE $like ORDER BY id DESC LIMIT 50".query_as<Line>()?)
+}
+
+layer Mine: host.Plugin needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let ready: bool = tables()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        try { provide { sql.sqlite.Open("tables.db", trusted: true) } { answer(c)? } } catch {
+            host.Refused { message } => fail host.Refused { message }
+            e => fail host.Refused { message: "the tables: $e" }
+        }
+    }
+    fn work() -> Option<i64> { .None }
+}
+```
+
+`main` then `fails { std.sys.IoError, sql.Error }`. To change the tables later, add a new `Migration` at the end with the next version. Never change one that ran. One number comes from `.scalar<i64>()?`,
+and several writes that belong together go in `sql.tx_write(|mut tx: sql.Tx| -> () { let _ = tx.exec(sql"...")? })?`.
+
+Open pages show changes by themselves, as with files. Always give a `LIMIT`: a part reads `"NAME/find/$words"` with what was typed, and gets only the rows it shows.
+The first build with tables takes about half a minute.
+
+### Jobs
+
+A job is work that goes on after the call that started it: an import, a download, a long command. The page can show how far it is, and it outlives a crash and new code.
+
+- `about()` names the kinds: `jobs: [roam.Job { name: "import", safe: true, most: 1 }]`. `most` is how many of a kind run at the same time, and the others wait. `safe` says it can run again without harm.
+- `host.start("import", json, key)?` in a call starts one and answers its id at once. With a key that isn't empty, a second start while the first isn't done gives the first one.
+- `fn run(j: host.Job) -> str fails { host.Refused }` in the layer, next to `call`, does the work. `j.name` is the kind and `j.args` the JSON. Keep how far it is with `host.progress(j.id, json)?`, and look at `host.stopping(j.id)`
+  between steps: when it is true, `fail` soon.
+- `fn finish(e: host.Ended) fails { host.Refused }` keeps what came of it. `e.why` is empty when it worked, with the answer of `run` in `e.text`. Otherwise it is `failed`, `stopped` or `cut off`, with the reason in `e.text`.
+- `host.jobs()` lists the ones that aren't done, with `phase` and `state`, for a page to show. `host.stop(id)?` asks one to stop.
+
+A safe job that was cut off by a crash or new code runs again, and `j.state` is the progress it kept last, so go on from there. One that isn't safe goes to `finish` as `cut off`.
+After five crashes without progress it is given up. A `finish` that fails is tried again, so doing it twice must do no harm: with tables, write `e.id` in the same transaction as the result.
 
 ### What it adds to the agent
 
@@ -203,13 +270,18 @@ gives way to the version before it. What it writes to stderr is in `run/NAME.log
 - `prompt`: words for the agent's instructions, always the same.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
-- `follows` and `hears`: what it wants to know of other plugins, as below.
+- `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 
 ### Asking another plugin
 
 `host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
+
+### A place for other plugins
+
+A server side can offer a place that others add to, as a slot is on the page. A search plugin can offer `search.sources`, and any app adds itself. The other one says `adds: [roam.Add { to: "search.sources", value: json }]` in its `about()`,
+and the plugin that offers the place asks `host.added("search.sources")` each time it needs them. Each has `from`, the plugin's name, and its `value`. Say in a comment what the value must be, such as the name of a method to ask with `host.other`.
 
 ### Hearing from another plugin
 

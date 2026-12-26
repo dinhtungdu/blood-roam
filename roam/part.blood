@@ -53,11 +53,20 @@ pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, p
 @derive(std.Json)
 pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Value, pub safe: bool = false }
 
+/// A kind of job a plugin has: work that goes on after the call that started it. See `host/jobs.blood`.
+/// `safe` says it can run again without harm, so it does when a crash or new code cut it off. `most` is how many can run at the same time, 0 for any.
+@derive(std.Json)
+pub struct Job { pub name: str, pub safe: bool = false, pub most: u64 = 0 }
+
+/// Something for a place that another plugin offers. That plugin says what `value` must be. See `host/added.blood`.
+@derive(std.Json)
+pub struct Add { pub to: str, pub value: std.json.Value }
+
 /// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool" and "after_tool".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 @derive(std.Json)
-pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [] }
+pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json)

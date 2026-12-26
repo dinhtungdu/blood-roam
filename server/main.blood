@@ -328,11 +328,7 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "plugin", data: p.name.clone() }) }
         }
         for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
-            let files = ""
-            for f in std.sys.Fs.list("$data/plugin-data/${d.name}") ?? [] {
-                if (try std.sys.Fs.stat("$data/plugin-data/${d.name}/${f.name}")).ok() is .Some(s) { files.push("${f.name} ${s.len} ${s.modified.ns}\n") }
-            }
-            let now = std.hash.fnv1a32(std.bytes.of_str(files)).to_u64()
+            let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()
             let changed = Shared.with_mutex(sizes, { mut known =>
                 let changed = known.lookup("data ${d.name}") != .Some(now)
                 known.insert("data ${d.name}", now)

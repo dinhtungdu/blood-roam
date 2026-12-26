@@ -1,0 +1,240 @@
+/// Jobs: work that goes on after the call that started it, such as an import or a long command.
+///
+/// `start` writes the job down, `Plugin.run` does the work, and `Plugin.finish` keeps what came of it. Each job is a file in `jobs/` of the
+/// plugin's data folder, so it outlives a crash and new code. `roam.About.jobs` names the kinds of job a plugin has.
+namespace host
+
+/// What `run` gets. `args` and `state` are JSON. `state` is what `progress` kept last, also from before a crash.
+pub struct Job { pub id: str, pub name: str, pub args: str, pub state: str }
+
+/// What `finish` gets. `text` is what `run` answered, or why it didn't work.
+/// `why` is empty when it worked, or else "failed", "stopped" (someone asked for it) or "cut off" (by a crash or new code).
+pub struct Ended { pub id: str, pub name: str, pub args: str, pub state: str, pub why: str, pub text: str }
+
+/// A job that isn't done yet. `phase` is "waiting", "running", "finishing" or "stuck".
+/// Stuck means that `finish` failed five times. New code tries it again.
+@derive(std.Json)
+pub struct JobNow {
+    pub id: str
+    pub name: str
+    pub key: str = ""
+    pub phase: str
+    pub args: std.json.Value = std.json.Value.Null
+    pub state: std.json.Value = std.json.Value.Null
+}
+
+/// A job's file, `jobs/ID.json`. Next to it, `ID.state` has its progress, `ID.stop` says that someone wants it to stop,
+/// and `ID.paused` that this program is ending in the middle of it.
+@derive(std.Json)
+struct Kept {
+    pub id: str
+    pub name: str
+    pub key: str = ""
+    pub phase: str = "waiting"
+    pub args: std.json.Value = std.json.Value.Null
+    /// How often a crash cut it off without any progress in between.
+    pub cuts: u64 = 0
+    /// How often `finish` was tried, and when it may be tried again.
+    pub tries: u64 = 0
+    pub again: i64 = 0
+    pub why: str = ""
+    pub text: str = ""
+}
+
+const MOST_CUTS: u64 = 5
+const MOST_TRIES: u64 = 5
+const JOBS_EVERY_MS: i64 = 100
+
+/// How many jobs of one plugin can run at the same time. More wait for their turn.
+const JOB_HANDS: u64 = 8
+
+priv fn is_job(id: str) -> bool {
+    if id.is_empty() || id.len() > 20 { return false }
+    for b in std.bytes.of_str(id) { if b < '0' || b > '9' { return false } }
+    true
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn write(k: Kept) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic("jobs/${k.id}.json", std.bytes.of_str(std.json.encode(k)))? }
+
+/// The oldest first.
+priv fn all_kept() -> Vec<Kept> needs { std.sys.Fs } {
+    let out: Vec<Kept> = []
+    for f in std.sys.Fs.list("jobs") ?? [] {
+        if !f.name.ends_with(".json") { continue }
+        if (try std.json.decode<Kept>(std.sys.Fs.read_text("jobs/${f.name}") ?? "")).ok() is .Some(k) { out.push(k.clone()) }
+    }
+    out.sort_by({ a, b => a.id.cmp(b.id) })
+    out
+}
+
+priv fn state_of(id: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("jobs/$id.state") ?? ""
+    if text.is_empty() { "null" } else { text }
+}
+
+/// Starts a job of the kind `name` and answers its id. It runs on after this call, and `args` is JSON.
+/// With a `key`, a job of this kind and key that isn't done yet is answered instead of starting a second one.
+pub fn start(name: str, args: str, key: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let value = std.json.Value.parse(args) catch { std.json.Bad { .. } => fail Refused { message: "a job's args must be JSON" } }
+    try {
+        std.sys.Fs.make_dir_all("jobs")?
+        std.sys.Fs.with_lock("jobs/lock", .Exclusive) {
+            let id = now_ms()
+            for k in all_kept() {
+                if !key.is_empty() && k.name == name && k.key == key && (k.phase == "waiting" || k.phase == "running") { return k.id.clone() }
+                let last = std.num.parse_i64(k.id) ?? 0
+                if last >= id { id = last + 1 }
+            }
+            write(Kept { id: "$id", name: name.clone(), key: key.clone(), args: value })?
+            "$id"
+        }?
+    } catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+}
+
+/// The jobs that aren't done yet, the oldest first. Pages that read from the plugin ask again when one changes.
+pub fn jobs() -> Vec<JobNow> needs { std.sys.Fs } {
+    let out: Vec<JobNow> = []
+    for k in all_kept() {
+        let state = std.json.Value.parse(state_of(k.id)) ?? std.json.Value.Null
+        out.push(JobNow { id: k.id.clone(), name: k.name.clone(), key: k.key.clone(), phase: k.phase.clone(), args: k.args.clone(), state })
+    }
+    out
+}
+
+/// Asks a job to stop. One that waits ends at once, one that runs when it next looks at `stopping`, and a stuck one is thrown away.
+pub fn stop(id: str) needs { std.sys.Fs } fails { Refused } {
+    if !is_job(id) || !there("jobs/$id.json") { fail Refused { message: "that job is done already" } }
+    std.sys.Fs.write_atomic("jobs/$id.stop", []) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+}
+
+/// For `run`: whether it should end now, because someone asked for it or new code waits. After new code waits 5 seconds, it is cut off.
+pub fn stopping(id: str) -> bool needs { std.sys.Fs } { there("jobs/$id.stop") || there("jobs/$id.paused") }
+
+/// For `run`: keeps how far it got, as JSON. Pages show it, and `run` gets it back when it starts again.
+pub fn progress(id: str, state: str) needs { std.sys.Fs } fails { Refused } {
+    if (try std.json.Value.parse(state)) is .Err(_) { fail Refused { message: "a job's progress must be JSON" } }
+    std.sys.Fs.write_atomic("jobs/$id.state", std.bytes.of_str(state)) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+}
+
+priv fn drop(id: str) needs { std.sys.Fs } { for end in ["json", "state", "stop", "paused"] { std.sys.Fs.remove("jobs/$id.$end") ?? () } }
+
+priv fn end_with(mut k: Kept, why: str, text: str) {
+    k.phase = "finishing"
+    k.why = why.clone()
+    k.text = text.clone()
+    k.tries = 0
+    k.again = 0
+}
+
+priv fn kind_of(kinds: [roam.Job], name: str) -> Option<roam.Job> {
+    for j in kinds { if j.name == name { return .Some(j.clone()) } }
+    .None
+}
+
+/// Looks at what the program before this one left. Only a crash counts, not an end that was asked for.
+priv fn recover(kinds: [roam.Job]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = all_kept()
+    for k in mut left {
+        let kind = kind_of(kinds, k.name) ?? continue
+        let paused = there("jobs/${k.id}.paused")
+        if k.phase == "stuck" {
+            k.phase = "finishing"
+            k.tries = 0
+        } else if k.phase == "running" {
+            if !paused {
+                let file = std.sys.Fs.stat("jobs/${k.id}.json")?.modified.ns
+                let moved = match (try std.sys.Fs.stat("jobs/${k.id}.state")).ok() { .Some(s) => s.modified.ns > file, .None => false }
+                k.cuts = if moved { 1 } else { k.cuts + 1 }
+            }
+            if !kind.safe { end_with(mut k, "cut off", "it was cut off while it ran, so it may have done some of its work") } else if k.cuts >= MOST_CUTS {
+                end_with(mut k, "cut off", "it was cut off ${k.cuts} times without getting any further")
+            } else { k.phase = "waiting" }
+        } else { continue }
+        write(k)?
+        if paused { std.sys.Fs.remove("jobs/${k.id}.paused")? }
+    }
+}
+
+/// Runs one job, and then or later its `finish`.
+priv fn work_on(move k: Kept) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if k.phase == "running" {
+        match (try Plugin.run(Job { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id) })) {
+            .Ok(text) => end_with(mut k, "", text)
+            .Err(Refused { message }) => {
+                if there("jobs/${k.id}.stop") { end_with(mut k, "stopped", message) } else if there("jobs/${k.id}.paused") { return } else { end_with(mut k, "failed", message) }
+            }
+        }
+    }
+    // Counted before it is tried, so a `finish` that crashes the program can't do so forever.
+    k.tries += 1
+    k.again = now_ms() + (500 << k.tries.to_u32()).to_i64()
+    write(k)?
+    match (try Plugin.finish(Ended { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id), why: k.why.clone(), text: k.text.clone() })) {
+        .Ok(_) => drop(k.id)
+        .Err(Refused { message }) => std.sys.Stdio.eprintln("finish ${k.name} ${k.id}: $message")
+    }
+}
+
+/// One worker: takes jobs until there won't be any more.
+priv fn work_all(queue: std.sync.Channel<Kept>, busy: std.sync.Mutex<std.Map<str, str>>) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let k: Kept = queue.recv() ?? return
+        let id = k.id.clone()
+        work_on(move k) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("job $id: $kind: $path") }
+        busy.with { mut b => { let _ = b.remove(id) } }
+    }
+}
+
+/// Gives the jobs to `JOB_HANDS` workers until `ended`.
+fn tend_jobs(kinds: [roam.Job], ended: std.sync.Atomic<bool>) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if kinds.is_empty() { return }
+    recover(kinds) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("jobs: $kind: $path") }
+    // The jobs that a worker has, by id, with their name.
+    let busy: std.sync.Mutex<std.Map<str, str>> = std.sync.Mutex.new(std.Map.new())
+    defer { let _ = std.sync.Mutex.into_inner(move busy) }
+    let queue: std.sync.Channel<Kept> = std.sync.Channel.new(0)
+    defer std.sync.Channel.close_drain(move queue, { move _k => () })
+    scope {
+        let hands = fork {
+            let _ = std.tasks.run_workers<bool>(JOB_HANDS, { _ => work_all(queue, busy); true })
+        }
+        while !ended.load(.Acquire) {
+            // Asked before the files are read: what no worker had then can't change below.
+            let taken = busy.with { mut b => b.clone() }
+            let all = all_kept()
+            for k in mut all {
+                let kind = kind_of(kinds, k.name) ?? continue
+                if k.phase == "running" || taken.contains(k.id) || taken.len() >= JOB_HANDS { continue }
+                let stop = there("jobs/${k.id}.stop")
+                if k.phase == "stuck" {
+                    if stop { drop(k.id) }
+                    continue
+                }
+                if k.phase == "finishing" {
+                    if now_ms() < k.again { continue }
+                    if k.tries >= MOST_TRIES {
+                        k.phase = "stuck"
+                        write(k) ?? ()
+                        continue
+                    }
+                } else if stop { end_with(mut k, "stopped", "it was stopped before it began") } else {
+                    let same: u64 = 0
+                    for name in taken.values() { if name == k.name { same += 1 } }
+                    if kind.most > 0 && same >= kind.most { continue }
+                    k.phase = "running"
+                }
+                if (try write(k)) is .Err(_) { continue }
+                taken.insert(k.id.clone(), k.name.clone())
+                busy.with { mut b => b.insert(k.id.clone(), k.name.clone()) }
+                if queue.send(k.clone()) is .Err(_) { break }
+            }
+            std.sys.Clock.sleep(std.time.millis(JOBS_EVERY_MS))
+        }
+        let left = busy.with { mut b => b.keys() }
+        for id in left { std.sys.Fs.write_atomic("jobs/$id.paused", []) ?? () }
+        queue.close()
+        hands.join_ok()
+    }
+}

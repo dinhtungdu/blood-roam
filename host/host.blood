@@ -27,6 +27,10 @@ pub shareable service Plugin {
     fn call(c: Call) -> str fails { Refused }
     /// Runs in the background as long as the plugin is live. It runs again after the milliseconds it answers, or never when it answers none.
     fn work() -> Option<i64>
+    /// Does a job that `host.start` started, and answers what `finish` gets. It can take as long as it needs.
+    fn run(j: Job) -> str fails { Refused } { fail Refused { message: "there is no job ${j.name}" } }
+    /// Keeps what came of a job. When it fails it is tried again, so doing it twice must do no harm.
+    fn finish(_e: Ended) fails { Refused } { }
 }
 
 const LONGEST: u64 = 50_000_000
@@ -97,6 +101,7 @@ pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, 
     defer std.sync.WaitFlag.close(move closed)
     let finished = std.sync.WaitFlag.new()
     defer std.sync.WaitFlag.close(move finished)
+    let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$socket.about") ?? "") ?? roam.About {}
     scope {
         let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls); true }) }
         let work = fork {
@@ -105,7 +110,8 @@ pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, 
                 let _ = closed.wait_timeout(if again < 1 { 1_000_000 } else { again.to_u64() * 1_000_000 })
             }
         }
-        let news = fork { listen(std.json.decode<roam.About>(std.sys.Fs.read_text("$socket.about") ?? "") ?? roam.About {}, std.path.parent(socket) ?? "", closing) }
+        let news = fork { listen(about, std.path.parent(socket) ?? "", closing) }
+        let jobs = fork { tend_jobs(about.jobs, closing) }
         let ears = fork {
             // For a plugin, when Roam closes the pipe or is gone itself.
             ended()
@@ -132,6 +138,7 @@ pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, 
         calls.close()
         work.join_ok()
         news.join_ok()
+        jobs.join_ok()
         hands.join_ok()
         finished.notify_all()
         ears.join_ok()

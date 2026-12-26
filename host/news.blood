@@ -50,15 +50,20 @@ priv fn lines_after(path: str, from: u64) -> str needs { std.sys.Fs } fails { st
     text[0..end + 1].clone()
 }
 
-/// Changes when the plugin's data or its program does.
-priv fn mark(run: str, name: str) -> str needs { std.sys.Fs } {
+/// Changes when a file in the plugin's data folder does. Only reading a table makes and removes files of its own, which don't count.
+pub fn mark_of(data: str) -> str needs { std.sys.Fs } {
     let out = ""
-    if (try std.sys.Fs.stat("$run/$name.up")).ok() is .Some(s) { out.push("${s.modified.ns}\n") }
-    let data = "${std.path.parent(run) ?? ""}/plugin-data/$name"
     for f in std.sys.Fs.list(data) ?? [] {
-        if (try std.sys.Fs.stat("$data/${f.name}")).ok() is .Some(s) { out.push("${f.name} ${s.len} ${s.modified.ns}\n") }
+        if f.name.ends_with("-shm") { continue }
+        if (try std.sys.Fs.stat("$data/${f.name}")).ok() is .Some(s) { if s.len > 0 || !f.name.ends_with("-wal") { out.push("${f.name} ${s.len} ${s.modified.ns}\n") } }
     }
     out
+}
+
+/// Changes when the plugin's data or its program does.
+priv fn mark(run: str, name: str) -> str needs { std.sys.Fs } {
+    let up = match (try std.sys.Fs.stat("$run/$name.up")).ok() { .Some(s) => s.modified.ns, .None => 0 }
+    "$up\n${mark_of("${std.path.parent(run) ?? ""}/plugin-data/$name")}"
 }
 
 /// One question to a plugin. None when it isn't up, so asking again later is safe.

@@ -141,6 +141,22 @@ want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
 want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
 
+# A plugin with tables and jobs. What it was doing goes on after a crash, and is kept once.
+mkdir -p "$work/data/plugins/ledger/server"; cp test/ledger/* "$work/data/plugins/ledger/server/"
+bin/plugin apply ledger 2> "$work/applied" || { echo "FAIL: the ledger"; cat "$work/applied"; exit 1; }
+ledger() { bin/plugin ask ledger "$@" 2>&1 || true; }
+ledger add '"coffee"' > /dev/null; ledger add '"tea"' > /dev/null
+want "$(ledger find cof)$(ledger count)" '"cents":1}]2' "a row is found in a table"
+want "$(ledger names)" '[{"from":"ledger","value":"itself"}]' "what plugins add to a place"
+job=$(ledger import '{"count":3}'); want "$(ledger import '{"count":3}')" "$job" "a job with the same key starts once"
+sleep 1; want "$(ledger jobs)" '"phase":"running","args":{"count":3},"state":' "a job shows how far it is"
+pkill -KILL -f "serve $work/data/run/ledger.sock"; sleep 5
+want "$(ledger jobs)$(ledger count)$(ledger done)" "[]5ok" "a safe job goes on after a crash"
+ledger once '{"count":3}' > /dev/null; sleep 0.5; pkill -KILL -f "serve $work/data/run/ledger.sock"; sleep 6
+want "$(ledger count)$(ledger done)" "5ok,cut off" "a job that isn't safe does not run twice"
+job=$(ledger import '{"count":3}'); sleep 0.5; ledger stop "$job" > /dev/null; sleep 0.8
+want "$(ledger jobs)$(ledger count)$(ledger done)" "[]5ok,cut off,stopped" "a job stops when asked"
+
 # Its server side is one program that stays up.
 notes=$work/data/plugins/notes/server/notes.blood
 cp "$notes" "$work/notes"
