@@ -141,6 +141,10 @@ want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
 want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
 
+say TOOLONG; sleep 3
+want "$(log | grep '"kind":"summary"')" "the guard's summary, with true" "a hook sums up a long conversation"
+want "$(log | tail -1)" done "and the agent goes on"
+
 # An agent that waits, helpers in sessions of their own, and a tool that needs a yes.
 bin/plugin new helper 2> /dev/null; rm -r "$work/data/plugins/helper/page"
 rm "$work/data/plugins/helper/server/helper.blood"; cp test/helper.blood "$work/data/plugins/helper/server/"

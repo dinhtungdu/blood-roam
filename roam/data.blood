@@ -33,7 +33,7 @@ pub struct Session {
 @derive(std.Json)
 pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "" }
 
-/// `kind` is user, reply, thinking, tool, note or error.
+/// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), note or error.
 @derive(std.Json)
 pub struct Item {
     pub key: str

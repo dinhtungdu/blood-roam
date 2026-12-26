@@ -45,7 +45,7 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | context, mentions, search, mcp, debug, docs | no |
 | things, people, groups and roles, preferences, commands, layout, home, chrome, onboarding, translations | no |
 | plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Left out on purpose: plugins from npm, several people with different rights, other computers, and versions of what one plugin gives another |
-| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. Missing: branches of one conversation, and shortening a long one |
+| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. A conversation that gets too long for the model is summed up by it, and the page keeps all of it. Missing: branches of one conversation, and shortening one by hand |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |
 

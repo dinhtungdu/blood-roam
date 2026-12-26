@@ -1,0 +1,282 @@
+/// Shortens a conversation before it stops fitting the model: the model sums up the older part, and the newer part stays as it was.
+///
+/// The log keeps everything. A summary event has the summary, and in `seen` the first event that is kept.
+/// From then on the model gets the summary in place of what came before. The page still shows all of it.
+namespace agent
+
+/// What the model gets of the log: `summary` for the events before `cut`, except messages of the person from `sent` on.
+struct View { summary: str = "", cut: u64 = 0, sent: u64 = 0 }
+
+/// What starting at the event `cut` leaves out. Messages that no reply before it had seen are kept.
+priv fn view_from(events: [Event], cut: u64, summary: str) -> View {
+    let out = View { summary: summary.clone(), cut }
+    let i: u64 = 0
+    for e in events {
+        if i >= cut { break }
+        if e.kind == "assistant" { out.sent = e.seen }
+        i += 1
+    }
+    out
+}
+
+priv fn view_of(events: [Event]) -> View {
+    let out = View {}
+    for e in events { if e.kind == "summary" { out = view_from(events, e.seen, e.text) } }
+    out
+}
+
+/// About how many tokens are kept free for the reply, and how many of the newest ones stay as they are.
+const FREE: u64 = 16_384
+const KEPT: u64 = 20_000
+
+/// The same for a model with a small window, which would have no room for that.
+priv fn at_most_a_quarter(tokens: u64, window: u64) -> u64 { if window > 0 && window / 4 < tokens { window / 4 } else { tokens } }
+
+/// A rough count, as in `ai.Ask.tokens`.
+priv fn tokens_of(e: Event) -> u64 {
+    if e.kind != "user" && e.kind != "assistant" && e.kind != "result" { return 0 }
+    let bytes = e.text.len()
+    for b in e.blocks { bytes += b.text.len() + b.input.len() + b.name.len() }
+    if e.tool == "read" { bytes += e.images.len() * 4800 }
+    bytes / 4
+}
+
+/// How big the next request is. The last reply says what the provider counted, unless the conversation was shortened after it.
+priv fn size_of(events: [Event], ask: ai.Ask) -> u64 {
+    let known: u64 = 0
+    let added: u64 = 0
+    for e in events {
+        if e.kind == "summary" { known = 0 }
+        if e.kind == "assistant" { if e.usage is .Some(u) {
+            known = u.input + u.output + u.cache_read + u.cache_write
+            added = 0
+            continue
+        } }
+        added += tokens_of(e)
+    }
+    if known == 0 { ask.tokens() } else { known + added }
+}
+
+/// The first event to keep: a reply, because a result can't stand without its call. None when nothing more can go.
+/// `all` leaves nothing but the messages that are still unanswered.
+priv fn cut_at(events: [Event], keep: u64, all: bool) -> Option<u64> {
+    let old = view_of(events).cut
+    let end = events.len()
+    let last: Option<u64> = Option.None
+    let kept: u64 = 0
+    let i = end
+    while !all && i > old + 1 {
+        i -= 1
+        if events[i].kind == "assistant" {
+            // The newest reply stays even when it and its results are more than that.
+            if kept + tokens_of(events[i]) > keep && last.is_some() { break }
+            last = .Some(i)
+        }
+        kept += tokens_of(events[i])
+        if kept > keep && last.is_some() { break }
+    }
+    if last is .Some(at) { if gone(events, old, at) { return last } }
+    if gone(events, old, end) { .Some(end) } else { .None }
+}
+
+/// Whether the model has seen something between these events that a cut would take away.
+priv fn gone(events: [Event], from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if events[i].kind == "assistant" { return true }
+        i += 1
+    }
+    false
+}
+
+/// The longest part of a tool's answer that goes in what is summed up.
+const LONGEST_RESULT: u64 = 2_000
+
+/// The conversation as text, so the model reads it and doesn't go on with it. Thinking is left out.
+priv fn written(all: [ai.Message]) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in all {
+        for b in m.blocks {
+            let line = match b.kind {
+                "text" => {
+                    let long = m.role == "result" && b.text.len() > LONGEST_RESULT
+                    let text = if long { "${b.text[0..b.text.floor_char_boundary(LONGEST_RESULT)]}\n[the assistant saw the rest, which is left out here]" } else { b.text.clone() }
+                    if m.role == "user" { "[User]: $text" } else if m.role == "result" { "[Result of ${m.tool}]: $text" } else { "[Assistant]: $text" }
+                }
+                "call" => "[Assistant calls]: ${b.name} ${b.input}"
+                "image" => "[A picture]"
+                _ => ""
+            }
+            if !line.is_empty() { out.push(line) }
+        }
+    }
+    out
+}
+
+/// Splits it where it is too long for one request, as after a change to a model with a smaller window.
+priv fn pieces(lines: [str], most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for line in lines {
+        let rest = line.clone()
+        while now.len() + rest.len() > most {
+            if now.is_empty() {
+                let at = rest.floor_char_boundary(most)
+                out.push(rest[0..at].clone())
+                rest = rest[at..rest.len()].clone()
+            } else {
+                out.push(now.clone())
+                now = ""
+            }
+        }
+        now.push("$rest\n\n")
+    }
+    if !now.is_empty() { out.push(now) }
+    out
+}
+
+const SUM_UP_SYSTEM: str = """
+You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+
+Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.
+"""
+
+const SUM_UP: str = """
+The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work. If the conversation starts with an earlier summary, preserve its information and fold the newer messages into it.
+
+Use this EXACT format:
+
+## Goal
+[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+
+## Constraints & Preferences
+- [Any constraints, preferences, or requirements mentioned by user]
+- [Or "(none)" if none were mentioned]
+
+## Progress
+### Done
+- [x] [Completed tasks/changes]
+
+### In Progress
+- [ ] [Current work]
+
+### Blocked
+- [Issues preventing progress, if any]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale]
+
+## Next Steps
+1. [Ordered list of what should happen next]
+
+## Critical Context
+- [Any data, examples, or references needed to continue]
+- [Or "(none)" if not applicable]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages.
+"""
+
+/// How shortening went. When it failed the log says why, and a plugin can refuse it.
+enum Shortened { Done, Failed, Refused }
+
+/// Sums up what comes before `cut` and writes that down. A plugin with the hook `before_shorten` can do that itself, or refuse.
+priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str) -> Shortened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let old = view_of(events)
+    let next = view_from(events, cut, "")
+    let lines = written(between(events, s.dir, View { summary: "", cut: old.cut, sent: old.sent }, cut, next.sent))
+    for name in added.shorten {
+        let about = roam.ToShorten { summary: old.summary.clone(), text: std.text.join(lines, "\n\n") }
+        // One that can't answer now doesn't keep the conversation from going on.
+        let said = std.json.decode<roam.Hooked>(ask_plugin(s, name, "before_shorten", std.json.encode(about), Open { call: ai.Block { kind: "" } }) ?? "{}") ?? roam.Hooked {}
+        if !said.refuse.is_empty() { return .Refused }
+        if said.text is .Some(text) {
+            append(log, Event { kind: "summary", text: text.clone(), seen: cut })?
+            return .Done
+        }
+    }
+    append(log, Event { kind: "shortening" })?
+    let summary = old.summary.clone()
+    let usage = ai.Usage {}
+    // Two bytes a token is less than any language needs, so a piece fits.
+    for piece in pieces(lines, (if model.context_window == 0 { 100_000 } else { model.context_window }) * 2) {
+        let before = if summary.is_empty() { "" } else { "[Earlier summary]:\n$summary\n\n" }
+        let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n${SUM_UP.trim()}")] }], level: level.clone(), session: s.session() }
+        let tries: u64 = 0
+        loop {
+            let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { _ => () })?
+            usage.input += reply.usage.input
+            usage.output += reply.usage.output
+            usage.cache_read += reply.usage.cache_read
+            usage.cache_write += reply.usage.cache_write
+            usage.cost += reply.usage.cost
+            let text = ""
+            for b in reply.blocks { if b.kind == "text" { text.push(b.text) } }
+            if reply.error.is_empty() && reply.stop != "length" && !text.trim().is_empty() {
+                summary = text.trim().clone()
+                break
+            }
+            if tries < WAITS.len() && ai.may_pass(reply.error) {
+                std.sys.Clock.sleep(std.time.seconds(WAITS[tries]))
+                tries += 1
+                continue
+            }
+            let why = if !reply.error.is_empty() { reply.error.clone() } else if reply.stop == "length" { "the summary was cut off" } else { "the model wrote no summary" }
+            append(log, Event { kind: "error", text: "This conversation is too long for the model, and shortening it failed: $why", usage: .Some(usage) })?
+            return .Failed
+        }
+    }
+    append(log, Event { kind: "summary", text: summary, seen: cut, usage: .Some(usage), model: model.id.clone(), provider: model.provider.clone() })?
+    .Done
+}
+
+fn said(all: [ai.Message]) -> str {
+    let out = ""
+    for m in all { out.push("${m.role} ${m.blocks[0].text[0..m.blocks[0].text.floor_char_boundary(12)]},") }
+    out
+}
+
+test "the newest part stays, and a cut never parts a call from its result" {
+    let big = "abcd".repeat(100)
+    let log: Vec<Event> = [
+        Event { kind: "user", text: "first" },
+        Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a", name: "bash", input: "{}" }] },
+        Event { kind: "user", text: "meanwhile" },
+        Event { kind: "result", call_id: "a", tool: "bash", text: big.clone() },
+        Event { kind: "assistant", seen: 4, blocks: [ai.Block { kind: "call", id: "b", name: "bash", input: "{}" }] },
+        Event { kind: "user", text: "not seen yet" },
+        Event { kind: "result", call_id: "b", tool: "bash", text: big.clone() },
+    ]
+    // Even when the last result alone is too much, its reply is kept with it.
+    assert cut_at(log, 1, false) == .Some(4) && cut_at(log, 105, false) == .Some(4)
+    assert cut_at(log, 1000, false) == .Some(7) && cut_at(log, 1, true) == .Some(7)
+    provide { std.sys.MemFs } {
+        let short = log.clone()
+        short.push(Event { kind: "summary", text: "S", seen: 4 })
+        // What no reply before the cut had seen stays, word for word.
+        assert said(messages(short, "/s")) == "user The conversa,user meanwhile,assistant ,result abcdabcdabcd,user not seen yet,"
+        assert messages(short, "/s")[0].blocks[0].text.contains("<summary>\nS\n</summary>")
+        // The second time only what is new goes, and nothing is left to cut after that.
+        assert cut_at(short, 1, false) == .Some(8)
+        short.push(Event { kind: "summary", text: "T", seen: 8 })
+        assert cut_at(short, 1, true).is_none()
+        let left = messages(short, "/s")
+        assert left.len() == 2 && left[1].blocks[0].text == "not seen yet"
+    }
+}
+
+test "what is summed up is split where it is too long, and nothing is lost" {
+    let got = pieces(["aaaa", "bbbbbbbbbbbbé", "c"], 8)
+    let all = ""
+    for p in got {
+        assert p.len() <= 10
+        all.push(p)
+    }
+    assert all.replace("\n", "") == "aaaabbbbbbbbbbbbéc"
+}
+
+test "the size counts what came after the last reply, and starts over after a summary" {
+    let reply = Event { kind: "assistant", usage: .Some(ai.Usage { input: 10, cache_read: 1000, output: 5 }) }
+    let more = Event { kind: "result", text: "abcd".repeat(50) }
+    assert size_of([reply.clone(), more.clone()], ai.Ask {}) == 1065
+    assert size_of([reply, more, Event { kind: "summary", text: "S" }], ai.Ask { system: "abcd" }) == 1
+}

@@ -131,7 +131,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | the end of the chat's header | `models/model` |
-| `chat.user`, `chat.reply`, `chat.thinking`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
+| `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
 | `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
 | `chat.tool.TOOL` | the calls of one tool, instead of `chat.tool` | |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
@@ -274,6 +274,7 @@ After five crashes without progress it is given up. A `finish` that fails is tri
 - `prompt`: words for the agent's instructions, always the same.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+  `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
 
 ### A tool that waits

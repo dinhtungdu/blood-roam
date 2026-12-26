@@ -34,11 +34,19 @@ priv fn place(calls: [ai.Block], id: str) -> u64 {
 }
 
 /// The conversation in the order the model saw it, not the order things were written to the log.
-pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs } {
+pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs } { between(events, dir, view_of(events), events.len(), events.len()) }
+
+/// The part of it from a view up to the event `end`, with the person's messages up to the event `heard`.
+priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> Vec<ai.Message> needs { std.sys.Fs } {
     let out: Vec<ai.Message> = []
-    let sent: u64 = 0
+    if !view.summary.is_empty() { out.push(ai.Message { role: "user", blocks: [ai.text_block("The conversation history before this point was compacted into the following summary:\n\n<summary>\n${view.summary}\n</summary>")] }) }
+    let sent = view.sent
     let calls: Vec<ai.Block> = []
+    let i: u64 = 0
     for e in events {
+        let here = i
+        i += 1
+        if here < view.cut || here >= end { continue }
         if e.kind == "assistant" {
             calls = e.blocks.clone()
             add_from_person(events, mut sent, e.seen, mut out)
@@ -56,7 +64,7 @@ pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs
             }
         }
     }
-    add_from_person(events, mut sent, events.len(), mut out)
+    add_from_person(events, mut sent, heard, mut out)
     out
 }
 

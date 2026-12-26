@@ -90,6 +90,11 @@ function take(s, e, changed) {
   } else if (e.kind === "model") {
     s.model = e.model
     s.level = e.text
+  } else if (e.kind === "shortening") {
+    add({ kind: "note", text: "Shortening the conversation for the model…", live: true })
+  } else if (e.kind === "summary") {
+    dropPieces()
+    add({ kind: "summary", text: e.text })
   } else if (e.kind === "retry" || e.kind === "resumed") {
     dropPieces()
     s.busy = true

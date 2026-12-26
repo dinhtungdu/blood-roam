@@ -116,4 +116,20 @@ want "$(last 3)" 'you were woken with 89'
 want "$(last 2)" 'Done: how is it going?'
 [ ! -e "$work/working" ] || { echo "FAIL: a woken agent looks cut off"; exit 1; }
 [ "$(grep -c '"resumed"' "$log")" = "$cuts" ] || { echo "FAIL: a wait looks like a crash"; exit 1; }
+
+# A conversation that gets too long is shortened, before the request or when the provider refuses it.
+say 'TOOLONG'
+bin/agent "$work" "$work"
+want "$(last 3)" '"kind":"summary","text":"SUMMARY of'
+want "$(last 2)" 'Done: TOOLONG'
+say 'and now?'
+bin/agent "$work" "$work"
+[ "$(jq ".messages|length" "$work/request.json")" -le 4 ] || { echo "FAIL: the old messages were sent again"; jq -c ".messages[]" "$work/request.json" | cut -c1-200; exit 1; }
+want "$(jq -c '.messages[0]' "$work/request.json")" '<summary>\nSUMMARY of'
+echo '{"kind":"model","model":"anthropic/small","text":"low"}' >> "$log"
+say $'keep this in mind\nRUN {"name":"bash","input":{"command":"seq 9000"}}\nRUN {"name":"bash","input":{"command":"seq 9001 17000"}}\nRUN {"name":"bash","input":{"command":"seq 17001 25000"}}'
+bin/agent "$work" "$work"
+want "$(last 3)" '"text":"SUMMARY of'
+want "$(last 3)" '1 earlier.'
+want "$(last)" '"done"'
 echo "agent: ok"

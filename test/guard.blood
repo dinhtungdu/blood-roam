@@ -1,7 +1,7 @@
 /// A plugin for the tests: it watches the agent's tools, works in the background and asks another plugin.
 namespace guard.server
 
-fn about() -> roam.About { roam.About { hooks: ["prompt", "before_tool", "after_tool"], follows: ["notes/lines"], hears: ["guard/rang"] } }
+fn about() -> roam.About { roam.About { hooks: ["prompt", "before_tool", "after_tool", "before_shorten"], follows: ["notes/lines"], hears: ["guard/rang"] } }
 
 layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
     let ticks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
@@ -20,6 +20,10 @@ layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys
             return "null"
         }
         if c.method == "prompt" { return "It is tick ${ticks.load(.Acquire)} in ${c.cwd}." }
+        if c.method == "before_shorten" {
+            let what = std.json.decode<roam.ToShorten>(c.input) ?? fail host.Refused { message: "nothing to shorten" }
+            return std.json.encode(roam.Hooked { text: .Some("the guard's summary, with ${what.text.contains("[User]: Say hi")}") })
+        }
         let asked = std.json.decode<roam.ToolCall>(c.input) ?? roam.ToolCall { tool: "", input: std.json.Value.Null }
         let input = asked.input.encode()
         let out = roam.Hooked {}

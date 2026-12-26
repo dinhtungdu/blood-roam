@@ -9,6 +9,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "reply", slot: "chat.reply" },
         roam.Part { name: "thinking", slot: "chat.thinking" },
         roam.Part { name: "tool", slot: "chat.tool", reads: ["sessions"] },
+        roam.Part { name: "summary", slot: "chat.summary" },
         roam.Part { name: "note", slot: "chat.note" },
         roam.Part { name: "error", slot: "chat.error" },
     ] } }
@@ -23,6 +24,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "user" => "<div class=\"item user\">$text</div>"
         "reply" => "<div class=\"item reply\">${roam.markdown(item.text)}</div>${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}"
         "thinking" => "<details class=\"item\"><summary>Thinking</summary><div class=\"thinking\">$text</div></details>"
+        "summary" => "<details class=\"item\"><summary>The model now has a summary of what is above</summary><div class=\"reply\">${roam.markdown(item.text)}</div></details>"
         "tool" => tool(item, sessions)
         "error" => "<div class=\"item error\" role=\"alert\">$text</div>"
         _ => "<div class=\"item note\">$text</div>"

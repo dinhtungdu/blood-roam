@@ -2,9 +2,10 @@
 /// The server and the page both read a session from this file.
 namespace agent
 
-/// `kind` is start, model, user, delta, thinking, assistant, call, waiting, signal, result, retry, resumed, error, stopped or done.
+/// `kind` is start, model, user, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
+/// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
 @derive(std.Json)
@@ -105,7 +106,7 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
             }
             "resumed" => again += 1
             "user" | "model" | "signal" => ()
-            "delta" | "thinking" | "retry" => began = true
+            "delta" | "thinking" | "retry" | "shortening" => began = true
             _ => {
                 began = true
                 again = 0

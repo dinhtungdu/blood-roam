@@ -37,6 +37,12 @@ class Model(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"type":"error","error":{"message":"tool call without a result"}}')
             return
+        # Too long until it was shortened.
+        if "TOOLONG" in str(body["messages"][-1]) and "<summary>" not in str(body["messages"]) and "<conversation>" not in str(body["messages"]):
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"type":"error","error":{"message":"prompt is too long: 213462 tokens > 200000 maximum"}}')
+            return
         if "BUSY" in str(body["messages"][-1]["content"][-1].get("text")) and not Model.was_busy:
             Model.was_busy = True
             self.send_response(529)
@@ -49,7 +55,9 @@ class Model(BaseHTTPRequestHandler):
         last = body["messages"][-1]["content"][-1]
         text = last.get("text", "")
         calls = [json.loads(l[4:]) for l in text.splitlines() if l.startswith("RUN ")]
-        say = "On it." if calls else ("Done: " + str(last.get("content", text))[-200:])
+        if text.startswith("<conversation>"):
+            calls = []
+        say = f"SUMMARY of {text.count('[User]')} messages, {text.count('[Earlier summary]')} earlier." if text.startswith("<conversation>") else "On it." if calls else ("Done: " + str(last.get("content", text))[-200:])
         self.send({"type": "message_start", "message": {"usage": {"input_tokens": 1000, "output_tokens": 1}}})
         self.send({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         for word in say.split(" "):

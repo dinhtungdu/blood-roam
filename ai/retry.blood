@@ -19,6 +19,26 @@ pub fn may_pass(error: str) -> bool {
     low.starts_with("could not reach the model") || low == CUT_SHORT || has_any(low, PASSING)
 }
 
+/// How providers say that a request is longer than the model can take.
+const TOO_LONG: [str; 23] = [
+    "prompt is too long", "prompt too long", "prompt exceeds max length", "request_too_large", "decoded body exceeds", "input is too long for requested model", "exceeds the context window"
+    "maximum context length", "context window exceeded", "maximum prompt length is", "reduce the length of the messages", "maximum allowed input length", "longer than the model"
+    "exceeds the limit of", "exceeds the available context size", "greater than the context length", "context window exceeds limit", "exceeded model token limit"
+    "but the configured context size is", "model_context_window_exceeded", "range of input length should be", "context_length_exceeded", "token limit exceeded"
+]
+
+/// Whether a request failed because it is too long. A provider that is only busy can say "too many tokens" too.
+pub fn too_long(error: str) -> bool {
+    let low = std.text.ascii_lower_str(error)
+    if low.starts_with("429 ") || has_any(low, ["rate limit", "too many requests", "throttl"]) { return false }
+    low.starts_with("413 ") || has_any(low, TOO_LONG) || low.contains("too many tokens") || low.contains("input token count") && low.contains("exceeds the maximum")
+}
+
+test "a request that is too long is told from a busy provider" {
+    for e in ["400 prompt is too long: 213462 tokens > 200000 maximum", "413 ", "400 The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)", "400 This model's maximum context length is 131072 tokens"] { assert too_long(e) }
+    for e in ["throttlingException: Too many tokens", "429 Too many tokens", "401 bad key"] { assert !too_long(e) }
+}
+
 test "a busy provider is asked again, but not a used-up account or a wrong request" {
     for e in ["529 Overloaded", "503 ", "throttlingException: Too many tokens", CUT_SHORT, "could not reach the model: curl: (6)", "Overloaded", "429 Rate limit reached"] { assert may_pass(e) }
     for e in ["429 You exceeded your current quota, please check your plan and billing details", "401 bad key", "400 prompt is too long: 429 tokens", "the model stopped: refusal"] { assert !may_pass(e) }

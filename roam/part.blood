@@ -69,7 +69,7 @@ pub struct Add { pub to: str, pub value: std.json.Value }
 pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null }
 
 /// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
-/// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool" and "after_tool".
+/// `hooks` names what the agent asks this plugin while it works: "prompt", "before_tool", "after_tool" and "before_shorten".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 @derive(std.Json)
 pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
@@ -77,6 +77,11 @@ pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: V
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json)
 pub struct ToolCall { pub tool: str, pub input: std.json.Value, pub text: str = "", pub failed: bool = false }
+
+/// What `before_shorten` is asked, when a conversation gets too long for the model: the part that goes, as text, and the summary of what went before it.
+/// Its answer's `text` is the new summary of both, and with `refuse` nothing goes. Without either, the agent's model sums it up.
+@derive(std.Json)
+pub struct ToShorten { pub summary: str = "", pub text: str }
 
 /// What they answer. Nothing in it means: go on as it is.
 /// With `wait` the tool doesn't run yet, and the hook is asked again later, as a tool that waits is.

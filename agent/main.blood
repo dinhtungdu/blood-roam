@@ -12,6 +12,7 @@ const WAITS: [i64; 3] = [2, 4, 8]
 
 priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
     let tries: u64 = 0
+    let refused: u64 = 0
     loop {
         let events = read(log)?
         if !open_calls(events).is_empty() {
@@ -37,12 +38,33 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         }
         // Plugins too, so the agent can use a tool right after it made it.
         let added = from_plugins(s)?
-        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level, session: s.session() }
+        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level: level.clone(), session: s.session() }
+        let window = model.context_window
+        if window > 0 && size_of(events, ask) > window - at_most_a_quarter(FREE, window) {
+            if cut_at(events, at_most_a_quarter(KEPT, window), false) is .Some(cut) {
+                match shorten(s, log, added, events, cut, model, access, level)? {
+                    .Done => continue
+                    .Failed => return
+                    .Refused => ()
+                }
+            }
+        }
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
         })?
         if !reply.error.is_empty() {
+            // The provider counts it as longer than we do. The second time only the summary stays.
+            if refused < 2 && ai.too_long(reply.error) {
+                refused += 1
+                if cut_at(events, at_most_a_quarter(KEPT, window), refused == 2) is .Some(cut) {
+                    match shorten(s, log, added, events, cut, model, access, level)? {
+                        .Done => continue
+                        .Failed => return
+                        .Refused => ()
+                    }
+                }
+            }
             if tries < WAITS.len() && ai.may_pass(reply.error) {
                 append(log, Event { kind: "retry", text: "${reply.error}\nTrying again in ${WAITS[tries]} seconds." })?
                 std.sys.Clock.sleep(std.time.seconds(WAITS[tries]))
@@ -53,6 +75,7 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
             return
         }
         tries = 0
+        refused = 0
         // A reply cut off by its length limit can end inside a tool call, so those calls are dropped.
         let blocks = if reply.stop == "length" { reply.blocks.filter { b => b.kind != "call" } } else { reply.blocks.clone() }
         append(log, Event {
