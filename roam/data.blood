@@ -3,7 +3,13 @@ namespace roam
 
 /// "place": what the address asks for. `kind` is session, app, view, or empty for the start.
 @derive(std.Json)
-pub struct Place { pub kind: str = "", pub name: str = "" }
+pub struct Place {
+    pub kind: str = ""
+    pub name: str = ""
+    /// What is open next to a session, and what it shows: `#SESSION/PANE/WHAT` in the address.
+    pub pane: str = ""
+    pub what: str = ""
+}
 
 /// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `model`, `level` and `busy`.
 @derive(std.Json)

@@ -47,6 +47,7 @@ const DRAWN: u32 = 27
 const SAFE_SCRIPT: u32 = 28
 const SAFE_CORE: u32 = 29
 const VERSION: u32 = 30
+const RAW: u32 = 31
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -86,6 +87,19 @@ priv fn picture(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
     file("$dir/images/$name", kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
 }
 
+/// Any file of this computer, to look at or to download. The sandbox keeps a program in it from running as Roam.
+priv fn raw(path: str) -> http.Response needs { std.sys.Fs } {
+    let end = std.text.lower(std.path.extension(path) ?? "")
+    let kind = match end {
+        "png" | "gif" | "webp" | "avif" => "image/$end"
+        "jpg" | "jpeg" => "image/jpeg"
+        "svg" => "image/svg+xml"
+        _ => "application/octet-stream"
+    }
+    let out = file(path, kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
+    if kind == "application/octet-stream" { out.with_header("Content-Disposition", "attachment") } else { out }
+}
+
 /// The log from byte `from` on. The page asks again whenever it hears the log grew, so it never misses an event.
 priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
@@ -107,6 +121,11 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     }
     if req.route_id == SCRIPT || req.route_id == SAFE_SCRIPT { return file("$home/server/web/app.js", "text/javascript; charset=utf-8") }
     if req.route_id == CORE || req.route_id == SAFE_CORE { return file("$home/server/web/core.js", "text/javascript; charset=utf-8") }
+    if req.route_id == RAW {
+        let path = "/"
+        std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
+        return raw(path)
+    }
     if req.route_id == VERSION { return http.Response.text(200, setup.home.clone()) }
     if req.route_id == PAGE_PLUGINS { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, true)?) }
     if req.route_id == BUILT_IN { return http.Response.json(200, plugin.page_plugins(setup.data, home, false)?) }
@@ -235,6 +254,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Get, "/safe/app.js", SAFE_SCRIPT)?
         b.add(.Get, "/safe/core.js", SAFE_CORE)?
         b.add(.Get, "/api/version", VERSION)?
+        b.add(.Get, "/api/raw/*path", RAW)?
         b.add(.Get, "/app.js", SCRIPT)?
         b.add(.Get, "/core.js", CORE)?
         b.add(.Get, "/api/page", PAGE_PLUGINS)?

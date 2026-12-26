@@ -131,9 +131,9 @@ async function read(s) {
 const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool }) => ({ key, kind, tool })) ?? [] })
 
 function placeNow() {
-  const [kind, name] = location.hash.slice(1).split("/")
+  const [kind, name, ...rest] = location.hash.slice(1).split("/").map((one) => decodeURIComponent(one))
   if (name && ["app", "view"].includes(kind)) return { kind, name }
-  return sessions.some((s) => s.id === kind) ? { kind: "session", name: kind } : { kind: "", name: "" }
+  return sessions.some((s) => s.id === kind) ? { kind: "session", name: kind, pane: name ?? "", what: rest.join("/") } : { kind: "", name: "" }
 }
 
 function show() {
@@ -145,6 +145,7 @@ function show() {
   } else if (current) Object.assign(current, known)
   document.title = known?.title ?? "Roam"
   page.setData({ place, sessions, apps, ...view() })
+  page.tidy()
   if (current) read(current)
 }
 
@@ -159,10 +160,12 @@ async function load(name) {
   if (name === "providers") return loadProviders()
   if (name === "sign-in") return setTimeout(() => page.setData({ "sign-in": signIn }))
   if (name === "problem") return
-  const [plugin, method] = name.split("/")
-  if (!method || method.startsWith("..")) return
-  const got = await ask(`/api/ask/${plugin}/${method}`)
-  page.setData(got.ok ? { [name]: got.answer } : { problem: `${name}: ${got.value}` })
+  const [plugin, method, ...rest] = name.split("/")
+  if (!method || method.startsWith("..") || plugin === "item") return
+  // What follows the method is its argument, as one text.
+  const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
+  // A part that asked for one thing, such as a folder, says itself what is wrong with it.
+  page.setData(got.ok ? { [name]: got.answer } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
 }
 
 async function loadProviders() {

@@ -13,6 +13,7 @@ pub struct Part {
     pub order: i64 = 100
     @std.Json(omit_empty: true) pub replaces: str = ""
     /// The data the part is drawn from: the page's own, such as "sessions", or a plugin's, as "plugin/method".
+    /// For data that depends on something, such as a folder, use `slot_from` with "plugin/method/ARGUMENT".
     /// The page draws the part again when that data changes.
     @std.Json(omit_empty: true) pub reads: Vec<str> = []
 }
@@ -82,6 +83,17 @@ pub struct Answer {
 /// Text made safe to put in HTML, also inside a quoted attribute.
 pub fn safe(text: str) -> str {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// A path or name made fit for an address. Slashes stay.
+pub fn address(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Path)
+    out
+}
+
+test "an address holds no character with a meaning of its own" {
+    assert address("/a b/é#%.md") == "/a%20b/%C3%A9%23%25.md"
 }
 
 /// Any value as JSON, for `state`, `args` and `given`.

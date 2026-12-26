@@ -6,6 +6,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "frame", slot: "page", reads: ["place"] },
         roam.Part { name: "home", slot: "home" },
         roam.Part { name: "app", slot: "app", reads: ["apps", "place"] },
+        roam.Part { name: "side", slot: "side", reads: ["place"] },
+        roam.Part { name: "toggle", slot: "chat.header", order: 200, reads: ["place"] },
         roam.Part { name: "problem", slot: "over", reads: ["problem"] },
     ] } }
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] } }
@@ -13,6 +15,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let html = match a.part {
         "home" => "<p class=\"note center\">Pick a session or make a new one</p>"
         "app" => app(roam.data<Vec<roam.App>>(a, "apps") ?? [], place.name)
+        "side" => side(place)
+        "toggle" => if place.pane.is_empty() { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Files</a>" } else { "" }
         "problem" => problem(roam.data<str>(a, "problem") ?? "")
         _ => frame(place)
     }
@@ -21,13 +25,18 @@ fn answer(a: roam.Asked) -> roam.Answer {
 
 fn frame(place: roam.Place) -> str {
     let main = match place.kind {
-        "session" => roam.slot("chat", "", "null")
+        "session" => if place.pane.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\">${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
         "app" => roam.slot("app", "", "null")
         "view" => roam.slot("view.${place.name} home", place.name, "null")
         _ => roam.slot("home", "", "null")
     }
     let open = if place.kind.is_empty() { "" } else { " open" }
     "<style>$STYLE</style><div class=\"frame$open\"><nav>${roam.slot("sidebar", "", "null")}</nav><main>$main</main></div>${roam.slot("over", "", "null")}"
+}
+
+/// What is open next to the chat. A plugin adds one with a link in `side.tabs` and a part in `side.NAME`.
+fn side(place: roam.Place) -> str {
+    "<header><div class=\"tabs\">${roam.slot("side.tabs", "", "null")}</div><a class=\"button\" href=\"#${roam.safe(place.name)}\" aria-label=\"Close\">✕</a></header>${roam.slot("side.${place.pane}", place.name, "null")}"
 }
 
 /// An app is a page of its own. The version is part of its address, so a new build reloads it and nothing else does.

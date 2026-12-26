@@ -116,17 +116,20 @@ export function createPage(root, { call, need, report, saved }) {
     return []
   }
 
+  function want(name) {
+    if (name in data || asked.has(name)) return
+    asked.add(name)
+    need(name)
+  }
+
   function givenTo(box) {
     const from = box.parentNode.getAttribute("from")
+    if (from) want(from)
     return from ? (data[from] ?? null) : JSON.parse(box.parentNode.getAttribute("given") || "null")
   }
 
   function question(part, box, rest) {
-    for (const name of part.reads ?? []) {
-      if (name in data || asked.has(name)) continue
-      asked.add(name)
-      need(name)
-    }
+    for (const name of part.reads ?? []) want(name)
     const known = (part.reads ?? []).filter((name) => name in data)
     return { part: part.name, given: box.given, data: Object.fromEntries(known.map((name) => [name, data[name]])), state: states.get(box.place) ?? null, ...rest }
   }
@@ -232,8 +235,19 @@ export function createPage(root, { call, need, report, saved }) {
     settle()
   }
 
+  // Data with an argument is dropped once nothing on the page shows it, so a long visit doesn't keep every folder and file.
+  function tidy() {
+    const used = new Set([...root.querySelectorAll("roam-slot[from]")].map((slot) => slot.getAttribute("from")))
+    for (const name of asked) {
+      if (name.split("/").length < 3 || used.has(name)) continue
+      asked.delete(name)
+      delete data[name]
+    }
+  }
+
   return {
     states,
+    tidy,
     setData,
     // Puts new code in: a list of { name, version, bytes }. Each must first draw every one of its parts that is on the page now.
     // When one can't, its old code stays.

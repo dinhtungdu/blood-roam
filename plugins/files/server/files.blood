@@ -1,0 +1,115 @@
+/// Folders and files of this computer, for the page. `list` and `read` take a full path.
+namespace files.server
+
+@derive(std.Json)
+struct Entry { pub name: str, pub dir: bool, pub size: u64 }
+
+@derive(std.Json)
+struct Folder { pub path: str, pub entries: Vec<Entry>, pub more: u64 = 0 }
+
+@derive(std.Json)
+struct File { pub path: str, pub size: u64, pub text: Option<str> = Option.None }
+
+/// A place the page shows, and what it looked like when it was last asked for.
+struct Shown { path: str, print: str, asked: i64 }
+
+const MOST_ENTRIES: u64 = 1_000
+const MOST_TEXT: u64 = 1_048_576
+/// The page asks again whenever something changed, so a place nobody asked for in ten minutes is only looked at until then.
+const FORGET_MS: i64 = 600_000
+
+fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { host.Refused } {
+    std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail host.Refused { message: "There is no $path, or it may not be opened." } }
+}
+
+/// Changes when the file does, or when something is added to or taken from the folder.
+fn print(path: str) -> str needs { std.sys.Fs } {
+    let s = (try std.sys.Fs.stat(path)).ok() ?? return "gone"
+    "${s.len} ${s.modified.ns}"
+}
+
+fn list(path: str) -> Folder needs { std.sys.Fs } fails { host.Refused } {
+    let all = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => fail host.Refused { message: "The folder $path can't be opened." } }
+    let entries: Vec<Entry> = []
+    let more: u64 = 0
+    for f in all {
+        if entries.len() >= MOST_ENTRIES {
+            more += 1
+            continue
+        }
+        // A link that leads nowhere is still listed.
+        let s = (try std.sys.Fs.stat(std.path.join(path, f.name))).ok()
+        entries.push(match s {
+            .Some(s) => Entry { name: f.name.clone(), dir: s.kind is std.sys.FileKind.Dir, size: s.len }
+            .None => Entry { name: f.name.clone(), dir: false, size: 0 }
+        })
+    }
+    entries.sort_by({ a, b => if a.dir != b.dir { b.dir.cmp(a.dir) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } })
+    Folder { path: path.clone(), entries, more }
+}
+
+fn read(path: str) -> File needs { std.sys.Fs } fails { host.Refused } {
+    let s = stat(path)?
+    if s.kind is std.sys.FileKind.Dir { fail host.Refused { message: "$path is a folder." } }
+    let out = File { path: path.clone(), size: s.len }
+    if s.len > MOST_TEXT { return out }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .Some(t) { if !t.contains("\0") { out.text = .Some(t.clone()) } }
+    out
+}
+
+fn note(mut all: Vec<Shown>, path: str, now: i64) needs { std.sys.Fs } {
+    all.retain { s => s.path != path && now - s.asked < FORGET_MS }
+    all.push(Shown { path: path.clone(), print: print(path), asked: now })
+}
+
+fn changed(mut all: Vec<Shown>) -> bool needs { std.sys.Fs } {
+    let out = false
+    let i: u64 = 0
+    while i < all.len() {
+        let now = print(all[i].path)
+        if now != all[i].print {
+            out = true
+            all[i].print = now
+        }
+        i += 1
+    }
+    out
+}
+
+fn no_places() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
+
+layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
+    let shown: std.sync.Mutex<Vec<Shown>> = no_places()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method != "list" && c.method != "read" { fail host.Refused { message: "there is no ${c.method}" } }
+        let path = std.json.decode<str>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is not a path" } }
+        if !path.starts_with("/") { fail host.Refused { message: "the path must be a full one" } }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        shown.with { mut all => note(mut all, path, now) }
+        if c.method == "list" { std.json.encode(list(path)?) } else { std.json.encode(read(path)?) }
+    }
+
+    /// Looks every second whether something the page shows has changed.
+    fn work() -> Option<i64> {
+        if (shown.with { mut all => changed(mut all) }) { host.tell() }
+        .Some(1_000)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Files } { host.serve()? } }? }
+}
+
+test "folders come first, and a file that isn't text says so" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/zoo")?
+        std.sys.write_text("/w/Beta", "b")?
+        std.sys.write_text("/w/alpha", "a\0")?
+        let names: Vec<str> = []
+        for e in list("/w")?.entries { names.push(e.name.clone()) }
+        assert std.text.join(names, " ") == "zoo alpha Beta"
+        assert read("/w/Beta")?.text == .Some("b") && read("/w/alpha")?.text.is_none()
+    }
+}

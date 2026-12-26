@@ -1,0 +1,145 @@
+/// The Files pane next to a session: one folder at a time, and one file. The address says which: `#SESSION/files/PATH`.
+/// A path that ends in `/` is a folder. Without a path it is the folder the session works in.
+namespace files.page
+
+@derive(std.Json)
+struct Entry { pub name: str, pub dir: bool, pub size: u64 }
+
+@derive(std.Json)
+struct Folder { pub path: str = "", pub entries: Vec<Entry> = [], pub more: u64 = 0, pub problem: str = "" }
+
+@derive(std.Json)
+struct File { pub path: str = "", pub size: u64 = 0, pub text: Option<str> = Option.None, pub problem: str = "" }
+
+/// What the person chose for looking at files.
+@derive(std.Json)
+struct Look { pub hidden: bool = false, pub source: bool = false }
+
+@derive(std.Json)
+struct Text { pub text: str }
+
+const STYLE: str = """
+.files { flex: 1; min-height: 0; overflow: auto; padding: 8px 0 }
+.files a.entry { display: flex; gap: 10px; align-items: center; min-height: 40px; padding: 4px 16px; color: inherit; text-decoration: none }
+.files a.entry:hover { background: var(--soft) }
+.files .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.files small { color: var(--quiet); font-size: 13px }
+.crumbs { display: flex; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px }
+.crumbs a { color: inherit; padding: 4px; overflow-wrap: anywhere }
+.crumbs a:not(:hover) { text-decoration: none }
+.files .shown { padding: 8px 16px }
+.files pre.source { max-height: none; margin: 0; background: none; border-radius: 0; padding: 8px 16px; white-space: pre; overflow: visible; width: max-content; min-width: 100% }
+.files .shown img { max-width: 100% }
+.filebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line) }
+.filebar :is(button, .button) { padding: 6px 10px; font-size: 14px }
+"""
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "tab", slot: "side.tabs", order: 100, reads: ["place"] },
+        roam.Part { name: "pane", slot: "side.files", reads: ["place", "session"] },
+        roam.Part { name: "folder", slot: "files.folder", reads: ["place"] },
+        roam.Part { name: "file", slot: "files.file" },
+    ] } }
+    let look = roam.from<Look>(a.state) ?? Look {}
+    if a.what == "happened" { return happened(a, look) }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let html = match a.part {
+        "tab" => "<a href=\"#${roam.safe(place.name)}/files\"${if place.pane == "files" { " aria-current=\"page\"" } else { "" }}>Files</a>"
+        "folder" => folder(roam.from<Folder>(a.given), place.name, look)
+        "file" => file(roam.from<File>(a.given), look)
+        _ => pane(place, roam.data<roam.Session>(a, "session") ?? return roam.Answer {})
+    }
+    roam.Answer { html }
+}
+
+fn happened(a: roam.Asked, look: Look) -> roam.Answer {
+    if a.happened.name == "copy" { return roam.Answer { calls: [roam.Call { to: "roam/copy", args: roam.json(Text { text: a.happened.value.clone() }) }] } }
+    if a.happened.name == "hidden" { return roam.state(Look { hidden: !look.hidden, source: look.source }) }
+    roam.state(Look { hidden: look.hidden, source: !look.source })
+}
+
+/// A path as it goes in an address.
+fn address(path: str) -> str { roam.safe(roam.address(path)) }
+
+fn crumbs(session: str, path: str) -> str {
+    let out = "<div class=\"crumbs\" role=\"navigation\" aria-label=\"Folder\"><a href=\"#$session/files//\">/</a>"
+    let so_far = "/"
+    let parts = path.split("/").filter { p => !p.is_empty() }
+    let i: u64 = 0
+    // The first slash of a path is left out of an address.
+    so_far = ""
+    for p in parts {
+        i += 1
+        let last_file = i == parts.len() && !path.ends_with("/")
+        so_far.push(if last_file { p.clone() } else { "$p/" })
+        out.push("<a href=\"#$session/files/${address(so_far)}\">${roam.safe(p)}${if last_file { "" } else { "/" }}</a>")
+    }
+    "$out</div>"
+}
+
+fn pane(place: roam.Place, s: roam.Session) -> str {
+    let path = if place.what.is_empty() { "${s.cwd}/" } else if place.what.starts_with("/") { place.what.clone() } else { "/${place.what}" }
+    let id = roam.safe(s.id)
+    let inner = if path.ends_with("/") {
+        let folder = if path == "/" { "/" } else { path[0..path.len() - 1].clone() }
+        roam.slot_from("files.folder", path, "files/list/$folder")
+    } else { roam.slot_from("files.file", path, "files/read/$path") }
+    "<style>$STYLE</style>${crumbs(id, path)}$inner"
+}
+
+fn size(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    if n < 1_000_000 { return "${n / 1000} KB" }
+    if n < 1_000_000_000 { return "${n / 1_000_000}.${n / 100_000 % 10} MB" }
+    "${n / 1_000_000_000}.${n / 100_000_000 % 10} GB"
+}
+
+fn wrong(problem: str) -> str { "<p class=\"error center\" role=\"alert\">${roam.safe(problem)}</p>" }
+
+fn folder(got: Option<Folder>, session: str, look: Look) -> str {
+    let f = got ?? return "<p class=\"note center\">Loading…</p>"
+    if !f.problem.is_empty() { return wrong(f.problem) }
+    let base = if f.path == "/" { "/" } else { "${f.path}/" }
+    let out = "<div class=\"files\" key=\"${roam.safe(f.path)}\">"
+    let hidden: u64 = 0
+    let any = false
+    for e in f.entries {
+        if e.name.starts_with(".") {
+            hidden += 1
+            if !look.hidden { continue }
+        }
+        any = true
+        let to = address("${base[1..base.len()]}${e.name}${if e.dir { "/" } else { "" }}")
+        out.push("<a class=\"entry\" key=\"${roam.safe(e.name)}\" href=\"#${roam.safe(session)}/files/$to\"><span aria-hidden=\"true\">${if e.dir { "📁" } else { "📄" }}</span><span class=\"name\">${roam.safe(e.name)}${if e.dir { "/" } else { "" }}</span>${if e.dir { "" } else { "<small>${size(e.size)}</small>" }}</a>")
+    }
+    if !any { out.push("<p class=\"note center\">Nothing to show here</p>") }
+    if f.more > 0 { out.push("<p class=\"note center\">${f.more} more are not listed</p>") }
+    out.push("</div>")
+    if hidden > 0 { out.push("<div class=\"filebar\"><button on-click=\"hidden\">${if look.hidden { "Hide hidden files" } else { "Show $hidden hidden" }}</button></div>") }
+    out
+}
+
+fn is_picture(path: str) -> bool {
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"] { if std.text.lower(path).ends_with(end) { return true } }
+    false
+}
+
+fn file(got: Option<File>, look: Look) -> str {
+    let f = got ?? return "<p class=\"note center\">Loading…</p>"
+    if !f.problem.is_empty() { return wrong(f.problem) }
+    let raw = "/api/raw${address(f.path)}"
+    let markdown = std.text.lower(f.path).ends_with(".md")
+    let shown = if is_picture(f.path) { "<div class=\"shown\"><img src=\"$raw?${f.size}\" alt=\"${roam.safe(f.path)}\"></div>" } else {
+        match f.text {
+            .Some(t) => if markdown && !look.source { "<div class=\"shown reply\">${roam.markdown(t)}</div>" } else { "<pre class=\"source\">${roam.safe(t)}</pre>" }
+            .None => "<p class=\"note center\">This file isn't text, or is too large to show. You can download it.</p>"
+        }
+    }
+    let kind = if markdown { "<button on-click=\"source\">${if look.source { "Show as page" } else { "Show source" }}</button>" } else { "" }
+    let path = roam.safe(f.path)
+    "<div class=\"files\" key=\"$path\">$shown</div><div class=\"filebar\"><small>${size(f.size)}</small><span class=\"gap\"></span>$kind<button on-click=\"copy\" data-value=\"$path\">Copy path</button><a class=\"button\" href=\"$raw\" download>Download</a></div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
