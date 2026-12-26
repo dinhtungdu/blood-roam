@@ -91,7 +91,10 @@ priv fn anthropic_thinking(m: Model, level: str, limit: u64) -> str {
     if m.flag("forceAdaptiveThinking", false) {
         let word = m.level_word(level)
         let effort = if word == "minimal" { "low" } else { word }
-        return ",\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":${quoted(effort)}}"
+        // Newer models tie their thinking to the instructions and tools of its time. A plugin changes these while the agent works,
+        // and then the old thinking must be dropped, not refused.
+        let binding = if m.flag("supportsMidConvoEffort", false) { ",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}" } else { "" }
+        return ",\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"$binding},\"output_config\":{\"effort\":${quoted(effort)}}"
     }
     let budget = thinking_budget(level, limit)
     if budget == 0 { return "" }
@@ -105,7 +108,8 @@ pub fn anthropic_request(m: Model, a: Ask) -> Request {
     let tools: Vec<str> = []
     for t in a.tools { tools.push("{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"input_schema\":${t.schema}$eager") }
     let mark = if m.flag("supportsCacheControlOnTools", true) { CACHE } else { "" }
-    let body = "{\"model\":${quoted(m.id)},\"max_tokens\":$limit,\"stream\":true${anthropic_thinking(m, level, limit)}"
+    let thinking = anthropic_thinking(m, level, limit)
+    let body = "{\"model\":${quoted(m.id)},\"max_tokens\":$limit,\"stream\":true$thinking"
     if !a.system.is_empty() { body.push(",\"system\":[{\"type\":\"text\",\"text\":${quoted(a.system)}$CACHE}]") }
     if !tools.is_empty() { body.push(",\"tools\":[${std.text.join(tools, "},")}$mark}]") }
     body.push(",\"messages\":${anthropic_messages(prepare(a.messages, m), m.flag("allowEmptySignature", false))}}")
@@ -113,6 +117,7 @@ pub fn anthropic_request(m: Model, a: Ask) -> Request {
     let betas: Vec<str> = []
     if eager.is_empty() && !tools.is_empty() { betas.push("fine-grained-tool-streaming-2025-05-14") }
     if m.reasoning && level != "off" && !m.flag("forceAdaptiveThinking", false) { betas.push("interleaved-thinking-2025-05-14") }
+    if thinking.contains("block_binding") { betas.push("thinking-binding-controls-2026-08-01") }
     if !betas.is_empty() { headers.push("anthropic-beta: ${std.text.join(betas, ",")}") }
     Request { path: "/v1/messages", headers, body }
 }
@@ -202,6 +207,8 @@ test "a failed result's image goes behind all results, before the person's words
 test "new models get an effort word and old ones a budget that leaves room to answer" {
     let ask = Ask { level: "high" }
     assert anthropic_request(claude(r#"{"forceAdaptiveThinking":true}"#), ask).body.contains(r#""output_config":{"effort":"high"}"#)
+    let newest = anthropic_request(claude(r#"{"forceAdaptiveThinking":true,"supportsMidConvoEffort":true}"#), ask)
+    assert newest.body.contains(r#""block_binding":{"prefix_mismatch_behavior":"drop_block"}}"#) && std.text.join(newest.headers, ";").contains("thinking-binding-controls")
     assert anthropic_request(claude("{}"), ask).body.contains(r#""budget_tokens":7976,"#)
     assert anthropic_request(claude("{}"), Ask {}).body.contains(r#""thinking":{"type":"disabled"}"#)
 }
