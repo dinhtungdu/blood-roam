@@ -243,7 +243,8 @@ fn screen(a: roam.Asked) -> roam.Answer {
     }
     let s = newest(a, t) ?? return roam.Answer { html: "<div class=\"terminal\"></div>" }
     if !s.problem.is_empty() { return roam.Answer { html: "<p class=\"note center\" role=\"alert\">${roam.safe(s.problem)}</p>" } }
-    let out = "<div class=\"terminal\"><div class=\"scroll\" keep-end on-size=\"size\"><label>"
+    // Without `for`, a click on the terminal would press the button for earlier lines, which comes first.
+    let out = "<div class=\"terminal\"><div class=\"scroll\" keep-end on-size=\"size\"><label for=\"typing-$id\">"
     if !s.full {
         let end = s.from / BLOCK
         let oldest = s.first / BLOCK
@@ -260,7 +261,7 @@ fn screen(a: roam.Asked) -> roam.Answer {
     let place = "left: ${c.col}ch; top: ${c.row * 18}px"
     out.push("<div class=\"screen\" key=\"screen\">")
     // It comes first, so it stays the same field however many lines there are, and keeps the focus.
-    if !s.ended { out.push("<textarea autofocus on-keys=\"keys\" aria-label=\"Terminal\" style=\"$place\" autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"off\" spellcheck=\"false\"></textarea>") }
+    if !s.ended { out.push("<textarea id=\"typing-$id\" autofocus on-keys=\"keys\" aria-label=\"Terminal\" style=\"$place\" autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"off\" spellcheck=\"false\"></textarea>") }
     out.push(lines(s.lines))
     if s.cursor is .Some(_) { out.push("<div class=\"cursor\" style=\"$place\"></div>") }
     out.push("</div></label></div>")
