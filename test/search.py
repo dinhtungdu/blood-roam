@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         page.run("document.querySelector('[runs=figures]').click()")
         page.until("/of 200K tokens/.test(document.querySelector('.context-sheet')?.innerText)", "the figures")
         fits("the sheet")
+        time.sleep(0.5)  # a press right after a redraw can miss
         page.press(".context-sheet header button")
         page.until("!document.querySelector('.context-sheet')", "the sheet closes")
         page.press(".write")
