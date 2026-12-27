@@ -92,8 +92,9 @@ const DEEPEST = 60 // boxes inside each other. More than this means a part draws
 // `call(to, args)` does what a part asks for outside it and answers { ok, answer } or { ok: false, value }.
 // `need(name)` is asked once for data that a part reads and the page doesn't have yet.
 // `report(plugin, error)` tells the server what broke, so the agent can read it.
-export function createPage(root, { call, need, report, saved }) {
-  const plugins = new Map() // name -> { ask, version, parts }
+// `older(version, name, value)` turns something Roam gives into what it was in an older version, and `newer` what an older plugin asks into today's.
+export function createPage(root, { call, need, report, saved, version: today, older, newer }) {
+  const plugins = new Map() // name -> { ask, version, parts, knows }
   const states = new Map(saved) // place of a part -> its state. It outlives the part's code.
   const data = {}
   const asked = new Set()
@@ -119,6 +120,13 @@ export function createPage(root, { call, need, report, saved }) {
     return []
   }
 
+  // Another plugin can be a newer version by now, so whoever uses it says which one it was made for: "notes@1/list".
+  const OWN_DATA = ["roam", "item", "access"]
+  function unversioned(plugin, name) {
+    const [who, method] = name.split("/")
+    return method && who !== plugin && !who.includes("@") && !OWN_DATA.includes(who) ? `${plugin} has to say which version of ${who} it was made for, as in "${who}@1/${method}"` : ""
+  }
+
   function want(name) {
     if (name in data || asked.has(name)) return
     asked.add(name)
@@ -126,21 +134,42 @@ export function createPage(root, { call, need, report, saved }) {
   }
 
   function givenTo(box) {
-    const from = box.parentNode.getAttribute("from")
-    if (from) want(from)
-    return from ? (data[from] ?? null) : JSON.parse(box.parentNode.getAttribute("given") || "null")
+    const slot = box.parentNode
+    const from = slot.getAttribute("from")
+    if (from) {
+      const owner = slot.closest("roam-part")?.entry.plugin
+      const why = owner && unversioned(owner, from)
+      if (why) throw new Error(why)
+      want(from)
+      return data[from] ?? null
+    }
+    const text = slot.getAttribute("given") || "null"
+    // A part that draws around the one it replaces hands on what it got itself, perhaps in the shape of an older Roam.
+    const outer = slot.closest("roam-part")
+    return outer?.told && slot.getAttribute("name").startsWith("part:") && text === outer.told ? outer.given : JSON.parse(text)
   }
 
+  // What a part gets, as the version of Roam that its code was built with knows it.
+  const as = (part, name, value) => older(part.knows, name, value)
+
+
   function question(part, box, rest) {
-    for (const name of part.reads ?? []) want(name)
+    for (const name of part.reads ?? []) {
+      const why = unversioned(box.entry.plugin, name)
+      if (why) throw new Error(why)
+      want(name)
+    }
     const known = (part.reads ?? []).filter((name) => name in data)
-    return { part: part.name, given: box.given, data: Object.fromEntries(known.map((name) => [name, data[name]])), state: states.get(box.place) ?? null, ...rest }
+    const slot = box.parentNode
+    const given = as(part, slot.getAttribute("from") ?? `given/${slot.getAttribute("name")}`, box.given)
+    box.told = given === box.given ? null : JSON.stringify(given)
+    return { part: part.name, given, data: Object.fromEntries(known.map((name) => [name, as(part, name, data[name])])), state: states.get(box.place) ?? null, ...rest }
   }
 
   function draw(box) {
     const next = document.createElement("template")
-    box.given = givenTo(box)
     try {
+      box.given = givenTo(box)
       next.innerHTML = plugins.get(box.entry.plugin).ask(question(box.entry, box, { what: "draw" })).html ?? ""
     } catch (error) {
       report(box.entry.plugin, error)
@@ -245,7 +274,11 @@ export function createPage(root, { call, need, report, saved }) {
       settle()
     }
     for (const one of answer.calls ?? []) {
-      call(one.to, one.args).then((result) => {
+      const why = unversioned(box.entry.plugin, one.to)
+      const knows = plugins.get(box.entry.plugin).knows
+      const done = why ? Promise.resolve({ ok: false, value: why }) : call(one.to, newer(knows, one.to, one.args))
+      done.then((result) => {
+        if (result.ok) result = { ...result, answer: older(knows, one.to, result.answer) }
         if (one.then && plugins.has(box.entry.plugin)) happened(box, { name: one.then, ...result })
         else if (!result.ok) setData({ problem: result.value })
       })
@@ -366,12 +399,14 @@ export function createPage(root, { call, need, report, saved }) {
       for (const { name, version, bytes } of list) {
         try {
           const ask = await load(bytes)
-          const parts = ask({ what: "parts" }).parts ?? []
+          const { parts = [], roam: knows } = ask({ what: "parts" })
+          if (knows > today()) throw new Error(`${name} was built with version ${knows} of Roam's libraries, but this Roam has version ${today()}`)
+          for (const part of parts) Object.assign(part, { plugin: name, knows })
           for (const box of boxes()) {
             const part = box.entry.plugin === name && parts.find((p) => p.name === box.entry.name)
             if (part) ask(question(part, box, { what: "draw" }))
           }
-          plugins.set(name, { ask, version, parts })
+          plugins.set(name, { ask, version, parts, knows })
         } catch (error) {
           report(name, error)
         }

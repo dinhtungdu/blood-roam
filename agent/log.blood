@@ -1,8 +1,14 @@
-/// The session log: one JSON event per line, only ever appended to.
-/// The server and the page both read a session from this file.
+/// A conversation's log: one JSON event per line, only ever appended to. The server and the page both read a conversation from this file.
+///
+/// An event's id is the number of its line, from 0. `seen` holds one, and so does the address of a message.
 namespace agent
 
-/// `kind` is start, model, user, given, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// The version of this format, which the first line has. A change makes it one more, and `read` turns the older one into it.
+pub const LOG_VERSION: u64 = 1
+
+/// `kind` is start, model, user, entry, given, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// A user event is a message from whoever `by` says: a person, another agent or a plugin. An entry event is a plugin's own: `entry` says which kind of
+/// its own, as "todos/added", and `data` what it is. Its text is for the model, and without one only the chat shows it.
 /// A given event has the text the agent reads in place of the message at the event `seen`, because a plugin changed it.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
@@ -12,9 +18,16 @@ namespace agent
 @derive(std.Json)
 pub struct Event {
     pub kind: str
+    /// Only in the first line.
+    @std.Json(omit_empty: true) pub version: Option<u64> = Option.None
     @std.Json(omit_empty: true) pub text: str = ""
-    /// For a message: the name of the person who wrote it.
-    @std.Json(omit_empty: true) pub by: str = ""
+    /// For a message or an entry: who wrote it.
+    @std.Json(omit_empty: true) pub by: Option<roam.Who> = Option.None
+    /// What the sender calls this message. A second one with the same key isn't written.
+    @std.Json(omit_empty: true) pub key: str = ""
+    @std.Json(omit_empty: true) pub entry: str = ""
+    /// For an entry: what the plugin keeps in it. For a result: the answer as data, next to its text.
+    @std.Json(omit_empty: true) pub data: Option<std.json.Value> = Option.None
     /// A reply's text, thinking and tool calls.
     @std.Json(omit_empty: true) pub blocks: Vec<ai.Block> = []
     @std.Json(omit_empty: true) pub call_id: str = ""
@@ -32,26 +45,37 @@ pub struct Event {
     @std.Json(omit_empty: true) pub model: str = ""
     @std.Json(omit_empty: true) pub stop: str = ""
     @std.Json(omit_empty: true) pub usage: Option<ai.Usage> = Option.None
+    /// When it was written, in milliseconds. A piece of a reply has none.
+    @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
 }
+
+/// Whether it is something the model has to answer: a message, or a plugin's entry with words for the model.
+pub fn is_input(e: Event) -> bool { e.kind == "user" || e.kind == "entry" && !e.text.is_empty() }
 
 pub fn has_calls(blocks: [ai.Block]) -> bool {
     for b in blocks { if b.kind == "call" { return true } }
     false
 }
 
-pub fn append(path: str, e: Event) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn append(path: str, move e: Event) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move fd)
+    if e.kind != "delta" && e.kind != "thinking" { e.at = .Some(clock_now()) }
     let line = std.json.encode(e)
     line.push("\n")
     std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
 }
 
-/// Reads every whole event. A last line cut short by a crash is skipped.
-pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// Written by a newer Roam, so this one can't know what it says.
+pub struct Newer { version: u64 }
+
+/// Reads every whole event. Only a last line can be cut short, by a crash, and is left out.
+pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
     let out: Vec<Event> = []
     for line in std.sys.Fs.read_text(path)?.lines() {
-        if (try std.json.decode<Event>(line)).ok() is .Some(e) { out.push(e.clone()) }
+        let e = std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }
+        if e.version is .Some(v) { if v > LOG_VERSION { fail Newer { version: v } } }
+        out.push(e)
     }
     out
 }
@@ -83,7 +107,7 @@ pub fn needs_reply(events: [Event]) -> bool {
     }
     i = 0
     for e in events {
-        if e.kind == "user" && i >= seen { waiting = true }
+        if is_input(e) && i >= seen { waiting = true }
         i += 1
     }
     waiting
@@ -113,7 +137,7 @@ priv fn given(events: [Event], at: u64) -> str {
 /// Whether an agent that ended now would leave something undone.
 priv fn unfinished(events: [Event]) -> bool {
     let out = false
-    for e in events { if e.kind != "model" { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
+    for e in events { if e.kind != "model" && (e.kind != "entry" || is_input(e)) { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
     out
 }
 
@@ -129,7 +153,7 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
                 again = 0
             }
             "resumed" => again += 1
-            "user" | "given" | "model" | "signal" => ()
+            "user" | "entry" | "given" | "model" | "signal" => ()
             "delta" | "thinking" | "retry" | "shortening" => began = true
             _ => {
                 began = true

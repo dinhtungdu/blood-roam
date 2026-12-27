@@ -2,22 +2,27 @@
 namespace guard.server
 
 fn about() -> roam.About {
-    let out = roam.About { hooks: ["prompt", "before_tool", "after_tool", "before_shorten"], follows: ["notes/lines"], hears: ["guard/rang"] }
-    for name in ["ticks", "notes", "news", "ring", "as_you"] { out.methods.push(roam.Method { name: name.clone(), people: "viewer" }) }
+    let out = roam.About { hooks: ["prompt", "before_tool", "after_tool", "before_shorten"], follows: ["notes@1/lines"], hears: ["guard/rang"], events: [roam.Value { name: "rang", shape: roam.shape<u64>() }] }
+    for name in ["ticks", "notes", "news", "ring", "as_you", "tell"] { out.methods.push(roam.Method { name: name.clone(), people: "viewer" }) }
     out.methods.push(roam.Method { name: "wrong", people: "viewer", answers: roam.shape<u64>() })
     out.methods.push(roam.Method { name: "for_plugins" })
     out
 }
 
-layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
+layer Guard: host.Plugin needs { host.Reach } {
     let ticks: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     let news: std.sync.Mutex<str> = std.sync.Mutex.new("")
 
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "ticks" { return "${ticks.load(.Acquire)}" }
-        if c.method == "notes" { return host.other("notes", "lines", "null")? }
+        if c.method == "notes" { return host.other("notes@1", "lines", "null")? }
         // The same as this plugin, and in the name of whoever asks.
-        if c.method == "as_you" { return host.other_for(c, "notes", "add", c.input)? }
+        if c.method == "as_you" { return host.other_for(c, "notes@1", "add", c.input)? }
+        if c.method == "tell" {
+            host.add(c.session, host.Said { entry: "looked", data: std.json.Value.parse("{\"at\":7}") ?? .Null })?
+            host.say(c.session, "a word from the guard")?
+            return "null"
+        }
         if c.method == "wrong" { return "\"one\"" }
         if c.method == "followed" || c.method == "heard" {
             news.with { mut all => all.push("${c.method} ${c.input}\n") }
@@ -31,7 +36,7 @@ layer Guard: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys
         if c.method == "prompt" { return "It is tick ${ticks.load(.Acquire)} in ${c.cwd}." }
         if c.method == "before_shorten" {
             let what = std.json.decode<roam.ToShorten>(c.input) ?? fail host.Refused { message: "nothing to shorten" }
-            return std.json.encode(roam.Hooked { text: .Some("the guard's summary, with ${what.text.contains("[User]: Say hi")}") })
+            return std.json.encode(roam.Hooked { text: .Some("the guard's summary, with ${what.text.contains("name=\"Owner\"/>\nSay hi")}") })
         }
         let asked = std.json.decode<roam.ToolCall>(c.input) ?? roam.ToolCall { tool: "", input: std.json.Value.Null }
         let input = asked.input.encode()

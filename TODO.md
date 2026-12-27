@@ -24,8 +24,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
-- [ ] A message from a plugin or another agent looks like the person's own, because it has no name. See `PORTING.md`, B2
-- [ ] A chat's messages have no time in the log, so the page can't show when something was said. See `PORTING.md`, B2
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call

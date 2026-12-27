@@ -50,7 +50,7 @@ kim=$(as kim POST /api/people/me '{}' | jq -r .id)
 role() { as owner POST /api/people/role "{\"at\":\"$1\",\"who\":\"person/$2\",\"role\":\"$3\"}"; }
 role "$one" "$kim" participant > /dev/null
 want "$(code kim POST "/api/sessions/$one/say" '{"text":"hello"}')" 204 "a participant writes"
-comes 'as kim GET "/api/sessions/$one/log/0"' '"by":"Kim"' "a message has its writer"
+comes 'as kim GET "/api/sessions/$one/log/0"' "\"by\":{\"kind\":\"person\",\"id\":\"$kim\",\"name\":\"Kim\"}" "a message has its writer"
 ask() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $1" -X POST -d "\"$work\"" $url/api/ask/files/list; }
 want "$(ask "$one")" "doesn't allow" "a participant has no files"
 want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d null $url/api/ask/prompt/here)" '"at":"roam","text":"","may":false' "but can use what a plugin has for them"

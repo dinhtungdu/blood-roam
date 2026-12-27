@@ -32,18 +32,43 @@ struct Asked {
     pub timeout: Option<f64> = Option.None
 }
 
+/// What `open`, `send` and `read` answer. The agent reads it in words, and scripts and the page as this.
+@derive(std.Json, roam.Shape)
+struct Told {
+    pub window: u64
+    pub name: str
+    /// What was printed since the last look, or the whole screen when `whole` is true.
+    pub text: str
+    pub whole: bool
+    /// How many characters at the start are left out.
+    pub skipped: u64
+    /// The program in front of the shell. Empty when the shell waits, or when it ended.
+    pub runs: str
+    pub ended: bool
+    pub code: str
+    /// What ended the wait: quiet, match, exit, timeout or nothing.
+    pub waited: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Seen { pub window: u64, pub name: str, pub cwd: str, pub agent: bool, pub runs: str, pub ended: bool }
+
+@derive(std.Json, roam.Shape)
+struct Closed { pub window: u64 }
+
 const MOST_FOR_AGENTS: u64 = 8
 
 const WAITS: str = r#""wait":{"type":"string","enum":["quiet","exit","none"],"description":"What to wait for before answering: quiet (nothing new for a moment), exit (the shell ends) or none."},"pattern":{"type":"string","description":"Wait until the new output matches this regular expression, instead of `wait`."},"ignore_case":{"type":"boolean"},"timeout":{"type":"number","description":"The longest wait in seconds, at most 120. Running out of time is no failure."}"#
 const WINDOW: str = r#""window":{"type":["integer","string"],"description":"The window's number, or the name it was opened with."}"#
 
-fn tool(name: str, words: str, fields: str, required: str, safe: bool) -> roam.Method {
+fn tool(name: str, words: str, fields: str, required: str, answers: std.json.Value, safe: bool) -> roam.Method {
     let takes = std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null
-    roam.Method { name: name.clone(), takes, agents: "viewer", tool: words.clone(), safe }
+    roam.Method { name: name.clone(), takes, answers: answers.clone(), agents: "viewer", tool: words.clone(), safe }
 }
 
 fn about() -> roam.About {
-    roam.About { methods: [
+    let told = roam.shape<Told>()
+    roam.About { version: 1, methods: [
         // For the page. An editor of a chat uses its terminals.
         roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor" }
         roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor" }
@@ -54,11 +79,11 @@ fn about() -> roam.About {
         roam.Method { name: "job", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "editor" }
         roam.Method { name: "end", takes: roam.shape<Which>(), people: "editor" }
         // For the agent.
-        tool("open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", false)
-        tool("send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", false)
-        tool("read", "What a terminal window printed since you last read it. A program that uses the whole screen, such as an editor, answers its screen. Doesn't wait unless you say so.", "$WINDOW,$WAITS", "\"window\"", false)
-        tool("list", "The terminal windows of this session, yours and the person's.", "", "", true)
-        tool("close", "Close a terminal window and end what runs in it.", WINDOW, "\"window\"", false)
+        tool("open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", told.clone(), false)
+        tool("send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", told.clone(), false)
+        tool("read", "What a terminal window printed since you last read it. A program that uses the whole screen, such as an editor, answers its screen. Doesn't wait unless you say so.", "$WINDOW,$WAITS", "\"window\"", told.clone(), false)
+        tool("list", "The terminal windows of this session, yours and the person's.", "", "", roam.shape<Vec<Seen>>(), true)
+        tool("close", "Close a terminal window and end what runs in it.", WINDOW, "\"window\"", roam.shape<Closed>(), false)
     ] }
 }
 
@@ -72,7 +97,7 @@ fn is_id(id: str) -> bool {
 
 fn keeper(id: str, method: str, input: str, seconds: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
     if !is_id(id) || !(std.sys.Fs.exists("$id.json") ?? false) { fail wrong("this terminal is closed") }
-    host.ask(".", id, host.Call { method: method.clone(), input: input.clone(), by: host.myself() }, seconds)?
+    host.ask(".", id, host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "roam" } }, seconds)?
 }
 
 /// A terminal of the chat the call is about. Someone who may use all of Roam can name any of them.
@@ -236,14 +261,13 @@ fn label(info: Info) -> str { if info.name.is_empty() { "window ${info.number}" 
 /// Reads as the agent asked and says it in words.
 fn told(info: Info, pid: u32, r: Reading) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { host.Refused } {
     let got = std.json.decode<Read>(keeper(info.id, "read", std.json.encode(r), 130)?) ?? fail wrong("the terminal gave no answer")
-    let now = if got.ended { "ended${if got.code.is_empty() { "" } else { " with ${got.code}" }}" } else {
-        let front = job(pid)
-        if front.is_empty() { "its shell is waiting" } else { "`$front` is running" }
-    }
+    let front = if got.ended { "" } else { job(pid) }
+    let now = if got.ended { "ended${if got.code.is_empty() { "" } else { " with ${got.code}" }}" } else if front.is_empty() { "its shell is waiting" } else { "`$front` is running" }
     let out = "[${label(info)}, $now${if got.waited == "timeout" { ", stopped waiting" } else { "" }}${if got.full { ", the whole screen" } else { "" }}]\n"
     if got.skipped > 0 { out.push("(${got.skipped} earlier characters left out)\n") }
     out.push(if got.text.is_empty() { "(nothing new)" } else { got.text.clone() })
-    out
+    let data = Told { window: info.number, name: info.name.clone(), text: got.text.clone(), whole: got.full, skipped: got.skipped, runs: front, ended: got.ended, code: got.code.clone(), waited: got.waited.clone() }
+    host.answer(roam.ToolAnswer { text: out, data: roam.json(data) })
 }
 
 fn which(c: host.Call) -> str { (std.json.decode<Which>(c.input) ?? Which { id: "" }).id.clone() }
@@ -278,19 +302,20 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
                     return told(info, state.pid, reading(a, "none", 10.0))?
                 }
                 "list" => {
-                    if all.is_empty() { return "There are no windows." }
-                    let out = ""
+                    let seen: Vec<Seen> = []
+                    let out = if all.is_empty() { "There are no windows." } else { "" }
                     for pair in all {
                         let (info, state) = pair
                         let front = if state.ended { "" } else { job(state.pid) }
                         out.push("${label(info)}, opened by ${if info.agent { "you" } else { "the person" }}, in ${info.cwd}, ${if state.ended { "ended" } else if front.is_empty() { "its shell is waiting" } else { "`$front` is running" }}\n")
+                        seen.push(Seen { window: info.number, name: info.name.clone(), cwd: info.cwd.clone(), agent: info.agent, runs: front, ended: state.ended })
                     }
-                    return out
+                    return host.answer(roam.ToolAnswer { text: out, data: roam.json(seen) })
                 }
                 "close" => {
                     let (info, _s) = find(all, a.window)?
                     close(info.id)
-                    return "Closed ${label(info)}."
+                    return host.answer(roam.ToolAnswer { text: "Closed ${label(info)}.", data: roam.json(Closed { window: info.number }) })
                 }
                 _ => fail wrong("there is no ${c.method}")
             }

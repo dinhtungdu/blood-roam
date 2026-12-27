@@ -14,14 +14,14 @@ struct Computers { pub computers: Vec<Computer> = [] }
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "sidebar", slot: "sidebar" },
-        roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "computers/list"] },
+        roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "computers@1/list"] },
         roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place", "me", "minute"] },
         roam.Part { name: "apps", slot: "sidebar.list", order: 300, reads: ["apps", "place"] },
     ] } }
     if a.what == "happened" { return happened(a.happened) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
-        "new" => new(roam.from<Making>(a.state) ?? Making {}, roam.data<roam.Me>(a, "me") ?? return roam.Answer {}, (roam.data<Computers>(a, "computers/list") ?? Computers {}).computers)
+        "new" => new(roam.from<Making>(a.state) ?? Making {}, roam.data<roam.Me>(a, "me") ?? return roam.Answer {}, (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers)
         "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects, roam.data<i64>(a, "minute") ?? 0)
         "apps" => apps(roam.data<Vec<roam.App>>(a, "apps") ?? [], place)
         _ => "<div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"

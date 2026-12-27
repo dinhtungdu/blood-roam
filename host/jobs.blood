@@ -5,11 +5,12 @@
 namespace host
 
 /// What `run` gets. `args` and `state` are JSON. `state` is what `progress` kept last, also from before a crash.
-pub struct Job { pub id: str, pub name: str, pub args: str, pub state: str }
+/// `version` is the one its kind had when it was started, so args of an older one still look as they did then.
+pub struct Job { pub id: str, pub name: str, pub args: str, pub state: str, pub version: u64 = 1 }
 
 /// What `finish` gets. `text` is what `run` answered, or why it didn't work.
 /// `why` is empty when it worked, or else "failed", "stopped" (someone asked for it) or "cut off" (by a crash or new code).
-pub struct Ended { pub id: str, pub name: str, pub args: str, pub state: str, pub why: str, pub text: str }
+pub struct Ended { pub id: str, pub name: str, pub args: str, pub state: str, pub why: str, pub text: str, pub version: u64 = 1 }
 
 /// A job that isn't done yet. `phase` is "waiting", "running", "finishing" or "stuck".
 /// Stuck means that `finish` failed five times. New code tries it again.
@@ -32,6 +33,7 @@ struct Kept {
     pub key: str = ""
     pub phase: str = "waiting"
     pub args: std.json.Value = std.json.Value.Null
+    pub version: u64 = 1
     /// How often a crash cut it off without any progress in between.
     pub cuts: u64 = 0
     /// How often `finish` was tried, and when it may be tried again.
@@ -87,7 +89,8 @@ pub fn start(name: str, args: str, key: str) -> str needs { std.sys.Clock, std.s
                 let last = std.num.parse_i64(k.id) ?? 0
                 if last >= id { id = last + 1 }
             }
-            write(Kept { id: "$id", name: name.clone(), key: key.clone(), args: value })?
+            let version = if kind_of(about_of("../../run", myself().id).jobs, name) is .Some(k) { k.version } else { 1 }
+            write(Kept { id: "$id", name: name.clone(), key: key.clone(), args: value, version })?
             "$id"
         }?
     } catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
@@ -138,6 +141,7 @@ priv fn recover(kinds: [roam.Job]) needs { std.sys.Fs } fails { std.sys.IoError 
     let left = all_kept()
     for k in mut left {
         let kind = kind_of(kinds, k.name) ?? continue
+        if k.version > kind.version { continue }
         let paused = there("jobs/${k.id}.paused")
         if k.phase == "stuck" {
             k.phase = "finishing"
@@ -160,7 +164,7 @@ priv fn recover(kinds: [roam.Job]) needs { std.sys.Fs } fails { std.sys.IoError 
 /// Runs one job, and then or later its `finish`.
 priv fn work_on(move k: Kept) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if k.phase == "running" {
-        match (try Plugin.run(Job { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id) })) {
+        match (try Plugin.run(Job { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id), version: k.version })) {
             .Ok(text) => end_with(mut k, "", text)
             .Err(Refused { message }) => {
                 if there("jobs/${k.id}.stop") { end_with(mut k, "stopped", message) } else if there("jobs/${k.id}.paused") { return } else { end_with(mut k, "failed", message) }
@@ -171,7 +175,7 @@ priv fn work_on(move k: Kept) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys
     k.tries += 1
     k.again = now_ms() + (500 << k.tries.to_u32()).to_i64()
     write(k)?
-    match (try Plugin.finish(Ended { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id), why: k.why.clone(), text: k.text.clone() })) {
+    match (try Plugin.finish(Ended { id: k.id.clone(), name: k.name.clone(), args: k.args.encode(), state: state_of(k.id), why: k.why.clone(), text: k.text.clone(), version: k.version })) {
         .Ok(_) => drop(k.id)
         .Err(Refused { message }) => std.sys.Stdio.eprintln("finish ${k.name} ${k.id}: $message")
     }
@@ -206,6 +210,8 @@ fn tend_jobs(kinds: [roam.Job], ended: std.sync.Atomic<bool>) needs { Plugin, st
             let all = all_kept()
             for k in mut all {
                 let kind = kind_of(kinds, k.name) ?? continue
+                // Newer code started it and gave way to this one. It waits for code that knows it.
+                if k.version > kind.version { continue }
                 if k.phase == "running" || taken.contains(k.id) || taken.len() >= JOB_HANDS { continue }
                 let stop = there("jobs/${k.id}.stop")
                 if k.phase == "stuck" {

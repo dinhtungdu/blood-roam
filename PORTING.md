@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 101 | 38 | 234 | 7 |
+| Their features, with the base | 107 | 37 | 229 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
-Of 44 design decisions, 12 are the same, 22 differ and 10 are missing here.
+Of 44 design decisions, 15 are the same, 20 differ and 9 are missing here.
 
 The marks, as in the lists below:
 
@@ -56,10 +56,12 @@ These get costlier with every plugin, because each plugin would build on what is
 - Why first: subagents are next on the list. Search, context tools, comments, terminals and the address all name a conversation.
 - Do: a session holds conversations, each with a log and an agent program of its own, as now. The session has the place, the roles and the files.
 
-**4. What is stored of a message and an answer.** (B2)
-- Now: a message has a name as text and no id. One that a plugin or agent sends has no name, so the page shows it as the person's own. A tool's answer is only text, so `terminals` finds the window's number by reading "[window 2" back.
-- Why first: logs are kept for good and have no version number.
-- Do: an id for each entry, who wrote it as data (person, agent, subagent, plugin), a key against sending twice, a tool's answer as data next to its text, entries of a plugin's own, and a version in the first line.
+**4. What is stored of a message and an answer.** (B2) Done.
+- An event's id is the number of its line, because a log only grows. The first line has the version of the format. Each event has its time.
+- `by` says who wrote a message, as data: a person, an agent or a plugin. The agent gets a `<sender>` block in front of each, as in Pi, and the chat shows what a plugin or an agent wrote as one line that unfolds.
+- A message can have a key of its sender, and a second one with that key isn't written. The page sends again with the same key when the connection broke.
+- A plugin puts entries of its own in a chat with `host.add`: data, and words for the model if it wants. A part in `chat.entry.PLUGIN/NAME` draws them.
+- A tool's answer has its data next to its text, in the shape that the method says.
 
 **5. Tools: names, sets and code mode.** (B7, B8)
 - Now: every tool of every plugin goes to the model with each request, under a bare name such as `models`. A second plugin with that name takes its place. Nothing can be switched off.
@@ -114,7 +116,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | | Decision | State | Do |
 | --- | --- | --- | --- |
 | B1 | Conversations in a session | differs | follow |
-| B2 | What an entry holds | differs | follow |
+| B2 | What an entry holds | same | keep |
 | B3 | Work that outlives a crash | same | keep |
 | B4 | Waiting without a program | same | keep |
 | B5 | Helpers report back | differs | follow |
@@ -127,7 +129,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | B12 | Hooks | same | keep, add the rest |
 
 - **B1.** Pi: a main conversation, subagents and branches in one session. `plugins/sessions/agent-thing.ts`, `durable/README.md`. We: one log. `host/sessions.blood`.
-- **B2.** Pi: entries with an id, a kind, data, what the model reads, and an author. A message has a `requestId`. `durable/src/entries.ts`, `plugins/harness/contract.ts` (`InputAuthor`). We: a line with a kind and texts. `agent/log.blood`, `server/web/app.js` (`take`).
+- **B2.** Pi: entries with an id, a kind, data, what the model reads, and an author. A message has a `requestId`. `durable/src/entries.ts`, `plugins/harness/contract.ts` (`InputAuthor`). We: the same, as lines of JSON. `agent/log.blood`, `host/sessions.blood` (`Said`).
 - **B3.** Pi: every step is committed before it shows, and a call that was cut off isn't run twice. We: the same with an append-only file. A file is enough for one writer. Pi: `durable/src/harness/scheduler.ts`. We: `agent/{main,log}.blood`.
 - **B4.** Pi: a call sleeps for a time or a signal. We: the same, also for hooks. A new message wakes it too. Pi: `durable/src/{signals,timers}.ts`. We: `agent/waits.blood`.
 - **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the call that started the helper waits for it, and Stop ends both. `host/sessions.blood` (`settled_in`, `stop_in`).
@@ -149,8 +151,8 @@ These get costlier with every plugin, because each plugin would build on what is
 | C4 | Places others add to | same | keep |
 | C5 | Values and events | same | keep |
 | C6 | Jobs | same | keep |
-| C7 | Contracts with a version | missing | follow |
-| C8 | Kept data and its versions | differs | keep, add versions |
+| C7 | Contracts with a version | same | keep |
+| C8 | Kept data and its versions | same | keep |
 | C9 | Clean-up when something goes | missing | follow, with A4 |
 | C10 | On, off, needed, refused | missing | follow |
 
@@ -160,8 +162,8 @@ These get costlier with every plugin, because each plugin would build on what is
 - **C4.** Pi: registries. We: `adds` on the server side and slots on the page. Pi: `chord/docs/design.md` section 17. We: `host/added.blood`.
 - **C5.** Pi: followed state and events. We: `follows` and `hears`, about 0.1 seconds late. We: `host/news.blood`.
 - **C6.** Pi: work that a call starts and that outlives it. We: the same, with safe and unsafe ones. Pi: `chord/src/jobs`. We: `host/jobs.blood`.
-- **C7.** Pi: typed contracts, and an older reader still works after a change. `chord/docs/design.md` section 27. We: a method's name and JSON. A changed answer breaks others without a word.
-- **C8.** Pi: tables, documents and values with versions and steps between them. `docs/data.md`. We: JSON files whose new fields need a default, and SQLite with migrations. `log.jsonl`, `session.json` and `people.json` have no version. `host/doc.blood`.
+- **C7.** Pi: typed contracts, and an older reader still works after a change. `chord/docs/design.md` section 27. We: the same with less to write. `about()` is the contract, and its shapes come from the structs. Whoever uses it names the version in the name, "notes@1/list". The provider keeps an old entry with `until` and answers it in its own `call`, so there is no table of mappings. `plugin apply` keeps a copy of each version and refuses a break. Only what no longer fits needs an entry. What Roam gives plugins is the contract of a plugin called roam, which the server answers on a socket: `host/core.blood`. The page's half is in `STEPS` in `server/web/app.js`. `roam/contract.blood` has the rules.
+- **C8.** Pi: tables, documents and values with versions and steps between them. `docs/data.md`. We: JSON files whose new fields need a default, or a name with a version and a step from each to the next, SQLite with migrations, and a version for each kind of job. An older file stays, because the version before may come back. `log.jsonl`, `session.json` and `people.json` have no version. `host/doc.blood`.
 - **C9.** Pi: when a thing, place, session or person goes, each plugin's step runs until it worked. `src/things/{lifecycle,workspace-changes}.ts`. We: nothing. Even an event would not do, because `hears` misses what happens while a plugin is down.
 - **C10.** Pi: a manifest with a title and what it needs, switches, and names nobody else may take. `src/{plugin-manifest,plugin-selection}.ts`. We: a folder. Only a person's own plugin can be taken out. `plugin/page.blood`.
 
@@ -398,7 +400,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Work goes on after a restart
 - [x] A busy provider is tried again
 - [x] A conversation that gets too long is shortened
-- [~] Who wrote a message, by name in the text. Missing: as data, and for agents and plugins
+- [x] Who wrote a message, also when an agent or a plugin did
 - [~] The agent asks a person: a plugin can build it. Missing: a tool, a card and the inbox
 - [ ] Code mode. Scripts run and go on after a restart, but no agent has them yet. See "Code mode" in part 2
 - [ ] Tools at the same time
@@ -573,7 +575,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [ ] What the chat cost
 - [ ] Branch a chat
 - [ ] The agent makes chats, names its own and changes its model
-- [ ] A plugin reads a chat's answers and speaks under its own name
+- [x] A plugin reads a chat's answers and speaks under its own name
 
 ### pi.shell-env · missing
 
@@ -695,7 +697,7 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [ ] Shorten by hand, with `/compact`
 - [ ] How full the context is, the cache and the cost
 - [ ] A link to one message
-- [ ] A plugin's own kind of entry
+- [x] A plugin's own kind of entry
 
 ### pi.translations · left out
 
@@ -740,8 +742,8 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [x] Values, events, jobs and places for others
 - [x] Work in the background that stops with the plugin
 - [~] Live values on the page, asked for again as a whole. Missing: only what changed, to those who may see it
-- [~] Tables with steps between versions. Missing: a test that opens old data, and versions of files
-- [ ] Contracts with types and versions
+- [~] Tables, files and jobs with steps between versions. Missing: a test that opens old data of each plugin
+- [x] Contracts with types and versions
 - [ ] An object for each caller, with only what they may use
 - [ ] Lists by page that stay live
 - [ ] Data for one thing, gone with it
@@ -755,7 +757,7 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [x] The log keeps what the model no longer gets
 - [~] The cost of each answer, tool and summary. Missing: of requests that failed
 - [~] A helper that belongs to a call. Missing: one that belongs to the chat and goes on after the call
-- [ ] The same message sent twice counts once
+- [x] The same message sent twice counts once
 - [ ] Several conversations and branches
 - [ ] A fresh start with a note
 - [ ] Shortening early, in the background

@@ -135,7 +135,7 @@ fn change(mut all: Vec<host.Computer>, c: host.Call, d: Act) -> str needs { std.
 
 fn open_list() -> std.sync.Mutex<Vec<host.Computer>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("computers", [])? }
 
-layer Computers: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+layer Computers: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.IoError } {
     let all: std.sync.Mutex<Vec<host.Computer>> = open_list()?
 
     fn call(c: host.Call) -> str fails { host.Refused } {
@@ -155,7 +155,7 @@ layer Computers: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process 
 }
 
 fn about() -> roam.About {
-    let out = roam.About { methods: [
+    let out = roam.About { version: 1, methods: [
         // Whoever can make a chat picks one of these.
         roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer" }
         roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam" }

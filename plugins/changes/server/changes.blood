@@ -162,7 +162,7 @@ fn seen(mut all: Vec<Shown>, at: At, now: str) -> bool {
 
 fn no_places() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
 
-layer Changes: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+layer Changes: host.Plugin needs { host.Reach, std.sys.Process } {
     let shown: std.sync.Mutex<Vec<Shown>> = no_places()
 
     /// `stack` takes a folder, and `diff` takes a commit or `work` and then the folder: "work/home/me/project".
@@ -196,7 +196,7 @@ layer Changes: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } 
 }
 
 fn about() -> roam.About {
-    roam.About { methods: [
+    roam.About { version: 1, methods: [
         roam.Method { name: "stack", takes: roam.shape<str>(), answers: roam.shape<Stack>(), people: "editor" }
         roam.Method { name: "diff", takes: roam.shape<str>(), answers: roam.shape<Diff>(), people: "editor" }
     ] }

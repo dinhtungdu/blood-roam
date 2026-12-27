@@ -59,6 +59,7 @@ Then on both, the last line in the clone of this repo:
 - `$name` in a text puts a value in. Write `$$` for a dollar sign, also in shell scripts inside Blood.
 - `write_out` adds no line break.
 - A `@deriver` of your own is short and works in a package of the workspace: `roam/shape.blood` makes JSON Schema from a struct, with the `///` of its fields.
+- A `pub bundle` names several services at once, and `needs { host.Reach }` takes them all.
 - `caps` of a `Dep` must cover all the package needs, also what you don't call. So `people` has no random numbers, or every plugin would need the right to them.
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.

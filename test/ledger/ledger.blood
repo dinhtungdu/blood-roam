@@ -10,7 +10,7 @@ struct Import { pub count: i64 = 0, pub fails: bool = false }
 fn about() -> roam.About {
     let methods: Vec<roam.Method> = []
     for name in ["add", "count", "done", "find", "import", "once", "jobs", "names", "stop"] { methods.push(roam.Method { name: name.clone(), people: "editor" }) }
-    roam.About { methods, jobs: [roam.Job { name: "import", safe: true, most: 1 }, roam.Job { name: "once" }], adds: [roam.Add { to: "ledger.names", value: std.json.Value.parse("\"itself\"") ?? std.json.Value.Null }] }
+    roam.About { methods, offers: [roam.Value { name: "names", shape: roam.shape<str>() }], jobs: [roam.Job { name: "import", safe: true, most: 1 }, roam.Job { name: "once" }], adds: [roam.Add { to: "ledger/names", value: std.json.Value.parse("\"itself\"") ?? std.json.Value.Null }] }
 }
 
 /// The tables. A change to them is a new entry at the end, because the ones before it ran already.
@@ -48,13 +48,13 @@ fn keep(e: host.Ended) needs { sql.Db } fails { sql.Error } {
 
 fn refused(e: sql.Error) -> host.Refused { host.Refused { message: "the tables: $e" } }
 
-layer Ledger: host.Plugin needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+layer Ledger: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { sql.Error } {
     let ready: bool = tables()?
 
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "import" || c.method == "once" { return host.start(c.method, c.input, "all")? }
         if c.method == "jobs" { return std.json.encode(host.jobs()) }
-        if c.method == "names" { return std.json.encode(host.added("ledger.names")) }
+        if c.method == "names" { return std.json.encode(host.added("names")) }
         if c.method == "stop" {
             host.stop(c.input)?
             return "null"

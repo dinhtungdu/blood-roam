@@ -10,7 +10,7 @@ let apps = []
 let current = null // the session on screen, as far as its log has been read
 let signIn = { step: "", url: "", problem: "" }
 
-const failed = async (res) => ({ ok: false, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
+const failed = async (res) => ({ ok: false, lost: !res, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
 // Sends something and answers how it went. An answer that isn't JSON is only text.
 async function ask(path, body) {
   const res = await post(path, body).catch(() => null)
@@ -27,10 +27,28 @@ async function get(path, old) {
   return res?.ok ? res.json() : old
 }
 
+// What the page gives plugins is a part of the contract in `host/core.blood`. When a version of it changes that, its step is here, so plugins that
+// were built with an older one still get what they know: { 2: { older: { session: (s) => s as in version 1 }, newer: { "roam/say": (args) => args of version 2 } } }.
+// The names are those of the data and calls, "item" and "access" for all of theirs, and "given/SLOT" for what a slot gives.
+const STEPS = {}
+let today = 1 // the version of this Roam
+const stepName = (name) => (/^(item|access)\//.test(name) ? name.split("/")[0] : name)
+function older(knows, name, value) {
+  for (let v = today; v > knows; v--) if (value != null) value = STEPS[v]?.older?.[stepName(name)]?.(value) ?? value
+  return value
+}
+function newer(knows, name, value) {
+  for (let v = knows + 1; v <= today; v++) value = STEPS[v]?.newer?.[name]?.(value) ?? value
+  return value
+}
+
 const versions = new Map()
 const broken = new Set()
 const page = createPage(document.getElementById("page"), {
   call,
+  version: () => today,
+  older,
+  newer,
   need: load,
   report(plugin, error) {
     const version = versions.get(plugin) ?? ""
@@ -57,11 +75,13 @@ function clock(ms) {
   return at.toDateString() === new Date().toDateString() ? time : `${at.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`
 }
 
+const NOBODY = { kind: "", id: "", name: "" }
+
 // Puts one event of the log into the session's items. `changed` collects the data that must be drawn again.
 function take(s, e, changed) {
   const add = (item) => {
     const key = String(s.next++)
-    s.items.push((changed[`item/${key}`] = { key, session: s.id, ...item }))
+    s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, session: s.id, ...item }))
     return s.items.at(-1)
   }
   const more = (kind) => {
@@ -75,8 +95,11 @@ function take(s, e, changed) {
     while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
   }
   if (e.kind === "user") {
-    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? "" }))
+    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? NOBODY }))
     s.busy = true
+  } else if (e.kind === "entry") {
+    add({ kind: "entry", entry: e.entry, text: e.text ?? "", by: e.by ?? NOBODY, data: e.data ?? null })
+    if (e.text) s.busy = true
   } else if (e.kind === "given") {
     const item = s.said.get(e.seen)
     if (item) changed[`item/${item.key}`] = Object.assign(item, { given: e.text })
@@ -112,7 +135,7 @@ function take(s, e, changed) {
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return
-    Object.assign(item, { live: false, waits: "", text: e.text ?? "", failed: e.failed, images: e.images ?? [] })
+    Object.assign(item, { live: false, waits: "", text: e.text ?? "", data: e.data ?? null, failed: e.failed, images: e.images ?? [] })
     changed[`item/${item.key}`] = item
   } else if (e.kind === "error" || e.kind === "stopped") {
     s.busy = false
@@ -154,7 +177,7 @@ async function read(s) {
   s.reading = false
 }
 
-const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool }) => ({ key, kind, tool })) ?? [] })
+const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool, entry }) => ({ key, kind, tool, entry })) ?? [] })
 
 function placeNow() {
   const [kind, name, ...rest] = location.hash.slice(1).split("/").map((one) => decodeURIComponent(one))
@@ -217,7 +240,7 @@ async function load(name) {
   if (again) return
   do {
     asking.set(name, false)
-    // What follows the method is its argument, as one text.
+    // What follows the method is its argument, as one text. The plugin's name can have the version it was made for.
     const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
     if (got.answer?.final) finals.add(name)
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
@@ -257,7 +280,15 @@ async function changeKeys(path, body) {
 }
 
 const ACTIONS = {
-  say: ({ session, text }) => ask(`/api/sessions/${session}/say`, { text }),
+  // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
+  async say({ session, text }) {
+    const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
+    for (let wait = 500; ; wait *= 2) {
+      const done = await ask(`/api/sessions/${session}/say`, { text, key })
+      if (done.ok || !done.lost || wait > 4000) return done
+      await new Promise((go) => setTimeout(go, wait))
+    }
+  },
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
   stop: ({ session }) => ask(`/api/sessions/${session}/stop`),
   choose: ({ session, model, level }) => ask(`/api/sessions/${session}/model`, { model, level }),
@@ -336,7 +367,7 @@ async function loadPlugins() {
   const got = next.filter(Boolean)
   for (const { name, version } of got) versions.set(name, version)
   if (got.length || gone.length) await page.swap(got)
-  await Promise.all(got.flatMap(({ name }) => page.names(`${name}/`).map(load)))
+  await Promise.all(got.flatMap(({ name }) => page.names("").filter((one) => one.split(/[@/]/)[0] === name && one.includes("/")).map(load)))
   // Tells the agent what its change looks like, because it can't see the page.
   for (const { name, version } of got) if (/^\d/.test(version)) post("/api/drawn", { plugin: name, version, parts: page.drawn(name) }).catch(() => {})
 }
@@ -358,6 +389,7 @@ changes.onopen = async () => {
   const now = await fetch("/api/version").then((res) => (res.ok ? res.text() : ""), () => "")
   if (version && now && now !== version) return location.reload()
   version ||= now
+  today = Number(now.split("\n")[1]) || today
   refresh()
   pluginsChanged()
   for (const name of page.names("")) if (name.includes("/") || name === "me") load(name)
@@ -377,5 +409,5 @@ changes.addEventListener("sessions", refresh)
 changes.addEventListener("plugin", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {
-  for (const name of page.names(`${event.data}/`)) if (!finals.has(name)) load(name)
+  for (const name of page.names("")) if (name.split(/[@/]/)[0] === event.data && name.includes("/") && !finals.has(name)) load(name)
 })

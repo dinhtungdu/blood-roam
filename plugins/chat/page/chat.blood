@@ -12,6 +12,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "summary", slot: "chat.summary" },
         roam.Part { name: "note", slot: "chat.note" },
         roam.Part { name: "error", slot: "chat.error" },
+        roam.Part { name: "entry", slot: "chat.entry" },
     ] } }
     let sessions = roam.data<Vec<roam.Session>>(a, "sessions") ?? []
     if a.part == "chat" {
@@ -22,14 +23,17 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let text = roam.safe(item.text)
     let html = match a.part {
         "user" => {
+            if item.by.kind == "agent" || item.by.kind == "plugin" { return roam.Answer { html: news(item) } }
             // Nobody needs to read their own name.
-            let mine = item.by.is_empty() || item.by == (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).name
-            "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by)}</small>" }}$text${if item.given.is_empty() { "" } else { "<details><summary>What the agent read</summary><div class=\"thinking\">${roam.safe(item.given)}</div></details>" }}</div>"
+            let mine = item.by.id.is_empty() || item.by.id == (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id
+            "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by.name)}</small>" }}$text${if item.given.is_empty() { "" } else { "<details><summary>What the agent read</summary><div class=\"thinking\">${roam.safe(item.given)}</div></details>" }}</div>"
         }
         "reply" => "<div class=\"item reply\">${roam.markdown(item.text)}</div>${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}"
         "thinking" => "<details class=\"item\"><summary>${if item.live { "Thinking" } else { "Thought" }}</summary><div class=\"thinking\">$text</div></details>"
         "summary" => "<details class=\"item\"><summary><span class=\"words\">The model now has a summary of what is above</span></summary><div class=\"reply\">${roam.markdown(item.text)}</div></details>"
         "tool" => tool(item, sessions)
+        // One that its plugin draws itself is in `chat.entry.PLUGIN/NAME`.
+        "entry" => news(item)
         "error" => "<div class=\"item error\" role=\"alert\">$text</div>"
         _ => "<div class=\"item note\">$text</div>"
     }
@@ -42,7 +46,7 @@ fn chat(s: roam.Session, items: [roam.ItemLine], sessions: [roam.Session]) -> st
     for p in sessions { if p.id == s.parent { back = "<a class=\"button quiet sign\" href=\"#${roam.safe(p.id)}\" aria-label=\"Back to ${roam.safe(p.title)}\">${roam.icon(roam.icons.ARROW_BACK)}</a>" } }
     let log = ""
     for i in items {
-        let names = if i.kind == "tool" { "chat.tool.${i.tool} chat.tool" } else { "chat.${i.kind}" }
+        let names = if i.kind == "tool" { "chat.tool.${i.tool} chat.tool" } else if i.kind == "entry" { "chat.entry.${i.entry} chat.entry" } else { "chat.${i.kind}" }
         log.push(roam.slot_from(names, i.key, "item/${i.key}"))
     }
     """
@@ -51,6 +55,14 @@ ${s.cwd}")}">${roam.creature(s.id, roam.mood(s), 16)}<span class="name">${roam.s
 <div class="pane"><div class="fades"><div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div></div>
 ${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}</div>
 """.trim()
+}
+
+/// What an agent or a plugin wrote: one line that unfolds, so nobody takes it for a person's words.
+fn news(item: roam.Item) -> str {
+    let who = "${if item.by.kind == "agent" { "The agent of" } else { "The plugin" }} ${item.by.name}"
+    let line = item.text.trim().lines().get_cloned(0) ?? ""
+    let first = line[0..line.floor_char_boundary(if line.len() > 100 { 100 } else { line.len() })].clone()
+    "<details class=\"item\"><summary>${roam.safe(who)}${if first.is_empty() { "" } else { ": ${roam.safe(first)}" }}</summary><div class=\"thinking\">${roam.safe(item.text)}</div></details>"
 }
 
 /// What a tool call is about, in a few words.

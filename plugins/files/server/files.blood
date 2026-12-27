@@ -126,7 +126,7 @@ fn seen(mut all: Vec<Shown>, one: Shown, now: str) -> bool {
 
 fn no_places() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
 
-layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+layer Files: host.Plugin needs { host.Reach, std.sys.Process } {
     let shown: std.sync.Mutex<Vec<Shown>> = no_places()
 
     fn call(c: host.Call) -> str fails { host.Refused } {
@@ -155,7 +155,7 @@ layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
 }
 
 fn about() -> roam.About {
-    roam.About { methods: [
+    roam.About { version: 1, methods: [
         roam.Method { name: "list", takes: roam.shape<str>(), answers: roam.shape<Folder>(), people: "editor" }
         roam.Method { name: "read", takes: roam.shape<str>(), answers: roam.shape<File>(), people: "editor" }
     ] }

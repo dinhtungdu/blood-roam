@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 mkdir -p bin/page bin/side
 for p in agent plugin keys server; do blood build "$p.main" "$@" -o "bin/$p"; done
 blood build launch.main "$@" -o bin/roam
+# What Roam and its plugins promise to other plugins. A change needs a new version, and each version is kept in the source.
+bin/plugin contract roam/contract roam
 blood build codemode.sandbox.main "$@" -o bin/codemode
 for d in plugins/*/page; do
   name=$(basename "$(dirname "$d")")
@@ -14,7 +16,9 @@ for d in plugins/*/server; do
   [ -d "$d" ] || continue
   name=$(basename "$(dirname "$d")")
   blood build "$name.server.main" "$@" -o "bin/$name.new"
-  "bin/$name.new" about > "bin/side/$name.about"
+  "bin/$name.new" about > "bin/$name.about"
+  bin/plugin contract "plugins/$name/contract" "bin/$name.about"
+  mv "bin/$name.about" "bin/side/$name.about"
   mv "bin/$name.new" "bin/side/$name"
 done
 for f in bin/page/*.wasm; do

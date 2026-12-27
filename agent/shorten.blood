@@ -34,7 +34,7 @@ priv fn at_most_a_quarter(tokens: u64, window: u64) -> u64 { if window > 0 && wi
 
 /// A rough count, as in `ai.Ask.tokens`.
 priv fn tokens_of(e: Event) -> u64 {
-    if e.kind != "user" && e.kind != "given" && e.kind != "assistant" && e.kind != "result" { return 0 }
+    if !is_input(e) && e.kind != "given" && e.kind != "assistant" && e.kind != "result" { return 0 }
     let bytes = e.text.len()
     for b in e.blocks { bytes += b.text.len() + b.input.len() + b.name.len() }
     if e.tool == "read" { bytes += e.images.len() * 4800 }
@@ -96,12 +96,18 @@ const LONGEST_RESULT: u64 = 2_000
 priv fn written(all: [ai.Message]) -> Vec<str> {
     let out: Vec<str> = []
     for m in all {
+        if m.role == "user" {
+            let texts: Vec<str> = []
+            for b in m.blocks { texts.push(b.text.clone()) }
+            out.push("[User]: ${std.text.join(texts, "\n")}")
+            continue
+        }
         for b in m.blocks {
             let line = match b.kind {
                 "text" => {
                     let long = m.role == "result" && b.text.len() > LONGEST_RESULT
                     let text = if long { "${b.text[0..b.text.floor_char_boundary(LONGEST_RESULT)]}\n[the assistant saw the rest, which is left out here]" } else { b.text.clone() }
-                    if m.role == "user" { "[User]: $text" } else if m.role == "result" { "[Result of ${m.tool}]: $text" } else { "[Assistant]: $text" }
+                    if m.role == "result" { "[Result of ${m.tool}]: $text" } else { "[Assistant]: $text" }
                 }
                 "call" => "[Assistant calls]: ${b.name} ${b.input}"
                 "image" => "[A picture]"

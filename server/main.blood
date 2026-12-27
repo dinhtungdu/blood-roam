@@ -16,7 +16,7 @@ struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: st
 struct Shown { at: i64 }
 
 @derive(std.Json)
-struct Say { text: str }
+struct Say { text: str, key: str = "" }
 
 /// Something that went wrong in a plugin's page code, as the page saw it.
 @derive(std.Json)
@@ -153,7 +153,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         let on = try { host.computer_in(setup.data, far)? } catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
         return raw(setup.data, on, path)
     }
-    if req.route_id == VERSION { return http.Response.text(200, setup.home.clone()) }
+    if req.route_id == VERSION { return http.Response.text(200, "${setup.home}\n${roam.VERSION}") }
     if req.route_id == PAGE_PLUGINS { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, true)?) }
     if req.route_id == BUILT_IN { return http.Response.json(200, plugin.page_plugins(setup.data, home, false)?) }
     if req.route_id == CODE {
@@ -232,7 +232,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     let say = req.json<Say>()?
     if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
-    host.say_in(setup.data, s.clone(), say.text, a.name)?
+    host.say_in(setup.data, s.clone(), host.Said { text: say.text.clone(), key: say.key.clone(), by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } })?
     start_agent(setup, s)?
     http.Response.no_content()
 }
@@ -256,6 +256,13 @@ priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sy
     while !closing.load(.Acquire) {
         revive(setup) ?? ()
         std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+
+/// Answers what plugins ask of Roam itself.
+priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
+    provide { host.Core(data) } {
+        host.serve_core(data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
     }
 }
 
@@ -316,7 +323,7 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.P
                     let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
                     let got = plugin.ask(data, req.param(0) ?? "", c, 60)?
                     if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
-                        http.Response.text(match got.code { "role" => 403, "none" => 404, _ => 400 }, got.text.clone())
+                        http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
                     }
                 } catch {
                     host.Refused { message } => http.Response.text(400, message.clone())
@@ -471,7 +478,7 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, host.Posix } {
+    provide { std.sys.Host, host.Posix, std.os.Libc } {
         try {
             let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?
@@ -490,11 +497,13 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("Open http://localhost:${handle.port()}/?token=${setup.token}")
                 let kept = std.sys.Env.arg(1) is .Some(_)
                 let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+                let ended_all: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let problem = scope {
                     let workers = fork { pool.run() }
                     let keeper = fork { plugin.keep(data, home, closing) }
                     let roam = fork { if kept { listen_for_end(handle) } }
                     let agents = fork { keep_agents(setup, closing) }
+                    let core = fork { let_plugins_ask(data, ended_all) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
                         provide { Roam(setup), Watch(data, home), http.PipeLane.None } {
@@ -511,6 +520,9 @@ pub fn main() -> u8 {
                     workers.join_ok()
                     closing.store(true, .Release)
                     keeper.join_ok()
+                    // Plugins can ask for as long as one runs.
+                    ended_all.store(true, .Release)
+                    core.join_ok()
                     agents.join_ok()
                     roam.join_ok()
                     ended

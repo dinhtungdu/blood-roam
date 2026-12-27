@@ -6,7 +6,7 @@
 /// of the parent gets a signal when the session is done, which is how a tool waits for a helper.
 namespace host
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 pub struct Session {
     pub id: str
     pub title: str
@@ -24,6 +24,7 @@ pub struct Session {
 
 /// For `begin_session`. `text` is the first message. Without a `cwd` or `model` it gets the parent's.
 /// A second start with the same parent, call and key answers the session of the first, so a tool that runs again after a crash can't start two.
+@derive(std.Json, roam.Shape)
 pub struct Begin {
     pub text: str
     pub title: str = ""
@@ -37,12 +38,21 @@ pub struct Begin {
     pub project: str = ""
     pub by: str = ""
     pub on: str = ""
+    /// Who the first message is from. Roam writes it in.
+    pub from: roam.Who = roam.Who {}
 }
+
+priv fn who(by: roam.Who) -> Option<roam.Who> { if by.id.is_empty() { .None } else { .Some(by.clone()) } }
 
 /// How a session is doing. `how` is new, working, waiting, done, failed or stopped. `text` is its last reply, or what went wrong.
 /// The signal that a parent's tool call gets is one of these too.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 pub struct SessionNow { pub session: str, pub how: str, pub text: str = "", pub turn: u64 = 0 }
+
+/// What `host.say` and `host.add` put in a session. With a `key`, a second one with the same key changes nothing.
+/// With an `entry`, such as "added", it is an entry of a plugin's own, with `data`. The agent reads its `text`, and without one only the chat shows it.
+@derive(std.Json, roam.Shape)
+pub struct Said { pub text: str = "", pub key: str = "", pub entry: str = "", pub data: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {} }
 
 /// What a list shows of a session, kept in its `facts.json` so that nobody has to read a whole log for it.
 /// `touched` is the time of its newest message or answer, `answered` of its newest answer, and `failed` says how its last turn ended.
@@ -57,12 +67,20 @@ struct Line {
     @std.Json(omit_empty: true) pub text: str = ""
     @std.Json(omit_empty: true) pub model: str = ""
     @std.Json(omit_empty: true) pub call_id: str = ""
-    @std.Json(omit_empty: true) pub by: str = ""
-    @std.Json(omit_empty: true) pub blocks: Vec<Said> = []
+    @std.Json(omit_empty: true) pub version: Option<u64> = Option.None
+    @std.Json(omit_empty: true) pub by: Option<roam.Who> = Option.None
+    @std.Json(omit_empty: true) pub key: str = ""
+    @std.Json(omit_empty: true) pub entry: str = ""
+    @std.Json(omit_empty: true) pub data: Option<std.json.Value> = Option.None
+    @std.Json(omit_empty: true) pub blocks: Vec<Block> = []
+    @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
 }
 
 @derive(std.Json)
-struct Said { pub kind: str, pub text: str = "" }
+struct Block { pub kind: str, pub text: str = "" }
+
+/// The version of a log's format, which `agent/log.blood` describes.
+const LOG_VERSION: u64 = 1
 
 /// Where Roam's data folder is for a plugin, which runs in `plugin-data/NAME`.
 const ROOT: str = "../.."
@@ -108,7 +126,10 @@ priv fn keep_session(root: str, s: Session) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.write_atomic("${session_dir(root, s.id)}/session.json", std.bytes.of_str(std.json.encode(s)))?
 }
 
-priv fn log_line(root: str, id: str, l: Line) needs { std.sys.Fs } fails { std.sys.IoError } { add_line("${session_dir(root, id)}/log.jsonl", "${std.json.encode(l)}\n")? }
+priv fn log_line(root: str, id: str, move l: Line) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    l.at = .Some(now_ms())
+    add_line("${session_dir(root, id)}/log.jsonl", "${std.json.encode(l)}\n")?
+}
 
 priv fn log_of(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } {
     let out: Vec<Line> = []
@@ -189,9 +210,9 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
         let title = if b.title.is_empty() { title_of(b.text) } else { b.title.clone() }
         let s = Session { id: "$at", title, cwd: b.cwd.clone(), created: at, parent: b.parent.clone(), call: b.call.clone(), key: b.key.clone(), project: b.project.clone(), by: b.by.clone(), on: b.on.clone() }
         std.sys.Fs.make_dir_all(session_dir(root, s.id))?
-        log_line(root, s.id, Line { kind: "start" })?
+        log_line(root, s.id, Line { kind: "start", version: .Some(LOG_VERSION) })?
         if !b.model.is_empty() { log_line(root, s.id, Line { kind: "model", model: b.model.clone(), text: b.level.clone() })? }
-        if !b.text.is_empty() { log_line(root, s.id, Line { kind: "user", text: b.text.clone() })? }
+        if !b.text.is_empty() { log_line(root, s.id, Line { kind: "user", text: b.text.clone(), by: who(b.from) })? }
         keep_session(root, s)?
         if !b.text.is_empty() {
             touch(root, s.id)?
@@ -201,13 +222,19 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
     }?
 }
 
-/// `by` is the name of the person who wrote it, empty when a plugin did.
-pub fn say_in(root: str, move s: Session, text: str, by: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    if s.title == NO_TITLE {
-        s.title = title_of(text)
-        keep_session(root, s)?
-    }
-    log_line(root, s.id, Line { kind: "user", text: text.clone(), by: by.clone() })?
+/// Puts a message or a plugin's entry in a session, and wakes its agent when there is something to read.
+pub fn say_in(root: str, move s: Session, m: Said) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    // One at a time, so two with the same key can't both find that it isn't there.
+    std.sys.Fs.with_lock("${session_dir(root, s.id)}/say.lock", .Exclusive) {
+        if !m.key.is_empty() { for l in log_of(root, s.id) { if l.key == m.key && l.by.clone().map({ move w => w.id }) == .Some(m.by.id.clone()) { return } } }
+        if s.title == NO_TITLE && m.entry.is_empty() {
+            s.title = title_of(m.text)
+            keep_session(root, s)?
+        }
+        log_line(root, s.id, Line { kind: if m.entry.is_empty() { "user" } else { "entry" }, text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) } })?
+    }?
+    // What only the chat shows is no news of it.
+    if m.text.is_empty() { return }
     touch(root, s.id)?
     wake(root, s.id)?
 }
@@ -264,6 +291,7 @@ pub fn how_in(root: str, id: str) -> SessionNow needs { std.sys.Fs } {
     for l in log_of(root, id) {
         match l.kind {
             "start" | "model" | "signal" => ()
+            "entry" => if !l.text.is_empty() { out.how = "working" }
             "done" => {
                 out.how = "done"
                 out.turn += 1
@@ -312,7 +340,7 @@ pub fn settled_in(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails 
 }
 
 /// Gives a tool call a value, which wakes it when it waits. One that comes before it waits is kept. Answers false when the call is over.
-fn signal_in(root: str, session: str, call: str, value: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn signal_in(root: str, session: str, call: str, value: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let open = false
     for l in log_of(root, session) {
         match l.kind {
@@ -328,50 +356,22 @@ fn signal_in(root: str, session: str, call: str, value: str) -> bool needs { std
     true
 }
 
-priv fn known(id: str) -> Session needs { std.sys.Fs } fails { Refused } { session_in(ROOT, id) ?? fail Refused { message: "there is no session $id" } }
+fn known(root: str, id: str) -> Session needs { std.sys.Fs } fails { Refused } { session_in(root, id) ?? fail Refused { message: "there is no session $id" } }
 
-/// Starts a session with a first message, and answers its id. The agent in it begins within a second.
-pub fn begin_session(move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+/// Fills in what a plugin left out, and starts the session.
+fn begin_for(root: str, move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
     if b.text.trim().is_empty() { fail Refused { message: "a session needs a first message" } }
     if !b.parent.is_empty() {
-        let parent = known(b.parent)?
+        let parent = known(root, b.parent)?
         if b.cwd.is_empty() { b.cwd = parent.cwd.clone() }
         b.on = parent.on.clone()
-        if b.model.is_empty() { for l in log_of(ROOT, b.parent) { if l.kind == "model" {
+        if b.model.is_empty() { for l in log_of(root, b.parent) { if l.kind == "model" {
             b.model = l.model.clone()
             b.level = l.text.clone()
         } } }
     }
     if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail Refused { message: "a session needs a folder to work in, as cwd, or a parent" } }
-    try { begin_in(ROOT, b)?.id.clone() } catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
-}
-
-/// Sends a message to a session, as the person does. A busy agent reads it after the step it is on.
-pub fn say(session: str, text: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
-    let s = known(session)?
-    say_in(ROOT, s, text, "") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
-}
-
-/// Gives a waiting tool call what it waits for, as JSON. `Call.session` and `Call.call` say which one it is.
-pub fn signal(session: str, call: str, value: str) needs { std.sys.Fs } fails { Refused } {
-    let _ = known(session)?
-    if (try std.json.Value.parse(value)) is .Err(_) { fail Refused { message: "a signal must be JSON" } }
-    let taken = signal_in(ROOT, session, call, value) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
-    if !taken { fail Refused { message: "nobody waits for that any more" } }
-}
-
-/// Stops the agent of a session, and the sessions that belong to it. `main` has to provide `host.Posix` for it.
-pub fn stop_session(session: str) needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused } {
-    let _ = known(session)?
-    stop_in(ROOT, session) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
-}
-
-pub fn session(id: str) -> Session needs { std.sys.Fs } fails { Refused } { known(id)? }
-
-/// How a session is doing now, with its last reply.
-pub fn session_now(id: str) -> SessionNow needs { std.sys.Fs } fails { Refused } {
-    let _ = known(id)?
-    how_in(ROOT, id)
+    begin_in(root, b)?.id.clone()
 }
 
 /// Begins what a tool answers when it isn't done. No text that a tool passes on begins like this.
@@ -412,7 +412,7 @@ test "a helper starts once for each call, and its end reaches that call once" {
         let ask = Begin { text: "b", cwd: "/", parent: top.id.clone(), call: "c" }
         let one = begin_in("/r", ask)?
         assert begin_in("/r", ask)?.id == one.id && one.id != top.id
-        log_line("/r", one.id, Line { kind: "assistant", blocks: [Said { kind: "text", text: "found" }] })?
+        log_line("/r", one.id, Line { kind: "assistant", blocks: [Block { kind: "text", text: "found" }] })?
         assert how_in("/r", one.id).how == "working"
         log_line("/r", one.id, Line { kind: "done" })?
         settled_in("/r", one.id)?
@@ -455,11 +455,26 @@ test "a list knows how a session is without its log" {
         log_line("/r", s.id, Line { kind: "error", text: "no" })?
         settled_in("/r", s.id)?
         assert state_in("/r", s.id, facts_in("/r", s.id)) == "failed" && facts_in("/r", s.id).answered == 10_000
-        say_in("/r", s.clone(), "again", "")?
+        say_in("/r", s.clone(), Said { text: "again" })?
         assert state_in("/r", s.id, facts_in("/r", s.id)) == "working" && !facts_in("/r", s.id).failed
     }
 }
 
 test "only what host.wait made counts as waiting" {
     assert as_wait(wait(roam.Wait { until: 5 })) is .Some(_) && as_wait("wait {}").is_none()
+}
+
+test "a message with the same key counts once, and an entry without words wakes nobody" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let s = begin_in("/r", Begin { text: "", cwd: "/" })?
+        let working = "${session_dir("/r", s.id)}/working"
+        let todos = roam.Who { kind: "plugin", id: "todos", name: "todos" }
+        say_in("/r", s.clone(), Said { entry: "todos/added", data: .Bool { value: true }, by: todos.clone() })?
+        assert !std.sys.Fs.exists(working)? && how_in("/r", s.id).how == "new" && session_in("/r", s.id).map({ move x => x.title }) == .Some(NO_TITLE)
+        for text in ["one", "one again"] { say_in("/r", s.clone(), Said { text: text.clone(), key: "k", by: todos.clone() })? }
+        say_in("/r", s.clone(), Said { text: "two", key: "k", by: roam.Who { kind: "person", id: "5", name: "Kim" } })?
+        let got = log_of("/r", s.id)
+        assert got.len() == 4 && got[0].version == .Some(LOG_VERSION) && got[2].text == "one" && got[3].text == "two" && std.sys.Fs.exists(working)?
+    }
 }

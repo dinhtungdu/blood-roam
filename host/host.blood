@@ -12,7 +12,7 @@ pub struct Refused { pub message: str }
 
 /// One question. `input` is JSON. An agent's tool call also has the folder it works in.
 /// `session` is the one the agent works in, or the one on screen for a call from the page.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 pub struct Call {
     pub method: str
     pub input: str = ""
@@ -25,12 +25,15 @@ pub struct Call {
     /// The signal, and the `state` it waited with. Both are JSON.
     pub value: str = "null"
     pub state: str = "null"
+    /// The version of the plugin that whoever asks was made for, 0 for today's. The plugin itself only sees the `until` of the entry they get, or 0.
+    pub version: u64 = 0
     /// Who asks. Roam says it, never the one who asks. `host.may` says what they may do in a place.
     pub by: roam.Who = roam.Who {}
 }
 
-/// `code` says why a call wasn't let through, as in `No`. It is empty when the plugin itself refused.
-@derive(std.Json)
+/// `code` says why a call didn't reach the plugin: "fit" for an input of another shape or no such method, and "version" when who asks was made for
+/// another version of it. The plugin's own refusal has none.
+@derive(std.Json, roam.Shape)
 pub struct Reply { pub ok: bool, pub text: str, @std.Json(omit_empty: true) pub code: str = "" }
 
 pub shareable service Plugin {
@@ -60,15 +63,17 @@ priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.Io
 }
 
 /// The first byte says that the call was taken, so the caller knows whether it can safely ask again.
-priv fn take(move fd: std.os.Fd, about: roam.About) needs { Plugin, std.sys.Fs, std.sys.Net } {
+priv fn take(move fd: std.os.Fd, name: str, about: roam.About) needs { Plugin, std.sys.Net } {
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, ['+']) ?? return
     let text = read_line(fd) ?? return
     let reply = match (try std.json.decode<Call>(text)).ok() {
         .Some(c) => try {
-            let_through(ROOT, about, c)?
-            let text = Plugin.call(c)?
-            let why = wrong_answer(about, c.method, text)
+            let m = entry_for(name, about, c)?
+            let asked = c.clone()
+            asked.version = if m is .Some(one) { one.until } else { 0 }
+            let text = Plugin.call(asked)?
+            let why = if m is .Some(one) { wrong_answer(one, text) } else { "" }
             if !why.is_empty() { fail Refused { message: "${c.method} answered something else than it says it does: $why" } }
             Reply { ok: true, text }
         } catch {
@@ -83,17 +88,19 @@ priv fn take(move fd: std.os.Fd, about: roam.About) needs { Plugin, std.sys.Fs, 
 /// How many calls can run at the same time. More wait for their turn.
 const HANDS: u64 = 32
 
-priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, about: roam.About) needs { Plugin, std.sys.Fs, std.sys.Net } {
+priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, name: str, about: roam.About) needs { Plugin, std.sys.Net } {
     loop {
         let fd: std.os.Fd = calls.recv() ?? return
-        take(move fd, about)
+        take(move fd, name, about)
     }
 }
 
 /// What a server side's `main` does, inside `provide`: `host.run(about()) { provide { Mine } { host.serve()? } }?`.
 /// Roam also starts the program only to ask what the plugin adds, and nothing is opened then.
 /// An older program of this plugin may still be finishing its last calls. The lock waits for it, so two never hold the same things.
-pub fn run(about: roam.About, body: () -> () from { body } fails E) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, E } {
+pub fn run(said: roam.About, body: () -> () from { body } fails E) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, E } {
+    let about = said.clone()
+    about.roam = roam.VERSION
     if (std.sys.Env.arg(0) ?? "") == "about" {
         std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(about)))?
         return
@@ -113,12 +120,20 @@ const DRAIN_MS: u64 = 5_000
 pub fn serve() needs { Plugin, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     // `run` wrote it.
     let about = std.json.decode<roam.About>(std.sys.Fs.read_text("${std.sys.Env.arg(1) ?? ""}.about") ?? "") ?? roam.About {}
+    // Open pages ask again, because new code can answer something else.
+    tell()
     serve_until(about, { => let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new() })?
 }
 
 /// Takes calls until `ended` returns, for a program that goes on without Roam. It listens on the socket its second argument names.
+/// `about` has only what other programs may ask of it.
 pub fn serve_until(about: roam.About, ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    let socket = std.sys.Env.arg(1) ?? ""
+    serve_at(std.sys.Env.arg(1) ?? "", about, ended)?
+}
+
+/// The same for a socket that isn't in the arguments.
+pub fn serve_at(socket: str, about: roam.About, ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let name = (std.path.file_name(socket) ?? "").replace(".sock", "")
     let listener = std.sys.Unix.listen_with_mode(socket, 64, 0o600)?
     defer std.sys.Net.close_quiet(move listener)
     // Hands each caller to a thread of its own.
@@ -130,14 +145,14 @@ pub fn serve_until(about: roam.About, ended: () -> ()) needs { Plugin, std.sys.C
     let finished = std.sync.WaitFlag.new()
     defer std.sync.WaitFlag.close(move finished)
     scope {
-        let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls, about); true }) }
+        let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls, name, about); true }) }
         let work = fork {
             while !closing.load(.Acquire) {
                 let again = Plugin.work() ?? break
                 let _ = closed.wait_timeout(if again < 1 { 1_000_000 } else { again.to_u64() * 1_000_000 })
             }
         }
-        let news = fork { listen(about, std.path.parent(socket) ?? "", closing) }
+        let news = fork { listen(about, std.path.parent(socket) ?? "", name, closing) }
         let jobs = fork { tend_jobs(about.jobs, closing) }
         let ears = fork {
             // For a plugin, when Roam closes the pipe or is gone itself.

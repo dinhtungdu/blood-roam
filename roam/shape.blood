@@ -129,9 +129,8 @@ priv fn wrong_at(shape: std.json.Value, v: std.json.Value, at: str) -> str {
             if v.get_view(name).is_none() { return "`$inside$name` is missing" }
         } }
         let named = shape.get("properties") ?? .Null
-        let other = shape.get("additionalProperties") ?? .Null
         for i in 0..keys.len() {
-            let one = named.get(keys.get(i)) ?? other.clone()
+            let one = named.get(keys.get(i)) ?? (shape.get("additionalProperties") ?? .Null)
             let why = wrong_at(one, values.get(i), "$inside${keys.get(i)}")
             if !why.is_empty() { return why }
         }

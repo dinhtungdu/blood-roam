@@ -1,12 +1,13 @@
 /// What plugins hear from each other. Both come as a call with a `News` as its input, one at a time and in order.
 ///
-/// `follows` in `roam.About` names live values, as "habits/list": what the plugin habits answers to `list`.
+/// `follows` in `roam.About` names live values, as "habits@1/list": what version 1 of the plugin habits answers to `list`.
 /// The method `followed` gets the value when this program starts, and the newest one after each change. Values in between can be left out.
-/// `hears` names events, as "habits/ticked": something that happened once. The method `heard` gets each one that happens while this program runs.
+/// `hears` names events, as "habits@1/ticked": something that happened once. The method `heard` gets each one that happens while this program runs.
+/// The other plugin can be another version by now. It then answers as in version 1, or this program hears nothing until a version that fits is there.
 /// Nothing is kept for a program that isn't running, so what must not be missed belongs in a value.
 namespace host
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 pub struct News { pub name: str, pub value: std.json.Value }
 
 const NEWS_EVERY_MS: i64 = 100
@@ -14,11 +15,14 @@ const NEWS_EVERY_MS: i64 = 100
 /// Events are lines in `run/NAME.events`. A file that grew longer than this makes room for a new one.
 const LONGEST_EVENTS: u64 = 1_000_000
 
-/// Tells every plugin that hears "THIS PLUGIN/`event`". It doesn't wait for them. `value` is JSON.
+/// Tells every plugin that hears `event` of this plugin. It doesn't wait for them. `value` is JSON, with the shape that `events` in `about()` says.
 pub fn emit(event: str, value: str) needs { std.sys.Fs } fails { Refused } {
     // A plugin runs in `plugin-data/NAME`.
     let own = std.path.file_name(std.path.resolve(".") ?? "") ?? ""
     let parsed = std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "an event's value must be JSON" } }
+    let kind = roam.value_for(about_of("../../run", own).events, event, 0) ?? fail Refused { message: "`events` in about() doesn't name $event" }
+    let why = roam.misfit(kind.shape, parsed)
+    if !why.is_empty() { fail Refused { message: "the value of $event doesn't fit: $why" } }
     tell_all("../../run", own, event, parsed) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
 
@@ -88,35 +92,38 @@ priv fn bring(method: str, news: News) needs { Plugin, std.sys.Stdio } {
     } }
 }
 
-/// Brings this program the news it asked for, until `ended`. `run` is where the plugins listen.
-fn listen(about: roam.About, run: str, ended: std.sync.Atomic<bool>) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
+/// Brings this program the news it asked for, until `ended`. `run` is where the plugins listen, and `own` this plugin.
+fn listen(about: roam.About, run: str, own: str, ended: std.sync.Atomic<bool>) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
     if about.follows.is_empty() && about.hears.is_empty() { return }
+    let me = roam.Who { kind: "plugin", id: own.clone(), name: own.clone() }
     let marks: std.Map<str, str> = std.Map.new()
     let values: std.Map<str, str> = std.Map.new()
     let reads: std.Map<str, Read> = std.Map.new()
-    for name in about.hears { reads.insert(name.clone(), end_of("$run/${before(name)}.events")) }
+    let told: std.Map<str, str> = std.Map.new()
+    for name in about.hears { reads.insert(name.clone(), end_of("$run/${roam.member(name).plugin}.events")) }
     while !ended.load(.Acquire) {
         for name in about.follows {
-            let from = before(name)
-            let now = mark(run, from)
+            let from = roam.member(name)
+            let now = mark(run, from.plugin)
             if marks.lookup(name) == .Some(now.clone()) { continue }
-            let method = if name.len() > from.len() { name[from.len() + 1..name.len()].clone() } else { "" }
-            let reply = once("$run/$from.sock", Call { method, input: "null", by: myself() }) ?? continue
+            let reply = once("$run/${from.plugin}.sock", Call { method: from.rest.clone(), input: "null", version: from.version, by: me.clone() }) ?? continue
             if reply.ok && values.lookup(name) != .Some(reply.text.clone()) {
                 let value = std.json.Value.parse(reply.text) ?? std.json.Value.Null
                 bring("followed", News { name: name.clone(), value })
                 values.insert(name.clone(), reply.text.clone())
             }
+            if !reply.ok { complain(mut told, name, reply.text) }
             marks.insert(name.clone(), now)
         }
         for name in about.hears {
-            let path = "$run/${before(name)}.events"
+            let path = "$run/${roam.member(name).plugin}.events"
             let had = reads.lookup(name) ?? Read { inode: 0, at: 0 }
             let now = end_of(path)
             if now.inode != had.inode { had = Read { inode: now.inode, at: 0 } }
             if now.at > had.at {
                 for line in (lines_after(path, had.at) ?? "").lines() {
-                    if (try std.json.decode<News>(line)).ok() is .Some(news) { if news.name == name { bring("heard", news) } }
+                    // One that isn't up now is asked again for the value of then.
+                    if (try std.json.decode<News>(line)).ok() is .Some(news) { if !hear(run, own, name, news, mut told) { break } }
                     had.at += line.len() + 1
                 }
             }
@@ -126,5 +133,40 @@ fn listen(about: roam.About, run: str, ended: std.sync.Atomic<bool>) needs { Plu
     }
 }
 
-/// The plugin in "PLUGIN/WHAT".
-priv fn before(name: str) -> str { name.split("/").get_cloned(0) ?? "" }
+/// Says once in this plugin's log what keeps it from hearing something.
+priv fn complain(mut told: std.Map<str, str>, name: str, why: str) needs { std.sys.Stdio } {
+    if told.lookup(name) == .Some(why.clone()) { return }
+    std.sys.Stdio.eprintln("$name: $why")
+    told.insert(name.clone(), why.clone())
+}
+
+/// Brings one event as the version that this plugin was made for has it. `name` is what it asked to hear. Answers false when it has to be tried again.
+priv fn hear(run: str, own: str, name: str, news: News, mut told: std.Map<str, str>) -> bool needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
+    let from = roam.member(name)
+    if news.name != "${from.plugin}/${from.rest}" { return true }
+    if from.plugin == own {
+        bring("heard", News { name: name.clone(), value: news.value.clone() })
+        return true
+    }
+    let about = about_of(run, from.plugin)
+    let kind = roam.value_for(about.events, from.rest, from.version)
+    let why = if from.version == 0 { "$own has to say which version of ${from.plugin} it was made for, as in \"${from.plugin}@${if about.version == 0 { 1 } else { about.version }}/${from.rest}\"." } else { roam.mismatch(about, from.plugin, from.rest, own, from.version, if kind is .Some(k) { !k.refuse } else { false }) }
+    if !why.is_empty() {
+        complain(mut told, name, why)
+        return true
+    }
+    let until = if kind is .Some(k) { k.until } else { 0 }
+    let value = news.value.clone()
+    if until > 0 {
+        let reply = once("$run/${from.plugin}.sock", Call { method: "event/${from.rest}", input: news.value.encode(), version: until, by: roam.Who { kind: "roam" } }) ?? return false
+        let old = std.json.Value.parse(reply.text) ?? std.json.Value.Null
+        let wrong = if !reply.ok { reply.text.clone() } else if kind is .Some(k) { roam.misfit(k.shape, old) } else { "" }
+        if !wrong.is_empty() {
+            complain(mut told, name, "${from.plugin} could not say it as in version ${from.version}: $wrong")
+            return true
+        }
+        value = old
+    }
+    bring("heard", News { name: name.clone(), value })
+    true
+}

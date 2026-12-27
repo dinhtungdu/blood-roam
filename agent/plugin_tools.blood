@@ -1,7 +1,8 @@
 /// What plugins add to the agent: tools, words for its instructions, and hooks into its work.
 namespace agent
 
-struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+/// `typed` are the tools whose answer is JSON of a shape they say.
+struct Added { tools: Vec<ai.Tool>, typed: Vec<str>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
 
 /// Tools that may run twice, because running them changes nothing.
 const SAFE: [str; 2] = ["read", "wait"]
@@ -27,7 +28,7 @@ priv fn may_use(m: roam.Method, by: roam.Who, places: Vec<str>) -> bool needs { 
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let safe: Vec<str> = []
     for name in SAFE { safe.push(name.clone()) }
-    let out = Added { tools: tools(!s.on.is_empty()), owners: std.Map.new(), safe, prompt: "", message: [], before: [], after: [], shorten: [] }
+    let out = Added { tools: tools(!s.on.is_empty()), typed: [], owners: std.Map.new(), safe, prompt: "", message: [], before: [], after: [], shorten: [] }
     let by = myself(s)
     let places = host.places_in(ai.data_dir(), s.session())
     for pair in plugin.additions(ai.data_dir(), s.home)? {
@@ -37,6 +38,7 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
             let full = "${name}__${m.name}"
             out.tools.push(ai.Tool { name: full.clone(), description: m.tool.clone(), schema: if m.takes.is_null() { object("", "") } else { m.takes.encode() } })
             out.owners.insert(full.clone(), name.clone())
+            if !m.answers.is_null() { out.typed.push(full.clone()) }
             if m.safe { out.safe.push(full) }
         }
         let words = about.prompt.clone()
@@ -61,7 +63,8 @@ priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs
     let i = first_unseen(events)
     while i < events.len() {
         let old = events[i]
-        if old.kind == "user" && given(events, i) == old.text {
+        // Only what a person typed can name a saved prompt.
+        if old.kind == "user" && (old.by.clone().map({ move w => w.kind == "person" }) ?? true) && given(events, i) == old.text {
             let text = old.text.clone()
             for name in added.message {
                 // One that can't answer now leaves the message as it is.
@@ -101,7 +104,7 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
                 input = changed.encode()
             }
         } }
-        call_tool(s, added.owners, c.name, now.input.encode(), if let_through { o } else { new })?
+        call_tool(s, added, c.name, now.input.encode(), if let_through { o } else { new })?
     } catch {
         ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
     }
@@ -113,7 +116,11 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
         now.text = out.text.clone()
         now.failed = out.failed
         let said = ask_hook(s, name, "after_tool", now, new) ?? roam.Hooked {}
-        if said.text is .Some(text) { out.text = text.clone() }
+        if said.text is .Some(text) {
+            out.text = text.clone()
+            // What the plugin changed or left out must not come through as data.
+            out.data = .None
+        }
     }
     out
 }

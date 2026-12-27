@@ -79,7 +79,7 @@ priv fn woken(o: Open, events: [Event], now: i64) -> Option<(str, str)> {
     if o.waits is .Some(w) { if w.until > 0 && now >= w.until { return .Some(("time", "null")) } }
     let i: u64 = 0
     for e in events {
-        if e.kind == "user" && i >= o.since { return .Some(("message", "null")) }
+        if is_input(e) && i >= o.since { return .Some(("message", "null")) }
         i += 1
     }
     .None

@@ -136,6 +136,8 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.header` | the end of the chat's header | `people/share` (150), `frame/toggle` (200) |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
+| `chat.entry` | something that a plugin put in the chat | `chat/entry` |
+| `chat.entry.PLUGIN/ENTRY` | one kind of those, instead of `chat.entry` | |
 | `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
 | `chat.tool.TOOL` | the calls of one tool, such as `chat.tool.terminals__open`, instead of `chat.tool` | |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
@@ -174,7 +176,7 @@ A `Session` in the list says how it is doing: `state` is `working`, `needs-you`,
 
 A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the computer that session works on. `roam.address(path)` makes a path fit for an address.
 
-`NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes, and when another session comes on screen.
+`NAME/METHOD` is what the server side of your plugin NAME answers to METHOD. For another plugin, say which version of it this is written for: `NAME@1/METHOD`. It is asked again when a file in that plugin's data folder changes, and when another session comes on screen.
 It knows that session from `c.session`, so let the answer name it when it depends on it. Someone whose role is too low for METHOD gets no such data.
 
 ### Calls
@@ -184,7 +186,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 
 | `to` | `args` |
 | --- | --- |
-| `NAME/METHOD` | anything: it goes to the server side of the plugin NAME |
+| `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
 | `roam/say` | `session`, `text`: sends a message |
 | `roam/stop` | `session` |
 | `roam/new` | `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
@@ -247,12 +249,14 @@ fn about() -> roam.About {
 - `people` and `agents` are the lowest role: `viewer` for looking, `participant` for writing what everybody writes, `editor` for changing how it works or for reaching files, `admin` for what only someone in charge should do.
   Empty means none of them, and then only other plugins and Roam ask it. For what changes what agents may do or are told, use `editor` for people and `admin` for agents.
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
-  the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it.
+  the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
 **What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.
 Inside `lines.with { mut all => ... }` read or change it, and `host.save("lines", all)?` keeps it. Give new fields a default, so older data still opens. A `?` in there leaves the whole function.
+When a change of the type can't be read from older data even with defaults, name it "lines@2" and turn the old data into the new with a step for each version:
+`host.open_from("lines@2", start, { version, text => ... })` gets the JSON of version 1 and answers that of version 2. The older file stays, so the version before finds its data when it has to come back.
 Saving also makes every open page ask again for the data it reads. For data that is only in memory, `host.tell()` does that.
 
 A file is written whole at each change, which is right for some hundred lines. **For more, or to search and add up, use tables**, as described below.
@@ -327,6 +331,7 @@ A job is work that goes on after the call that started it: an import, a download
 - `fn finish(e: host.Ended) fails { host.Refused }` keeps what came of it. `e.why` is empty when it worked, with the answer of `run` in `e.text`. Otherwise it is `failed`, `stopped` or `cut off`, with the reason in `e.text`.
 - `host.jobs()` lists the ones that aren't done, with `phase` and `state`, for a page to show. `host.stop(id)?` asks one to stop.
 
+When the `args` of a kind change, make its `version` one more. A job that was started before comes with `j.version` of then and the args it had, and `run` and `finish` handle both.
 A safe job that was cut off by a crash or new code runs again, and `j.state` is the progress it kept last, so go on from there. One that isn't safe goes to `finish` as `cut off`.
 After five crashes without progress it is given up. A `finish` that fails is tried again, so doing it twice must do no harm: with tables, write `e.id` in the same transaction as the result.
 
@@ -334,7 +339,7 @@ After five crashes without progress it is given up. A `finish` that fails is tri
 
 A session can work on another computer, which Roam reaches over SSH. `s.on` has its name on the page. The server side always runs here, so one that reads files or runs commands for a session must go there itself:
 
-- `host.computer(c)?` says which computer a call is about, or none for this one. It says no when agents may not work there, or when it was removed.
+- `host.computer(c)?` (which needs `host.Reach`) says which computer a call is about, or none for this one. It says no when agents may not work there, or when it was removed.
 - `host.command("../..", on, cwd, ["git", "status"])?` makes a command for either, to run with `std.sys.Process.run_status`. The words are never read by a shell. Stopping it, or its timeout, ends it there too.
 - `host.run_there("../..", computer, words, seconds)?` runs one there and answers what it printed. `host.read_there` and `host.write_there` move whole files.
 
@@ -354,7 +359,9 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 
 ### A tool that answers more than text
 
-`host.answer(roam.ToolAnswer { text, images, usage, failed })` is for a tool that makes pictures or uses another model. Put the pictures in `host.images_dir(c.session)`, and name the files in `images`: they show in the chat.
+`host.answer(roam.ToolAnswer { text, data, images, usage, failed })` is for a tool that says something in words and as data, makes pictures or uses another model.
+Give a tool a shape in `answers`: then its answer is also data, which a part in `chat.tool.PLUGIN__METHOD` has in `item.data`. A tool that answers JSON needs nothing more. For one that answers words, put the JSON in `data`.
+A field that `std.Json` leaves out when it is empty needs a default, or the shape says it is always there. Put the pictures in `host.images_dir(c.session)`, and name the files in `images`: they show in the chat.
 `usage` is what it cost, as `roam.json` of an `ai.Usage`. `plugins/modeltools/server` shows all of it.
 
 ### A tool that waits
@@ -384,13 +391,16 @@ if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
 
 ### Sessions of its own
 
-A server side can start sessions, each with an agent of its own that has all the tools. The layer needs `std.sys.Clock` and `std.sys.Fs`.
+A server side can start sessions, each with an agent of its own that has all the tools. The layer needs `host.Reach`.
 
 - `host.begin_session(host.Begin { text })?` starts one and answers its id. `text` is all its agent knows, so say everything it needs. It needs a `cwd` or a `parent`. `title`, `model` ("provider/model") and `level` can be left out.
 - With `parent: c.session` it belongs to that session: it gets its folder and model, stops when it is stopped, and isn't in the sidebar. With `call: c.call` as well, the chat links to it under that tool call, and that call gets a signal when it is done: a `host.SessionNow`, with `how` (done, failed or stopped) and `text`, its last reply.
   A call that starts several gives each a `key`. The same call and key never start a second one, so such a tool can be `safe: true`.
-- `host.say(session, text)?` sends it a message, as the person does. `host.session_now(session)?` says how it does, with its last reply. `host.session(session)?` has its title, folder and parent. `host.stop_session(session)?` stops it, and needs `std.sys.Process` and `host.Posix`. `main` then provides that too: `provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, host.Posix }`.
-- `hears: ["roam/settled"]` is told of every session that has nothing left to do, with a `host.SessionNow` as the value.
+- `host.say(session, text)?` sends it a message, under your plugin's name. `host.add(session, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.session_now(session)?` says how it does, with its last reply. `host.session(session)?` has its title, folder and parent. `host.stop_session(session)?` stops it.
+- `hears: ["roam@1/settled"]` is told of every session that has nothing left to do, with a `host.SessionNow` as the value.
+
+A plugin can also put something of its own in a chat: `host.add(c.session, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
+To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets a `roam.Item` with your `data`.
 
 So a tool that has a helper do something is: start a session with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
 A helper has the same tools, so it could start helpers too. To forbid that, refuse when `host.session(c.session)?.parent` isn't empty.
@@ -399,21 +409,51 @@ New tools and hooks are there from the agent's next step on. A plugin that isn't
 
 ### Asking another plugin
 
-`host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. It lets this plugin do everything. `host.other_for(c, "NAME", "method", json)` asks
-in the name of whoever made the call `c`, so they can't do more this way than by themselves. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
+`host.other("NAME@1", "method", json)` asks the server side of another plugin, so apps can build on each other. It lets this plugin do everything. `host.other_for(c, "NAME@1", "method", json)` asks
+in the name of whoever made the call `c`, so they can't do more this way than by themselves. The number is the version of the other plugin that you write this for, as `version` in its `about()` says. The layer then needs `host.Reach`. A page asks any plugin with `NAME@1/METHOD` too, and its own with `NAME/METHOD`.
+A plugin without a `version` promises nothing to others yet. If it is the person's own, give it `version: 1`.
+
+### Changing what others use
+
+Another plugin may use what yours has, and it isn't built again when yours changes. So `about()` has a version once others use it, and `plugin apply` keeps a copy of each version
+in the plugin's folder `contract`. Leave `version` out for a plugin that nobody else uses: then change it as you like.
+
+1. Make `version` one more whenever a method, an event or a place changes, comes or goes. `plugin apply` refuses it otherwise, and names what changed.
+2. More fields that can be left out, and more methods, need nothing else. For anything that no longer fits those who were made for an older version, keep a second entry as it was, with `until`:
+
+```blood
+roam.About { version: 3, methods: [
+    roam.Method { name: "list", answers: roam.shape<Vec<Item>>(), people: "viewer" }
+    // For whoever was made for version 1 or 2.
+    roam.Method { name: "list", until: 2, answers: roam.shape<Vec<OldItem>>(), people: "viewer" }
+    // A method that is gone, and that nothing can stand in for.
+    roam.Method { name: "drop", until: 2, refuse: true }
+], events: [
+    roam.Value { name: "sold", shape: roam.shape<Item>() }
+    roam.Value { name: "sold", until: 2, shape: roam.shape<OldItem>() }
+] }
+```
+
+3. `call(c)` answers the old entry too. `c.version` is its `until`, and 0 for today's: `if c.method == "list" && c.version == 2 { ... }`. Its input and answer have the old shapes.
+   An event is sent only once, as it is today. For those who know the old one, `call(c)` gets the method `event/sold` with today's value and answers it in the old shape.
+4. `oldest: 3` ends all that was before version 3.
+
+Whoever can't be answered any more gets a refusal that names the plugin, the method and both versions, and never a wrong value. It works again by itself once a version that fits is live.
+What Roam itself gives plugins, such as `roam.Session`, follows the same rules, so plugins that were built with an older Roam go on working. `host/core.blood` has all of it.
+Only the shapes are looked at. When a field keeps its shape but means something else, give it another name.
 
 ### A place for other plugins
 
-A server side can offer a place that others add to, as a slot is on the page. A search plugin can offer `search.sources`, and any app adds itself. The other one says `adds: [roam.Add { to: "search.sources", value: json }]` in its `about()`,
-and the plugin that offers the place asks `host.added("search.sources")` each time it needs them. Each has `from`, the plugin's name, and its `value`. Say in a comment what the value must be, such as the name of a method to ask with `host.other`.
+A server side can offer a place that others add to, as a slot is on the page. A search plugin can offer the place `sources`, and any app adds itself. The search plugin says `offers: [roam.Value { name: "sources", shape: roam.shape<Source>() }]` in its `about()`,
+and asks `host.added("sources")` each time it needs them. The others say `adds: [roam.Add { to: "search@1/sources", value: json }]`. Each has `from`, the plugin's name, and its `value`, such as the name of a method to ask with `host.other`.
 
 ### Hearing from another plugin
 
 A server side can also be told when something changes in another plugin, so apps react to each other without asking again and again. It names what it wants in `about()`:
 
-- `follows: ["habits/list"]` is a live value: what the plugin habits answers to `list`. Your `call` gets the method `followed` with the value when your program starts, and with the newest one
+- `follows: ["habits@1/list"]` is a live value: what version 1 of the plugin habits answers to `list`. Your `call` gets the method `followed` with the value when your program starts, and with the newest one
   each time it changes. Values in between may be left out. This is the right one nearly always, because nothing is missed while a program is down, and the other plugin needs no change.
-- `hears: ["habits/ticked"]` is an event: something that happened once. Your `call` gets the method `heard` for each one, in order. The other plugin sends it with `host.emit("ticked", json)?`.
+- `hears: ["habits@1/ticked"]` is an event: something that happened once. Your `call` gets the method `heard` for each one, in order. The other plugin sends it with `host.emit("ticked", json)?`, and names it in its `about()`: `events: [roam.Value { name: "ticked", shape: roam.shape<Habit>() }]`.
   Events are not kept for a program that isn't running.
 
 Both come within about a tenth of a second, one at a time, and what you answer is not read. The input is a `host.News`:
@@ -422,11 +462,12 @@ Both come within about a tenth of a second, one at a time, and what you answer i
 if c.method == "followed" {
     let news = std.json.decode<host.News>(c.input) ?? return "null"
     let habits = std.json.decode<Vec<Habit>>(news.value.encode()) ?? []
-    // news.name is "habits/list". Compare with what you saved before to see what is new.
+    // news.name is "habits@1/list". Compare with what you saved before to see what is new.
     return "null"
 }
 ```
 
+What keeps a plugin from hearing something, such as a version that doesn't fit, is in its log, `run/NAME.log`.
 A followed value is also told once at every start, when nothing changed, so doing the same for it twice must do no harm. A value is noticed when a file in the other plugin's data folder changes or it called `host.tell()`.
 
 A server side can also use Roam's own library for models: add `Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }` to its `package.blood`. It reads the environment, which several calls can't share, so give the layer a copy:
@@ -445,6 +486,7 @@ What isn't a plugin is the core: `server/` (sessions, addresses, sign-in), `serv
 
 The page is gone for less than a second and then loads itself again. You keep working through it, but this answer still runs on the old code: your own changes to `agent/` count from the next message.
 A version that doesn't come up gives way to the one before it. Change the core only when a plugin can't do it, because the copy no longer gets Roam's updates.
-After a change to `roam/` or `host/`, apply the person's own plugins again, because each has these libraries built in.
+The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need.
+To give the person's plugins something new from these libraries, apply them again.
 
 If a change makes the page unusable without crashing, open Roam at `/safe`. That page is drawn by Roam as it was shipped, so the person can still ask you to fix it.

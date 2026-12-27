@@ -6,7 +6,7 @@ namespace roam
 
 /// One part a plugin offers. Parts in a slot are drawn by `order`, then by name.
 /// `replaces` names a part of another plugin, as "plugin/part", that this one is drawn instead of.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Part {
     pub name: str
     pub slot: str
@@ -19,7 +19,7 @@ pub struct Part {
 }
 
 /// Something the person did. `name` is what the element's `on-click`, `on-input` or `on-submit` says.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Happened {
     pub name: str = ""
     pub value: str = ""
@@ -31,7 +31,7 @@ pub struct Happened {
 }
 
 /// What the page asks: `parts` (which there are), `draw` or `happened`.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Asked {
     pub what: str
     pub part: str = ""
@@ -45,7 +45,7 @@ pub struct Asked {
 
 /// Something to do outside the part: `to` is "plugin/method" for a plugin's server side, or "roam/action" for the page itself.
 /// With `then`, the part hears how it went as something that happened with that name.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
 
 /// Who does something: `kind` is person, agent, plugin or roam, which is Roam itself. An agent's `id` is its session, and a plugin's its name.
@@ -59,7 +59,9 @@ pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
 /// that the field `at` of the input names.
 /// With words in `tool`, the agent gets it as a tool, and the words tell it what the tool is for. What the method answers is what the agent reads.
 /// `safe` says it can run twice without harm, so it simply runs again when the agent was cut off in the middle of it.
-@derive(std.Json)
+/// With `until: 2` it is only for those who were made for version 2 of the plugin or one before it. It has the shapes of then, and the
+/// call has `version: 2`. With `refuse` they are told that it is gone. `roam/contract.blood` has the rules.
+@derive(std.Json, Shape)
 pub struct Method {
     pub name: str
     pub takes: std.json.Value = std.json.Value.Null
@@ -69,53 +71,65 @@ pub struct Method {
     @std.Json(omit_empty: true) pub at: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
     pub safe: bool = false
+    pub until: u64 = 0
+    pub refuse: bool = false
 }
+
+/// An event a plugin sends with `host.emit`, or something that others add to it with `adds`, and the shape of its value.
+/// `until` and `refuse` are as in a method.
+@derive(std.Json, Shape)
+pub struct Value { pub name: str, pub shape: std.json.Value = std.json.Value.Null, pub until: u64 = 0, pub refuse: bool = false }
 
 /// A kind of job a plugin has: work that goes on after the call that started it. See `host/jobs.blood`.
 /// `safe` says it can run again without harm, so it does when a crash or new code cut it off. `most` is how many can run at the same time, 0 for any.
-@derive(std.Json)
-pub struct Job { pub name: str, pub safe: bool = false, pub most: u64 = 0 }
+/// `version` grows when its args or its progress change. A job that was started before has the version of then.
+@derive(std.Json, Shape)
+pub struct Job { pub name: str, pub safe: bool = false, pub most: u64 = 0, pub version: u64 = 1 }
 
-/// Something for a place that another plugin offers. That plugin says what `value` must be. See `host/added.blood`.
-@derive(std.Json)
+/// Something for a place that another plugin offers: `to` is "search@1/sources". That plugin says what `value` must be. See `host/added.blood`.
+@derive(std.Json, Shape)
 pub struct Add { pub to: str, pub value: std.json.Value }
 
 /// What a tool waits for when it isn't done yet, or a hook before the tool runs. A server side answers it with `host.wait`.
 /// `text` says it to the person after the word "waiting", as in "for the build". `until` is the time in milliseconds at which it goes on, 0 for none.
 /// A signal or a message of the person wakes it earlier. `state` is what it wants to know then.
 /// `person` says that a person has to do something before it goes on. Lists then show that the session needs them.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null, pub person: bool = false }
 
 /// What a tool can answer with `host.answer` when it is more than text. `images` are files it put in the session's folder of pictures, which
 /// `host.images_dir` names, and the chat shows them. `usage` is what another model cost, as `ai.Usage`.
-@derive(std.Json)
-pub struct ToolAnswer { pub text: str = "", pub failed: bool = false, pub images: Vec<str> = [], pub usage: std.json.Value = std.json.Value.Null }
+/// `data` is the answer as JSON, with the shape that `answers` of its method says. The agent reads `text`, and the page and scripts use `data`.
+@derive(std.Json, Shape)
+pub struct ToolAnswer { pub text: str = "", pub data: std.json.Value = std.json.Value.Null, pub failed: bool = false, pub images: Vec<str> = [], pub usage: std.json.Value = std.json.Value.Null }
 
 /// What a plugin's server side has and adds: its methods, of which some are the agent's tools, words for the agent's instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "message", "before_tool", "after_tool" and "before_shorten".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
-@derive(std.Json)
-pub struct About { pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
+/// `events` are the events it sends itself, and `offers` the places it has for others.
+/// `version` is the one of its contract, once other plugins use it, and `oldest` the oldest one it still answers. See `roam/contract.blood`.
+/// `roam` is the version of these libraries it was built with, which `host.run` writes in.
+@derive(std.Json, Shape)
+pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct ToolCall { pub tool: str, pub input: std.json.Value, pub text: str = "", pub failed: bool = false }
 
 /// What `message` is asked, once for each message of a person before the agent reads it. Its answer's `text` is what the agent reads instead.
 /// The chat still shows what the person wrote.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Message { pub text: str }
 
 /// What `before_shorten` is asked, when a conversation gets too long for the model: the part that goes, as text, and the summary of what went before it.
 /// Its answer's `text` is the new summary of both, and with `refuse` nothing goes. Without either, the agent's model sums it up.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct ToShorten { pub summary: str = "", pub text: str }
 
 /// What they answer. Nothing in it means: go on as it is.
 /// With `wait` the tool doesn't run yet, and the hook is asked again later, as a tool that waits is.
 /// With `refuse` the tool doesn't run, and the agent reads why. `input` changes what the tool gets, and `text` what the agent reads of its answer.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Hooked {
     @std.Json(omit_empty: true) pub refuse: str = ""
     @std.Json(omit_empty: true) pub input: Option<std.json.Value> = Option.None
@@ -123,13 +137,15 @@ pub struct Hooked {
     @std.Json(omit_empty: true) pub wait: Option<Wait> = Option.None
 }
 
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Answer {
     @std.Json(omit_empty: true) pub parts: Vec<Part> = []
     @std.Json(omit_empty: true) pub html: str = ""
     /// The new state. None keeps the old one.
     @std.Json(omit_empty: true) pub state: Option<std.json.Value> = Option.None
     @std.Json(omit_empty: true) pub calls: Vec<Call> = []
+    /// The version of these libraries, which `serve` writes in with the parts.
+    pub roam: u64 = 0
 }
 
 /// Text made safe to put in HTML, also inside a quoted attribute.
@@ -179,7 +195,9 @@ pub fn built_in(part: str, given: std.json.Value) -> str { slot("part:$part", ""
 /// so the page can ask again with more room.
 pub fn serve(input: [u8], mut out: [u8], answer: (Asked) -> Answer) -> u64 {
     let asked = std.json.decode<Asked>(std.bytes.to_str(input) ?? "") ?? Asked { what: "" }
-    let text = std.json.encode(answer(asked))
+    let said = answer(asked)
+    said.roam = VERSION
+    let text = std.json.encode(said)
     let bytes = std.bytes.of_str(text)
     let i: u64 = 0
     while i < bytes.len() && i < out.len() {
@@ -197,5 +215,5 @@ test "text can't break out of an attribute or become a tag" {
 test "an answer that doesn't fit reports the room it needs" {
     let small: [u8; 4] = [0; 4]
     let need = serve(std.bytes.of_str("{\"what\":\"draw\",\"part\":\"p\"}"), mut small, { a => Answer { html: "<b>${a.part}</b>" } })
-    assert need == "{\"html\":\"<b>p</b>\"}".len() && small[0] == '{'
+    assert need == "{\"html\":\"<b>p</b>\",\"roam\":$VERSION}".len() && small[0] == '{'
 }

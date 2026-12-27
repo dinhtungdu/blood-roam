@@ -44,14 +44,14 @@ struct DrawArgs {
     pub name: str = "image"
 }
 
-@derive(std.Json)
-struct FoundModel { pub model: str, pub name: str, pub input: Vec<str>, @std.Json(omit_empty: true) pub output: Vec<str> }
+@derive(std.Json, roam.Shape)
+struct FoundModel { pub model: str, pub name: str, pub input: Vec<str>, @std.Json(omit_empty: true) pub output: Vec<str> = [] }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct FoundProvider { pub provider: str, pub models: Vec<FoundModel> }
 
-@derive(std.Json)
-struct MadePictures { pub images: Vec<str>, @std.Json(omit_empty: true) pub text: str }
+@derive(std.Json, roam.Shape)
+struct MadePictures { pub images: Vec<str>, @std.Json(omit_empty: true) pub text: str = "" }
 
 priv fn letters(s: str) -> Vec<str> {
     let out = ""
@@ -127,7 +127,7 @@ priv fn args<T: std.Json>(input: str) -> T fails { host.Refused } {
 priv fn classify(c: host.Call, a: ClassifyArgs) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused, std.sys.IoError } {
     let (m, access) = asked_model( a.provider, a.model, "classifier", a.images.len())?
     let got = ai.classify(m, ai.Judging { state: std.json.encode(a.state), questions: std.json.encode(a.questions), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, "../../sessions/${c.session}/media.json")?
-    roam.ToolAnswer { text: if got.error.is_empty() { got.answers.clone() } else { got.error.clone() }, failed: !got.error.is_empty(), usage: roam.json(got.usage) }
+    roam.ToolAnswer { text: if got.error.is_empty() { got.answers.clone() } else { got.error.clone() }, data: if got.error.is_empty() { std.json.Value.parse(got.answers) ?? .Null } else { .Null }, failed: !got.error.is_empty(), usage: roam.json(got.usage) }
 }
 
 priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError } {
@@ -155,14 +155,15 @@ priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { std.sys.C
         }
     }
     out.text = std.json.encode(made)
+    out.data = roam.json(made)
     out
 }
 
 fn about() -> roam.About {
-    roam.About { methods: [
-        roam.Method { name: "models", takes: roam.shape<ListArgs>(), agents: "viewer", safe: true, tool: "List the image or classifier models you may use, by provider." }
-        roam.Method { name: "classify", takes: roam.shape<ClassifyArgs>(), agents: "viewer", safe: true, tool: "Ask a classifier model questions about `state` and about pictures. One call answers all questions. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each." }
-        roam.Method { name: "generate_images", takes: roam.shape<DrawArgs>(), agents: "viewer", tool: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. It costs money and can take minutes." }
+    roam.About { version: 1, methods: [
+        roam.Method { name: "models", takes: roam.shape<ListArgs>(), answers: roam.shape<Vec<FoundProvider>>(), agents: "viewer", safe: true, tool: "List the image or classifier models you may use, by provider." }
+        roam.Method { name: "classify", takes: roam.shape<ClassifyArgs>(), answers: roam.shape<std.Map<str, std.json.Value>>(), agents: "viewer", safe: true, tool: "Ask a classifier model questions about `state` and about pictures. One call answers all questions. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each." }
+        roam.Method { name: "generate_images", takes: roam.shape<DrawArgs>(), answers: roam.shape<MadePictures>(), agents: "viewer", tool: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. It costs money and can take minutes." }
     ] }
 }
 
@@ -172,7 +173,7 @@ fn answer(c: host.Call) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, s
     let a = args<ListArgs>(c.input)?
     let found = list_models(ai.models(), a)?
     let none = found.is_empty() && a.query.trim().is_empty()
-    roam.ToolAnswer { text: if none { "There is no key for a provider with ${a.kind} models. The person can add one with the Keys button, for example for openrouter." } else { std.json.encode(found) } }
+    roam.ToolAnswer { text: if none { "There is no key for a provider with ${a.kind} models. The person can add one with the Keys button, for example for openrouter." } else { std.json.encode(found) }, data: roam.json(found) }
 }
 
 /// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.

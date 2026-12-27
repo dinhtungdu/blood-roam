@@ -1,0 +1,259 @@
+/// Contracts: what a plugin promises to others, so that a plugin that was made for an older one goes on working.
+///
+/// A contract is the plugin's methods, events and offered places, with their shapes and lowest roles, and a version.
+/// It has no version, and promises nothing, until another plugin uses it. From then on every change needs a new version. `plugin apply` checks that
+/// with a copy of each version, which it keeps in the plugin's folder, `contract/VERSION.json`.
+///
+/// Whoever uses another plugin names the version it was made for: "notes@1/list". When that changed since, the plugin keeps a second entry
+/// for it with `until`, and answers it as it was then, or refuses it. What changed so that the old way still fits needs nothing.
+namespace roam
+
+/// The version of what Roam itself gives to plugins: the page's data and calls, and the messages between programs. `host/core.blood` has all of it.
+pub const VERSION: u64 = 1
+
+/// One version of a contract. `fingerprint` changes when anything else in it does.
+@derive(std.Json)
+pub struct Contract { pub version: u64, pub fingerprint: str = "", pub methods: Vec<Method> = [], pub events: Vec<Value> = [], pub offers: Vec<Value> = [] }
+
+/// A name such as "notes@1/list": the plugin, the version it was made for (0 when it says none), and the rest.
+pub struct Member { pub plugin: str, pub version: u64, pub rest: str }
+
+pub fn member(name: str) -> Member {
+    let slash = name.find("/") ?? name.len()
+    let who = name[0..slash].clone()
+    let rest = if slash < name.len() { name[slash + 1..name.len()].clone() } else { "" }
+    let at = who.find("@") ?? return Member { plugin: who, version: 0, rest }
+    Member { plugin: who[0..at].clone(), version: std.num.parse_u64(who[at + 1..who.len()]) ?? 0, rest }
+}
+
+/// Which of two entries with the same name is for someone made for `version`: the one that ends soonest after it, or else today's.
+priv fn nearer(until: u64, best: Option<u64>, version: u64) -> bool {
+    if until > 0 && (version == 0 || version > until) { return false }
+    let old = best ?? return true
+    until > 0 && (old == 0 || until < old)
+}
+
+/// The method as it is for someone who was made for `version` of the plugin. 0 is today's.
+pub fn method_for(about: About, name: str, version: u64) -> Option<Method> {
+    let out: Option<Method> = Option.None
+    for m in about.methods { if m.name == name && nearer(m.until, out.clone().map({ move o => o.until }), version) { out = .Some(m.clone()) } }
+    out
+}
+
+/// The same for an event or an offered place.
+pub fn value_for(all: [Value], name: str, version: u64) -> Option<Value> {
+    let out: Option<Value> = Option.None
+    for v in all { if v.name == name && nearer(v.until, out.clone().map({ move o => o.until }), version) { out = .Some(v.clone()) } }
+    out
+}
+
+/// Why someone who was made for `version` can't use a plugin whose contract is as in `about`, or nothing.
+/// `there` says whether it still has the member, in a way that fits.
+pub fn mismatch(about: About, plugin: str, member: str, who: str, version: u64, there: bool) -> str {
+    let now = if about.version == 0 { "it has no version yet" } else { "version ${about.version} is running" }
+    if version > about.version { return "$who was made for version $version of $plugin, but $now. `$member` works again once a version that fits is running." }
+    if version < about.oldest || !there { return "$who was made for version $version of $plugin, but $now, and that has no `$member` as it was then." }
+    ""
+}
+
+/// A shape without what is only said to people and models, and in one order, so two that mean the same are the same text.
+priv fn plain(shape: std.json.Value) -> std.json.Value {
+    if shape is .List { items } {
+        let texts: Vec<str> = []
+        for i in 0..items.len() { texts.push(plain(items.get(i)).encode()) }
+        return std.json.Value.parse("[${std.text.join(texts, ",")}]") ?? .Null
+    }
+    if shape is .Object { keys, values } {
+        let texts: Vec<str> = []
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            // A field can be called description too, but then it has a shape and not a text.
+            if key == "description" && values.get(i).is_str() { continue }
+            texts.push("${std.json.encode(key)}:${if key == "required" || key == "enum" { in_order(values.get(i)) } else { plain(values.get(i)).encode() }}")
+        }
+        texts.sort()
+        return std.json.Value.parse("{${std.text.join(texts, ",")}}") ?? .Null
+    }
+    std.json.Value.parse(shape.encode()) ?? .Null
+}
+
+priv fn in_order(list: std.json.Value) -> str {
+    let texts: Vec<str> = []
+    for i in 0..list.len() { texts.push((list.at(i) ?? .Null).encode()) }
+    texts.sort()
+    "[${std.text.join(texts, ",")}]"
+}
+
+priv fn plain_values(all: [Value]) -> Vec<Value> {
+    let out: Vec<Value> = []
+    for v in all { if v.until == 0 { out.push(Value { name: v.name.clone(), shape: plain(v.shape) }) } }
+    out.sort_by({ a, b => a.name.cmp(b.name) })
+    out
+}
+
+/// Today's contract of a plugin.
+pub fn contract(about: About) -> Contract {
+    let out = Contract { version: about.version, events: plain_values(about.events), offers: plain_values(about.offers) }
+    for m in about.methods {
+        if m.until == 0 { out.methods.push(Method { name: m.name.clone(), takes: plain(m.takes), answers: plain(m.answers), people: m.people.clone(), agents: m.agents.clone(), at: m.at.clone() }) }
+    }
+    out.methods.sort_by({ a, b => a.name.cmp(b.name) })
+    out.fingerprint = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(out)))[0..8])
+    out
+}
+
+/// Whether every value that fits `inner` can stand where `outer` is wanted. One of them is the shape of an older version, `outer` when `back` is true.
+/// Each field of the older one must be in the other, even one that can be left out, because it would be lost without a word.
+pub fn covers(outer: std.json.Value, inner: std.json.Value, back: bool) -> bool {
+    if outer.is_null() || outer.len() == 0 { return true }
+    if inner.get_view("anyOf") is .Some(all) {
+        for i in 0..all.len() { if !covers(outer, all.at(i) ?? .Null, back) { return false } }
+        return true
+    }
+    if outer.get_view("anyOf") is .Some(all) {
+        for i in 0..all.len() { if covers(all.at(i) ?? .Null, inner, back) { return true } }
+        return false
+    }
+    let kind = (inner.get("type") ?? .Null).as_str() ?? return false
+    let wanted = (outer.get("type") ?? .Null).as_str() ?? ""
+    if kind != wanted && !(kind == "integer" && wanted == "number") { return false }
+    if outer.get_view("enum") is .Some(words) {
+        let mine = inner.get("enum") ?? return false
+        for i in 0..mine.len() { if !in_list(words, mine.at(i) ?? .Null) { return false } }
+    }
+    if kind == "array" { return covers(outer.get("items") ?? .Null, inner.get("items") ?? .Null, back) }
+    if kind != "object" { return true }
+    if outer.get_view("additionalProperties") is .Some(each) { if !covers(each, inner.get("additionalProperties") ?? return false, back) { return false } }
+    if outer.get_view("required") is .Some(need) {
+        let mine = inner.get("required") ?? std.json.Value.Null
+        for i in 0..need.len() { if !in_list(mine, need.at(i) ?? .Null) { return false } }
+    }
+    let wide = outer.get("properties") ?? std.json.Value.Null
+    let narrow = inner.get("properties") ?? std.json.Value.Null
+    let older = if back { wide.clone() } else { narrow.clone() }
+    if older is .Object { keys, .. } {
+        for i in 0..keys.len() { if !covers(wide.get(keys.get(i)) ?? return false, narrow.get(keys.get(i)) ?? return false, back) { return false } }
+    }
+    true
+}
+
+priv fn in_list(all: std.json.Value, one: std.json.Value) -> bool {
+    for i in 0..all.len() { if (all.at(i) ?? .Null).encode() == one.encode() { return true } }
+    false
+}
+
+/// What keeps a plugin from going live: a contract that changed without a new version, or an older version that it would not answer any more.
+/// `kept` are the versions there were. Each line names the member and what to do.
+pub fn broken(kept: [Contract], about: About) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = contract(about)
+    for old in kept {
+        if old.version > about.version {
+            out.push("`version` was ${old.version} already, so it can't be ${about.version}")
+            continue
+        }
+        if old.version == about.version {
+            if old.fingerprint != now.fingerprint { for one in changed(old, now) { out.push("$one since version ${old.version} was live, and others may use that. Make it `version: ${old.version + 1}`") } }
+            continue
+        }
+        if old.version < about.oldest { continue }
+        let what = "since version ${old.version}, and nothing answers those who were made for that. Add a second entry with `until: ${old.version}` and the shapes of then, or one with `until: ${old.version}, refuse: true`"
+        for m in old.methods {
+            let is = method_for(about, m.name, old.version) ?? {
+                out.push("`${m.name}` is gone $what")
+                continue
+            }
+            if !is.refuse && !(covers(plain(is.takes), m.takes, false) && covers(m.answers, plain(is.answers), true)) { out.push("`${m.name}` changed $what") }
+        }
+        // Nobody misses an event that isn't sent any more.
+        for v in old.events { if value_for(about.events, v.name, old.version) is .Some(is) { if !is.refuse && !covers(v.shape, plain(is.shape), true) { out.push("the event `${v.name}` changed $what") } } }
+        for v in old.offers {
+            let is = value_for(about.offers, v.name, old.version) ?? {
+                out.push("the place `${v.name}` is gone $what")
+                continue
+            }
+            if !is.refuse && !covers(plain(is.shape), v.shape, false) { out.push("the place `${v.name}` changed $what") }
+        }
+    }
+    out
+}
+
+/// What differs between two versions, by name.
+priv fn changed(old: Contract, now: Contract) -> Vec<str> {
+    let before = members(old)
+    let after = members(now)
+    let names = before.keys()
+    for n in after.keys() { if !before.contains(n) { names.push(n.clone()) } }
+    names.sort()
+    let out: Vec<str> = []
+    for n in names {
+        let was = before.lookup(n)
+        let is = after.lookup(n)
+        if was != is { out.push("`$n` ${if was.is_none() { "is new" } else if is.is_none() { "is gone" } else { "changed" }}") }
+    }
+    out
+}
+
+priv fn members(c: Contract) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for m in c.methods { out.insert(m.name.clone(), std.json.encode(m)) }
+    for v in c.events { out.insert("event ${v.name}", std.json.encode(v)) }
+    for v in c.offers { out.insert("place ${v.name}", std.json.encode(v)) }
+    out
+}
+
+@derive(std.Json, Shape)
+struct NoteOne {
+    /// What it says.
+    pub text: str
+    pub done: bool = false
+}
+
+@derive(std.Json, Shape)
+struct NoteTwo { pub text: str, pub done: bool = false, pub color: str = "" }
+
+@derive(std.Json, Shape)
+struct NoteThree { pub words: str, pub done: bool = false }
+
+test "a change needs a new version, and an old version needs an answer only where it no longer fits" {
+    let one = About { version: 1, methods: [Method { name: "list", answers: shape<Vec<NoteOne>>(), people: "viewer" }, Method { name: "add", takes: shape<NoteOne>() }], events: [Value { name: "ticked", shape: shape<NoteOne>() }] }
+    let first = contract(one)
+    assert broken([first.clone()], one).is_empty()
+    // Words for people are no part of it.
+    let same = one.clone()
+    same.methods[0].tool = "x"
+    same.methods[0].answers = std.json.Value.parse(one.methods[0].answers.encode().replace("What it says.", "Something else"))?
+    assert contract(same).fingerprint == first.fingerprint
+    // One more field fits those who don't know it, but it is another version.
+    let two = one.clone()
+    two.methods[0].answers = shape<Vec<NoteTwo>>()
+    two.methods[1].takes = shape<NoteTwo>()
+    two.methods.push(Method { name: "more" })
+    assert std.text.join(broken([first.clone()], two), "; ").starts_with("`add` changed since version 1 was live") && broken([first.clone()], two).len() == 3
+    two.version = 2
+    assert broken([first.clone()], two).is_empty()
+    // A field with another name doesn't fit.
+    let three = two.clone()
+    three.version = 3
+    three.methods[0].answers = shape<Vec<NoteThree>>()
+    three.events[0].shape = shape<NoteThree>()
+    let all = [first.clone(), contract(two)]
+    assert std.text.join(broken(all, three), "; ").contains("`list` changed since version 1,") && broken(all, three).len() == 4
+    three.methods.push(Method { name: "list", until: 2, answers: shape<Vec<NoteTwo>>() })
+    three.events.push(Value { name: "ticked", until: 2, refuse: true })
+    assert broken(all, three).is_empty()
+    let picked: Vec<str> = []
+    for v in [1u64, 3, 0] { if method_for(three, "list", v) is .Some(m) { picked.push("${m.until}") } }
+    assert std.text.join(picked, " ") == "2 0 0"
+    // An entry for only the older one leaves the newer one without an answer.
+    three.methods[3].until = 1
+    assert std.text.join(broken(all, three), "") .starts_with("`list` changed since version 2")
+    three.oldest = 3
+    assert broken(all, three).is_empty() && broken([contract(three)], two).len() == 1
+}
+
+test "a name says the plugin and the version it was made for" {
+    let n = member("notes@12/list/a/b")
+    assert n.plugin == "notes" && n.version == 12 && n.rest == "list/a/b"
+    assert member("notes/list").version == 0 && member("notes").rest == ""
+}

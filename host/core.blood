@@ -1,0 +1,226 @@
+/// Roam itself as one more plugin, called roam. What plugins get from it is a contract like any other, because a person's own plugins
+/// have an older copy of these libraries built in and go on working when Roam is updated.
+///
+/// `roam.VERSION` is its version. When something here changes, that grows, the old entry stays with `until`, and `Core` or `STEPS` in `server/web/app.js` turns
+/// one into the other. The build checks it with the copies in `roam/contract`.
+namespace host
+
+/// What a plugin's program may need to ask Roam and other plugins.
+pub bundle Reach = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc }
+
+@derive(std.Json, roam.Shape)
+struct Check { pub plugin: str, pub call: Call }
+
+@derive(std.Json, roam.Shape)
+struct RoleOf { pub by: roam.Who, pub at: str }
+
+@derive(std.Json, roam.Shape)
+struct Say { pub session: str, pub said: Said }
+
+@derive(std.Json, roam.Shape)
+struct ToSay { pub session: str, pub text: str }
+
+@derive(std.Json, roam.Shape)
+struct Signal { pub session: str, pub call: str, pub value: std.json.Value }
+
+/// The computer of a session. For agents it has to be one they may work on.
+@derive(std.Json, roam.Shape)
+struct ComputerOf { pub session: str, pub agent: bool }
+
+/// What the page's part of the contract takes, by name: `roam/say` and so on.
+@derive(std.Json, roam.Shape)
+struct ToSession { pub session: str }
+
+@derive(std.Json, roam.Shape)
+struct ToChoose { pub session: str, pub model: str, pub level: str }
+
+@derive(std.Json, roam.Shape)
+struct ToMake { pub cwd: str = "", pub project: str = "", pub on: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct ToPart { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct ToKey { pub provider: str, pub key: str }
+
+@derive(std.Json, roam.Shape)
+struct Typed { pub text: str }
+
+fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Method { roam.Method { name: name.clone(), takes: takes.clone(), answers: answers.clone() } }
+
+/// Everything Roam gives to plugins. The names that start with `page/` are data and calls of the page, `given/` is what a slot gives,
+/// `hook/` what the agent asks, and `program/` what goes between programs.
+pub fn core() -> roam.About {
+    let none = std.json.Value.Null
+    let text = roam.shape<str>()
+    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<SessionNow>() }], methods: [
+        asks("check", roam.shape<Check>(), none.clone())
+        asks("role", roam.shape<RoleOf>(), text.clone())
+        asks("path", text.clone(), roam.shape<Vec<str>>())
+        asks("session", text.clone(), roam.shape<Session>())
+        asks("session-now", text.clone(), roam.shape<SessionNow>())
+        asks("begin", roam.shape<Begin>(), text.clone())
+        asks("say", roam.shape<Say>(), none.clone())
+        asks("signal", roam.shape<Signal>(), none.clone())
+        asks("stop", text.clone(), none.clone())
+        asks("computer", roam.shape<ComputerOf>(), roam.shape<Option<Computer>>())
+        asks("page/place", none.clone(), roam.shape<roam.Place>())
+        asks("page/sessions", none.clone(), roam.shape<Vec<roam.Session>>())
+        asks("page/session", none.clone(), roam.shape<roam.Session>())
+        asks("page/items", none.clone(), roam.shape<Vec<roam.ItemLine>>())
+        asks("page/item", text.clone(), roam.shape<roam.Item>())
+        asks("page/me", none.clone(), roam.shape<roam.Me>())
+        asks("page/access", text.clone(), roam.shape<roam.Access>())
+        asks("page/apps", none.clone(), roam.shape<Vec<roam.App>>())
+        asks("page/providers", none.clone(), roam.shape<Vec<roam.Provider>>())
+        asks("page/sign-in", none.clone(), roam.shape<roam.SignIn>())
+        asks("page/problem", none.clone(), text.clone())
+        asks("page/now", none.clone(), roam.shape<roam.Now>())
+        asks("page/roam/say", roam.shape<ToSay>(), none.clone())
+        asks("page/roam/stop", roam.shape<ToSession>(), none.clone())
+        asks("page/roam/new", roam.shape<ToMake>(), none.clone())
+        asks("page/roam/choose", roam.shape<ToChoose>(), none.clone())
+        asks("page/roam/part", roam.shape<ToPart>(), none.clone())
+        asks("page/roam/go", std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"}},\"required\":[\"to\"]}") ?? none.clone(), none.clone())
+        asks("page/roam/copy", roam.shape<Typed>(), none.clone())
+        asks("page/roam/paste", none.clone(), text.clone())
+        asks("page/roam/key", roam.shape<ToKey>(), none.clone())
+        asks("given/chat", none.clone(), roam.shape<roam.Item>())
+        asks("given/people.access", none.clone(), roam.shape<roam.Access>())
+        asks("given/composer.menu", none.clone(), roam.shape<Typed>())
+        asks("page/ask", roam.shape<roam.Asked>(), roam.shape<roam.Answer>())
+        asks("hook/prompt", none.clone(), none.clone())
+        asks("hook/message", roam.shape<roam.Message>(), roam.shape<roam.Hooked>())
+        asks("hook/before_tool", roam.shape<roam.ToolCall>(), roam.shape<roam.Hooked>())
+        asks("hook/after_tool", roam.shape<roam.ToolCall>(), roam.shape<roam.Hooked>())
+        asks("hook/before_shorten", roam.shape<roam.ToShorten>(), roam.shape<roam.Hooked>())
+        asks("program/call", roam.shape<Call>(), roam.shape<Reply>())
+        asks("program/about", none.clone(), roam.shape<roam.About>())
+        asks("program/news", roam.shape<News>(), none.clone())
+        asks("program/wait", none.clone(), roam.shape<roam.Wait>())
+        asks("program/answer", none.clone(), roam.shape<roam.ToolAnswer>())
+    ] }
+    out
+}
+
+fn given<T: std.Json>(c: Call) -> T fails { Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail Refused { message: "that does not fit" } } }
+
+/// Answers for one entry of `core()`. Plugins may ask all of it.
+fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    match c.method {
+        "check" => {
+            let k = given<Check>(c)?
+            let_through(root, about_of("$root/run", k.plugin), k.call) catch { No { message, .. } => fail Refused { message: message.clone() } }
+            "null"
+        }
+        "role" => {
+            let r = given<RoleOf>(c)?
+            std.json.encode(role_in(root, r.by, r.at))
+        }
+        "path" => std.json.encode(places_in(root, given<str>(c)?))
+        "session" => std.json.encode(known(root, given<str>(c)?)?)
+        "session-now" => std.json.encode(how_in(root, known(root, given<str>(c)?)?.id))
+        "begin" => {
+            let b = given<Begin>(c)?
+            b.from = c.by.clone()
+            std.json.encode(begin_for(root, b)?)
+        }
+        "say" => {
+            let s = given<Say>(c)?
+            let said = s.said.clone()
+            said.by = c.by.clone()
+            // A plugin's entries have its name in front, so no two mean the same one.
+            if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail Refused { message: "the message is empty" } }
+            say_in(root, known(root, s.session)?, said)?
+            "null"
+        }
+        "signal" => {
+            let s = given<Signal>(c)?
+            let _ = known(root, s.session)?
+            if !signal_in(root, s.session, s.call, s.value.encode())? { fail Refused { message: "nobody waits for that any more" } }
+            "null"
+        }
+        "stop" => {
+            stop_in(root, known(root, given<str>(c)?)?.id)?
+            "null"
+        }
+        "computer" => {
+            let o = given<ComputerOf>(c)?
+            let on = if session_in(root, o.session) is .Some(s) { s.on.clone() } else { "" }
+            let out = computer_in(root, on)?
+            if o.agent { if out is .Some(one) { may_agents(one)? } }
+            std.json.encode(out)
+        }
+        _ => fail Refused { message: "that is only for the page" }
+    }
+}
+
+/// Roam's side of it, which the server runs. `root` is the data folder.
+pub layer Core(root: str): Plugin needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn call(c: Call) -> str fails { Refused } {
+        try { answer_core(root, c)? } catch {
+            Refused { message } => fail Refused { message }
+            std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" }
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+/// Listens for plugins until `ended`. The server calls this inside `provide { host.Core(data) }`.
+pub fn serve_core(root: str, ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let socket = "$root/run/roam.sock"
+    if std.sys.Fs.exists(socket)? { std.sys.Fs.remove(socket)? }
+    std.sys.Fs.write_atomic("$socket.about", std.bytes.of_str(std.json.encode(core())))?
+    serve_at(socket, core(), ended)?
+}
+
+// ---- What a plugin's program calls. Each asks Roam.
+
+priv fn asked<T: std.Json>(method: str, input: str) -> T needs { Reach } fails { Refused } {
+    let text = of_roam(method, input)?
+    std.json.decode<T>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer to $method does not fit" } }
+}
+
+/// What who asks may do in a place, as `host.may(c, "project/7", "editor")`, for what a method can't say by itself.
+pub fn may(c: Call, at: str, least: str) -> bool needs { Reach } { roam.may(asked<str>("role", std.json.encode(RoleOf { by: c.by.clone(), at: at.clone() })) ?? "none", least) }
+
+/// Where a session is, from itself up to all of Roam.
+pub fn path_of(session: str) -> Vec<str> needs { Reach } fails { Refused } { asked<Vec<str>>("path", std.json.encode(session))? }
+
+/// The computer that a call is about, by its session. None is the one Roam runs on.
+pub fn computer(c: Call) -> Option<Computer> needs { Reach } fails { Refused } {
+    if c.session.is_empty() { return .None }
+    asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: c.session.clone(), agent: c.by.kind == "agent" }))?
+}
+
+pub fn session(id: str) -> Session needs { Reach } fails { Refused } { asked<Session>("session", std.json.encode(id))? }
+
+/// How a session is doing now, with its last reply.
+pub fn session_now(id: str) -> SessionNow needs { Reach } fails { Refused } { asked<SessionNow>("session-now", std.json.encode(id))? }
+
+/// Starts a session with a first message, and answers its id. The agent in it begins within a second.
+pub fn begin_session(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
+
+/// Sends a message to a session, under this plugin's name. A busy agent reads it after the step it is on.
+pub fn say(session: str, text: str) needs { Reach } fails { Refused } { add(session, Said { text: text.clone() })? }
+
+/// Puts something of this plugin's own in a session: a message with a `key`, or an entry that a part in the slot `chat.entry.PLUGIN/ENTRY` draws.
+pub fn add(session: str, said: Said) needs { Reach } fails { Refused } { let _ = of_roam("say", std.json.encode(Say { session: session.clone(), said: said.clone() }))? }
+
+/// Gives a waiting tool call what it waits for, as JSON. `Call.session` and `Call.call` say which one it is.
+pub fn signal(session: str, call: str, value: str) needs { Reach } fails { Refused } {
+    let v = std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "a signal must be JSON" } }
+    let _ = of_roam("signal", std.json.encode(Signal { session: session.clone(), call: call.clone(), value: v }))?
+}
+
+/// Stops the agent of a session, and the sessions that belong to it.
+pub fn stop_session(session: str) needs { Reach } fails { Refused } { let _ = of_roam("stop", std.json.encode(session))? }
+
+test "the contract with plugins has each name once" {
+    let names: std.Map<str, bool> = std.Map.new()
+    for m in core().methods {
+        assert !names.contains(m.name)
+        names.insert(m.name.clone(), true)
+    }
+}

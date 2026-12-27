@@ -55,10 +55,13 @@ pub fn changes_roam(root: str, name: str) -> bool needs { std.sys.Fs } fails { s
     is_name(name) && (std.sys.Fs.exists("$root/plugins/$name/page")? || std.sys.Fs.exists("$root/plugins/$name/server")?)
 }
 
-/// Asks a plugin's server side for something.
-pub fn ask(root: str, name: str, c: host.Call, seconds: u64) -> host.Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
-    if !is_name(name) { fail host.Refused { message: "there is no plugin named $name" } }
-    host.reply_of("$root/run", name, c, seconds)?
+/// Asks a plugin's server side for something, in the name of a person or an agent. `name` can say the version it was made for, as "notes@1".
+pub fn ask(root: str, name: str, move c: host.Call, seconds: u64) -> host.Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
+    let to = roam.member(name)
+    if !is_name(to.plugin) { fail host.Refused { message: "there is no plugin named ${to.plugin}" } }
+    c.version = to.version
+    host.let_through(root, host.about_of("$root/run", to.plugin), c) catch { host.No { code, message } => return host.Reply { ok: false, text: message.clone(), code: code.clone() } }
+    host.reply_of("$root/run", to.plugin, c, seconds)?
 }
 
 /// What each plugin adds to the agent, by the plugin's name. One that isn't running adds nothing.
@@ -71,6 +74,29 @@ pub fn additions(root: str, home: str) -> Vec<(str, roam.About)> needs { std.sys
     }
     out.sort_by({ a, b => a.0.cmp(b.0) })
     out
+}
+
+/// The versions of a contract that were live, from its folder: `contract/VERSION.json`.
+priv fn kept_contracts(dir: str) -> Vec<roam.Contract> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<roam.Contract> = []
+    if !std.sys.Fs.exists(dir)? { return out }
+    for f in std.sys.Fs.list(dir)? { if (try std.json.decode<roam.Contract>(std.sys.Fs.read_text("$dir/${f.name}") ?? "")).ok() is .Some(c) { out.push(c.clone()) } }
+    out.sort_by({ a, b => a.version.cmp(b.version) })
+    out
+}
+
+/// Refuses a plugin that breaks what it promised to others.
+pub fn check_contract(dir: str, about: roam.About) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let why = roam.broken(kept_contracts(dir)?, about)
+    if !why.is_empty() { fail Refused { message: "it breaks what it promised to other plugins, so the old version stays live. \"Changing what others use\" in PLUGINS.md shows how to change it.\n- ${std.text.join(why, "\n- ")}" } }
+}
+
+/// Keeps a copy of a contract once it is live, unless it has no version.
+pub fn keep_contract(dir: str, about: roam.About) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$dir/${about.version}.json"
+    if about.version == 0 || std.sys.Fs.exists(file)? { return }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str("${std.json.encode(roam.contract(about))}\n"))?
 }
 
 /// Builds an own plugin. An error leaves the version in use as it is.
@@ -100,15 +126,18 @@ pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std
     if std.sys.Fs.exists("$work/server")? {
         build(work, server)?
         let said = call("$builds/$now.server", work, ["about"], [], 10)?
-        if !(said.status is std.sys.Exit.Code { code: 0 }) || (try std.json.decode<roam.About>(said.stdout)).ok().is_none() {
+        let about = (try std.json.decode<roam.About>(said.stdout)).ok()
+        if !(said.status is std.sys.Exit.Code { code: 0 }) || about.is_none() {
             fail Refused { message: "it doesn't say what it adds to Roam, so the old version stays live. `main` must be `host.run(about()) { provide { Mine } { host.serve()? } }?`, inside `provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc }`\n${said.stdout}${said.stderr}" }
         }
+        if about is .Some(a) { check_contract("$root/plugins/$name/contract", a)? }
         std.sys.write_text("$builds/$now.about", said.stdout)?
     }
     let old = std.sys.Fs.read_text("$builds/live") ?? ""
     for note in ["problem", "drawn"] { if std.sys.Fs.exists("$builds/$note")? { std.sys.Fs.remove("$builds/$note")? } }
     if !old.is_empty() { std.sys.Fs.write_atomic("$builds/previous", std.bytes.of_str(old))? }
     std.sys.Fs.write_atomic("$builds/live", std.bytes.of_str("$now"))?
+    if (try std.json.decode<roam.About>(std.sys.Fs.read_text("$builds/$now.about") ?? "")).ok() is .Some(a) { keep_contract("$root/plugins/$name/contract", a)? }
     // The last build stays too, for pages and programs that are using it right now.
     for f in std.sys.Fs.list(builds)? {
         let version = f.name.replace(".wasm", "").replace(".server", "").replace(".about", "")

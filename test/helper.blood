@@ -15,12 +15,12 @@ fn about() -> roam.About {
         roam.Method { name: "now", takes: roam.shape<str>(), people: "viewer" }
         roam.Method { name: "ended", people: "viewer" }
     ]
-    roam.About { methods, hooks: ["before_tool"], hears: ["roam/settled"] }
+    roam.About { methods, hooks: ["before_tool"], hears: ["roam@1/settled"] }
 }
 
 fn open_asked() -> std.sync.Mutex<Asked> { std.sync.Mutex.new(Asked {}) }
 
-layer Helper: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
+layer Helper: host.Plugin needs { host.Reach } {
     let asked: std.sync.Mutex<Asked> = open_asked()
     let ended: std.sync.Mutex<str> = std.sync.Mutex.new("")
 

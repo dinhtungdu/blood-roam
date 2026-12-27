@@ -46,6 +46,9 @@ rest
 want "$(log)" from-tool "tool ran"
 want "$(log | tail -1)" done "finished"
 want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
+want "$(log | head -1)" '"kind":"start","version":1' "a log says its version"
+for _ in 1 2; do me -X POST -d '{"text":"only once","key":"k1"}' $url/api/sessions/$id/say; done; rest
+want "$(log | jq -c 'select(.key=="k1").by' | tr '\n' ' ')" '{"kind":"person","id":"1","name":"Owner"} ' "who wrote a message"; want "$(log | grep -c '"key":"k1"')" 1 "one that is sent twice counts once"
 # How it is doing, as lists show it: [state, answered, read].
 now() { me $url/api/sessions | jq -c --arg id "$id" '.[] | select(.id==$id) | [.state, .answered > 0, .read == .answered]'; }
 want "$(now)" '["",true,false]' "an answer nobody has seen"
@@ -142,20 +145,25 @@ want "$(me -X POST $url/api/ask/notes/gone)" "there is no gone" "a method nobody
 
 # A plugin that changes how the agent works, works by itself and asks another plugin.
 bin/plugin new guard 2> /dev/null; rm -r "$work/data/plugins/guard/page"
+change "$work/data/plugins/notes/server/notes.blood" 's/roam.About { methods/roam.About { version: 1, methods/'; bin/plugin apply notes 2> /dev/null || { echo "FAIL: a version for the others"; exit 1; }
 rm "$work/data/plugins/guard/server/guard.blood"; cp test/guard.blood "$work/data/plugins/guard/server/"
 bin/plugin apply guard 2> "$work/applied" || { echo "FAIL: the guard"; cat "$work/applied"; exit 1; }
 want "$(me -X POST $url/api/ask/guard/notes)" "from the page" "a plugin asks another one"
+me -H "X-Roam-At: $id" -X POST $url/api/ask/guard/tell > /dev/null; rest
+want "$(log | jq -c 'select(.entry)|[.entry,.data,.by.id]')" '["guard/looked",{"at":7},"guard"]' "a plugin's own entry in a chat"
+want "$(cat "$work/data/sessions/$id/request.json")" '<sender kind=\"plugin\" plugin=\"guard\" name=\"guard\"/>' "the agent hears who wrote it"; want "$(log | tail -1)" done "and answers"
 want "$(me -X POST $url/api/ask/guard/wrong)" "answered something else than it says it does: it must be an integer" "an answer of another shape"
 want "$(status -b "roam=$token" -H 'X-Roam: 1' -X POST $url/api/ask/guard/for_plugins)" 403 "a method for plugins only"
 want "$(status -b "roam=$token" -H 'X-Roam: 1' -X POST $url/api/ask/guard/prompt)" 400 "a person can't ask a hook"
 want "$(bin/plugin ask notes lines)$(bin/plugin ask notes add '{"text":""}' 2>&1 || true)" '}]the line is empty' "a plugin is asked from the command line"
 news() { me -X POST $url/api/ask/guard/news; }
-comes news 'followed {"name":"notes/lines","value":[{"text":"from the page"' "a followed value comes at the start"
+comes news 'followed {"name":"notes@1/lines","value":[{"text":"from the page"' "a followed value comes at the start"
 me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/tick > /dev/null; me -X POST $url/api/ask/guard/ring > /dev/null
-comes news 'followed {"name":"notes/lines","value":[{"text":"from the page","done":true}' "and again when it changes"
+comes news 'followed {"name":"notes@1/lines","value":[{"text":"from the page","done":true}' "and again when it changes"
 comes news 'heard {"name":"guard/rang","value":3}' "events come"; sleep 0.5
 want "$(news | grep -c followed)" 2 "but not when it is the same"
 want "$(news | grep heard | tr '\n' ' ')" 'heard {"name":"guard/rang","value":1} heard {"name":"guard/rang","value":2} heard {"name":"guard/rang","value":3} ' "events come once and in order"
+want "$(me -X POST -d "{\"text\":\"for you\"}" $url/api/ask/guard/as_you)" done "a plugin asks in the name of a person"
 me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/tick > /dev/null
 ticks=$(me -X POST $url/api/ask/guard/ticks); more() { [ "$(me -X POST $url/api/ask/guard/ticks)" -gt "$ticks" ]; }
 soon 20 more; more || { echo "FAIL: nothing works in the background"; exit 1; }
@@ -213,7 +221,7 @@ bin/plugin apply ledger 2> "$work/applied" || { echo "FAIL: the ledger"; cat "$w
 ledger() { bin/plugin ask ledger "$@" 2>&1 || true; }
 ledger add '"coffee"' > /dev/null; ledger add '"tea"' > /dev/null
 want "$(ledger find cof)$(ledger count)" '"cents":1}]2' "a row is found in a table"
-want "$(ledger names)" '[{"from":"ledger","value":"itself"}]' "what plugins add to a place"
+want "$(ledger names)" '[{"from":"ledger","value":"itself","version":0}]' "what plugins add to a place"
 job=$(ledger import '{"count":3}'); want "$(ledger import '{"count":3}')" "$job" "a job with the same key starts once"
 all() { echo "$(ledger jobs)$(ledger count)$(ledger done)"; }
 comes 'ledger jobs' '"phase":"running","args":{"count":3},"state":' "a job shows how far it is"
@@ -226,7 +234,8 @@ comes all "[]5ok,cut off,stopped" "a job stops when asked"
 
 # Its server side is one program that stays up.
 notes=$work/data/plugins/notes/server/notes.blood
-cp "$notes" "$work/notes"
+# One more method, which makes another version of what it promises.
+sed 's/version: 1/version: 2/; s/methods: \[/&\n        roam.Method { name: "slow", people: "viewer" }/' "$notes" > "$work/notes"
 pid() { pgrep -f "$work/data/builds/notes/[0-9]*.server serve"; }
 one=$(pid); me -X POST $url/api/ask/notes/lines > /dev/null
 want "$(pid)" "$one" "the same program answers again"
@@ -234,9 +243,9 @@ kill -9 "$one"; soon 5 gone "$one"
 want "$(me -X POST $url/api/ask/notes/lines)" "notes is not running" "why a crashed plugin doesn't answer"
 comes 'me -X POST $url/api/ask/notes/lines' "from the page" "a crashed plugin starts again with its data"
 # New code comes in while the old code still answers a call.
-sed 's/methods: \[/&\n        roam.Method { name: "slow", people: "viewer" }/; s/if c.method == "lines" {/if c.method == "slow" { std.sys.Clock.sleep(std.time.seconds(4)); return "\\"old code\\"" }\n        &/; s/^layer Starter: host.Plugin needs { /&std.sys.Clock, /' "$work/notes" > "$notes"
+sed 's/if c.method == "lines" {/if c.method == "slow" { std.sys.Clock.sleep(std.time.seconds(4)); return "\\"old code\\"" }\n        &/; s/^layer Starter: host.Plugin needs { /&std.sys.Clock, /' "$work/notes" > "$notes"
 bin/plugin apply notes 2> /dev/null || { echo "FAIL: the slow version"; bin/plugin apply notes; exit 1; }
-sed 's/methods: \[/&\n        roam.Method { name: "slow", people: "viewer" }/; s/if c.method == "lines" {/if c.method == "slow" { return "\\"new code\\"" }\n        &/' "$work/notes" > "$notes"
+sed 's/if c.method == "lines" {/if c.method == "slow" { return "\\"new code\\"" }\n        &/' "$work/notes" > "$notes"
 bin/plugin apply notes 2> "$work/applied" & applying=$!
 sleep 0.5
 me -X POST $url/api/ask/notes/slow > "$work/old" & old=$!

@@ -31,8 +31,8 @@ const KINDS: [str; 3] = ["agents", "skill", "template"]
 fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
 
 /// Where a session is, from all of Roam down to itself.
-fn places(session: str) -> Vec<str> needs { std.sys.Fs } {
-    let near = if session.is_empty() { [] } else { host.places_in(ROOT, session) }
+fn places(session: str) -> Vec<str> needs { host.Reach } {
+    let near = if session.is_empty() { [] } else { host.path_of(session) ?? [] }
     if near.is_empty() { near.push("roam") }
     let out: Vec<str> = []
     let i = near.len()
@@ -55,15 +55,15 @@ fn off_at(all: [Kept], places: Vec<str>, what: str) -> str {
 }
 
 /// Whether who asks may change what holds in a place. Agents need more, as in Pi, because what stands there tells other agents what to do.
-fn may(c: host.Call, at: str) -> bool needs { std.sys.Fs } { host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
+fn may(c: host.Call, at: str) -> bool needs { host.Reach } { host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
 
 /// The files that count where a call comes from.
-fn look_for(c: host.Call) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+fn look_for(c: host.Call) -> Vec<Doc> needs { host.Reach, std.sys.Process } fails { host.Refused } {
     if c.session.is_empty() { return [] }
     look(host.computer(c)?, host.session(c.session)?.cwd)?
 }
 
-fn here(all: [Kept], c: host.Call) -> Here needs { std.sys.Fs, std.sys.Process } {
+fn here(all: [Kept], c: host.Call) -> Here needs { host.Reach, std.sys.Process } {
     let out = Here { session: c.session.clone() }
     let places = places(c.session)
     for at in places { out.spots.push(Spot { at: at.clone(), text: text_of(all, at), may: may(c, at) }) }
@@ -176,7 +176,7 @@ fn open_places() -> std.sync.Mutex<Vec<Kept>> needs { std.sys.Fs } fails { std.s
 
 fn none_shown() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
 
-layer Prompt: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.IoError } {
     let kept: std.sync.Mutex<Vec<Kept>> = open_places()?
     let shown: std.sync.Mutex<Vec<Shown>> = none_shown()
 
@@ -231,7 +231,7 @@ layer Prompt: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
 }
 
 fn about() -> roam.About {
-    roam.About { hooks: ["prompt", "message"], methods: [
+    roam.About { version: 1, hooks: ["prompt", "message"], methods: [
         roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer" }
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "editor", agents: "admin", at: "input", tool: "Write the instructions that agents get in a place, from their next step on: in all chats, a project or one chat.", safe: true }
         roam.Method { name: "use", takes: roam.shape<Use>(), people: "editor", at: "input" }

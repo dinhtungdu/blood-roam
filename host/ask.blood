@@ -69,12 +69,20 @@ pub fn myself() -> roam.Who needs { std.sys.Fs } {
     roam.Who { kind: "plugin", id: name.clone(), name }
 }
 
-/// Asks another plugin's server side, from inside a plugin. The other one lets this plugin do everything, whoever made it ask.
+/// Asks another plugin's server side, from inside a plugin. `name` says which version of it this was made for: "notes@1".
+/// The other one lets this plugin do everything, whoever made it ask.
 pub fn other(name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
-    ask("../../run", name, Call { method: method.clone(), input: input.clone(), by: myself() }, 60)?
+    let to = roam.member(name)
+    ask("../../run", to.plugin, Call { method: method.clone(), input: input.clone(), version: to.version, by: myself() }, 60)?
 }
 
-/// The same in the name of whoever made this call, so the other plugin lets it do only what they may do there.
+/// The same in the name of whoever made this call. They can do no more there this way than by themselves.
 pub fn other_for(c: Call, name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
-    ask("../../run", name, Call { method: method.clone(), input: input.clone(), cwd: c.cwd.clone(), session: c.session.clone(), by: c.by.clone() }, 60)?
+    let to = roam.member(name)
+    let asked = Call { method: method.clone(), input: input.clone(), cwd: c.cwd.clone(), session: c.session.clone(), version: to.version, by: c.by.clone() }
+    let _ = of_roam("check", std.json.encode(Check { plugin: to.plugin.clone(), call: asked.clone() }))?
+    ask("../../run", to.plugin, asked, 60)?
 }
+
+/// Asks Roam itself, which answers as a plugin called roam does. `host/core.blood` says what it has.
+fn of_roam(method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } { other("roam@${roam.VERSION}", method, input)? }

@@ -18,6 +18,29 @@ bin/roam edit 2> /dev/null
 change "$code" 's|if req.route_id == VERSION {|if req.route_id == SESSIONS { return http.Response.text(200, "changed by itself") }\n    &|'
 want "$(bin/roam apply 2>&1)" "the new Roam is live" "a change to the server"
 want "$(ask)" "changed by itself" "the new server answers"
+# What Roam gives plugins changes: a role is an object now. A plugin of the person was built with the libraries of before.
+mkdir -p "$work/data/plugins/asker/server"; sed 's/starter/asker/g' starter/server/package.blood > "$work/data/plugins/asker/server/package.blood"
+cat > "$work/data/plugins/asker/server/asker.blood" <<'BLOOD'
+namespace asker.server
+
+layer Asker: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } { std.json.encode(host.may(c, "roam", "admin")) }
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About { methods: [roam.Method { name: "mine", people: "viewer" }] }) { provide { Asker } { host.serve()? } }? }
+}
+BLOOD
+want "$(bin/plugin apply asker 2>&1)" "is live" "a plugin of the person"; want "$(bin/plugin ask asker mine)" true "which asks Roam something"
+host=$work/data/core/source/host/core.blood
+change "$host" 's|^struct Say |struct RoleNow { pub role: str }\n\n@derive(std.Json, roam.Shape)\n&|; s|asks("role", roam.shape<RoleOf>(), text.clone())|asks("role", roam.shape<RoleOf>(), roam.shape<RoleNow>())|; s|asked<str>("role", \(.*\)) ?? "none", least|(asked<RoleNow>("role", \1) ?? RoleNow { role: "none" }).role, least|; s|std.json.encode(role_in(root, r.by, r.at))|std.json.encode(RoleNow { role: role_in(root, r.by, r.at) })|'
+want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1 was live' "a change to what plugins get without a new version"
+change "$work/data/core/source/roam/contract.blood" 's/const VERSION: u64 = 1/const VERSION: u64 = 2/'
+want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1, and nothing answers' "a new version that leaves older plugins out"
+change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: 1, takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|; s|std.json.encode(RoleNow { role: role_in(root, r.by, r.at) })|if c.version == 1 { std.json.encode(role_in(root, r.by, r.at)) } else { & }|'
+want "$(bin/roam apply 2>&1)" "the new Roam is live" "with an answer for them"
+sleep 2; want "$(bin/plugin ask asker mine)" true "a plugin built before goes on"
 # The trial runs on port 0, so this one passes it.
 change "$code" 's|            let port = std.num.parse_u64|            let none: Vec<u64> = []\n            if (std.sys.Env.arg(0) ?? "0") != "0" { let _bad = none[root.len()] }\n&|'
 want "$(bin/roam apply 2>&1 || true)" "the version before it is back: its server did not start. blood trap: bounds_check" "a version that falls over when it is live"

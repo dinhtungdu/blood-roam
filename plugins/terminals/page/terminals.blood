@@ -92,21 +92,14 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "tab" => "<a href=\"#${roam.safe(place.name)}/terminals\"${if place.pane == "terminals" { " aria-current=\"page\"" } else { "" }}>Terminals</a>"
         "past" => lines((roam.from<Past>(a.given) ?? Past {}).lines)
         "opened" => {
-            // The usual card, with a way to the window it opened: "[window 2 (dev), ...".
+            // The usual card, with a way to the window it opened.
             let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
-            let number = if item.text.starts_with("[window ") { first_word(item.text[8..item.text.len()].clone()) } else { "" }
+            let number = if (item.data.get("window") ?? .Null).as_u64() is .Some(n) { "$n" } else { "" }
             "${roam.slot("part:chat/tool", "", a.given.encode())}${if number.is_empty() { "" } else { "<div class=\"item\"><a href=\"#${roam.safe(item.session)}/terminals/${roam.safe(number)}\">Open terminal ${roam.safe(number)}</a></div>" }}"
         }
         _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.name, "terminals/windows/${place.name}")}"
     }
     roam.Answer { html }
-}
-
-/// The number at the start of "2 (dev), …" or "2, …".
-fn first_word(text: str) -> str {
-    let i: u64 = 0
-    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
-    text[0..i].clone()
 }
 
 fn name(w: Window) -> str { if !w.name.is_empty() { w.name.clone() } else if !w.title.is_empty() { w.title.clone() } else { "Terminal" } }

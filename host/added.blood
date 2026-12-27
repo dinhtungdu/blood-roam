@@ -1,20 +1,31 @@
-/// Places for other plugins on the server side, as slots are on the page. A plugin that offers one names it, such as "search.sources",
-/// and says what it wants there. Others put something in with `adds` in their `roam.About`.
+/// Places for other plugins on the server side, as slots are on the page. A plugin names the ones it offers in `offers` of its `roam.About`, with
+/// the shape of what it wants there. Others put something in with `adds`: `to` is "search@1/sources" for the place `sources` of version 1 of search.
 namespace host
 
-/// What the plugin `from` added.
+/// What the plugin `from` added. `version` is 0 for a value as it should be today, or else the `until` of the entry in `offers` whose shape it has.
 @derive(std.Json)
-pub struct Added { pub from: str, pub value: std.json.Value }
+pub struct Added { pub from: str, pub value: std.json.Value, pub version: u64 = 0 }
 
-/// What the running plugins added to `place`. It changes as plugins come and go, so ask each time.
-pub fn added(place: str) -> Vec<Added> needs { std.sys.Fs } {
+/// What the running plugins added to a place of this plugin. It changes as plugins come and go, so ask each time.
+/// Something that doesn't fit is left out, and this plugin's log says why.
+pub fn added(place: str) -> Vec<Added> needs { std.sys.Fs, std.sys.Stdio } {
+    let own = myself().id
+    let mine = about_of("../../run", own)
     let out: Vec<Added> = []
     let files = std.sys.Fs.list("../../run") ?? []
     files.sort_by({ a, b => a.name.cmp(b.name) })
     for f in files {
         if !f.name.ends_with(".sock") { continue }
         let about = std.json.decode<roam.About>(std.sys.Fs.read_text("../../run/${f.name}.about") ?? "") ?? continue
-        for a in about.adds { if a.to == place { out.push(Added { from: f.name.replace(".sock", ""), value: a.value.clone() }) } }
+        let from = f.name.replace(".sock", "")
+        for a in about.adds {
+            let to = roam.member(a.to)
+            if to.plugin != own || to.rest != place { continue }
+            let kind = roam.value_for(mine.offers, place, to.version)
+            let why = if from == own { "" } else if to.version == 0 { "$from has to say which version of $own it was made for, as in \"$own@1/$place\"." } else { roam.mismatch(mine, own, place, from, to.version, if kind is .Some(k) { !k.refuse } else { false }) }
+            let wrong = if !why.is_empty() { why } else if kind is .Some(k) { roam.misfit(k.shape, a.value) } else { "`offers` in about() doesn't name $place" }
+            if wrong.is_empty() { out.push(Added { from: from.clone(), value: a.value.clone(), version: if kind is .Some(k) { k.until } else { 0 } }) } else { std.sys.Stdio.eprintln("$place from $from: $wrong") }
+        }
     }
     out
 }

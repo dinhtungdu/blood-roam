@@ -87,15 +87,16 @@ priv fn spot(s: Settings, input: str) -> Spot needs { std.sys.Env, std.sys.Fs } 
     Spot { root, on, cwd: s.cwd.clone() }
 }
 
-/// Runs any tool. The answer still lacks the call it belongs to. `owners` says which tools are a plugin's, and `o` why it goes on when it waited.
-priv fn call_tool(s: Settings, owners: std.Map<str, str>, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
-    if owners.lookup(name) is .Some(plugin) {
+/// Runs any tool. The answer still lacks the call it belongs to. `added` says which tools are a plugin's, and `o` why it goes on when it waited.
+priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
+    if added.owners.lookup(name) is .Some(plugin) {
         let text = ask_plugin(s, plugin, name[plugin.len() + 2..name.len()], input, o)?
         if host.as_wait(text) is .Some(w) { return waiting(w) }
         if host.as_answer(text) is .Some(a) {
-            return Event { kind: "result", text: tail(a.text), failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
+            return Event { kind: "result", text: tail(a.text), data: if a.data.is_null() { .None } else { .Some(a.data.clone()) }, failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
         }
-        return Event { kind: "result", text: tail(text) }
+        // One that answers with a shape gives data, and the model reads its JSON.
+        return Event { kind: "result", text: tail(text), data: if added.typed.contains(name) { (try std.json.Value.parse(text)).ok() } else { .None } }
     }
     if name == "wait" {
         let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }

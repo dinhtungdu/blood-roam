@@ -47,11 +47,30 @@ pub fn main() -> u8 {
         // The folder with the built-in plugins, two above this program.
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
         if args.len() > 2 && args[0] == "ask" {
-            let text = host.ask("$root/run", args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", by: roam.Who { kind: "person", id: "1" } }, 60) catch { host.Refused { message } => {
-                std.sys.Stdio.eprintln(message)
+            let got = ask(root, args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", by: roam.Who { kind: "person", id: "1" } }, 60) catch { host.Refused { message } => host.Reply { ok: false, text: message.clone() } }
+            if !got.ok {
+                std.sys.Stdio.eprintln(got.text)
                 return 1
-            } }
-            std.sys.Stdio.write_out("$text\n") ?? ()
+            }
+            std.sys.Stdio.write_out("${got.text}\n") ?? ()
+            return 0
+        }
+        // For the build of Roam itself: checks the contract of a built-in plugin, or of Roam, and keeps a new version of it.
+        if args.len() == 3 && args[0] == "contract" {
+            let about = if args[2] == "roam" { host.core() } else { std.json.decode<roam.About>(std.sys.Fs.read_text(args[2]) ?? "") ?? roam.About {} }
+            try {
+                check_contract(args[1], about)?
+                keep_contract(args[1], about)?
+            } catch {
+                Refused { message } => {
+                    std.sys.Stdio.eprintln("${args[1]}: $message")
+                    return 1
+                }
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("$kind: $path")
+                    return 1
+                }
+            }
             return 0
         }
         let done = try {

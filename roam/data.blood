@@ -2,7 +2,7 @@
 namespace roam
 
 /// "place": what the address asks for. `kind` is session, app, view, or empty for the start.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Place {
     pub kind: str = ""
     pub name: str = ""
@@ -12,7 +12,7 @@ pub struct Place {
 }
 
 /// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `model`, `level` and `busy`.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Session {
     pub id: str
     pub title: str
@@ -41,14 +41,17 @@ pub struct Session {
 }
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
-@derive(std.Json)
-pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "" }
+@derive(std.Json, Shape)
+pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "", pub entry: str = "" }
 
-/// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), note or error.
-@derive(std.Json)
+/// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), entry (a plugin's own), note or error.
+/// `key` is only for drawing. `id` is the same for good, so an address or a comment can name the message, and `at` is when it was written, in milliseconds.
+@derive(std.Json, Shape)
 pub struct Item {
     pub key: str
     pub kind: str
+    pub id: str = ""
+    pub at: i64 = 0
     pub session: str = ""
     /// What was said. For a tool, what it answered.
     pub text: str = ""
@@ -61,27 +64,31 @@ pub struct Item {
     /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
+    /// For an entry: which kind of its plugin's own it is, as "todos/added". It is drawn in the slot `chat.entry.todos/added`, or else in `chat.entry`.
+    pub entry: str = ""
+    /// For an entry: what its plugin keeps in it. For a tool: its answer as data, when the tool has a shape for it.
+    pub data: std.json.Value = std.json.Value.Null
+    /// For a message or an entry: who wrote it, and what the agent read when a plugin changed it.
+    pub by: Who = Who {}
     /// Whether it waits for a person.
     pub person: bool = false
-    /// For a message: the name of the person who wrote it, and what the agent read when a plugin changed it.
-    pub by: str = ""
     pub given: str = ""
 }
 
 /// "apps" is a list of these.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct App { pub name: str, pub key: str, pub live: str }
 
 /// `input` and `output` are dollars per million tokens.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Model { pub id: str, pub name: str, pub levels: Vec<str>, pub input: f64, pub output: f64 }
 
 /// "providers" is a list of these. `key` is saved, environment or none.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Provider { pub id: str, pub key: str, pub models: Vec<Model> }
 
 /// "sign-in": a sign-in that is under way. `step` is paste when the person must paste an address, and back when they came back.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct SignIn { pub step: str = "", pub url: str = "", pub problem: str = "" }
 
 /// Whether a role is at least another one.
@@ -97,21 +104,21 @@ fn rank(role: str) -> u64 {
     }
 }
 
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Browser { pub id: str, pub label: str, pub used: i64, pub here: bool }
 
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Named { pub id: str, pub name: str }
 
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Project { pub id: str, pub name: str, pub role: str }
 
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Group { pub id: str, pub name: str, pub people: Vec<str> = [] }
 
 /// "me": the person who looks at the page. `role` is the one in all of Roam, and `none` for someone who was let into less.
 /// `projects` are the ones they can see. Only an admin of all of Roam gets `everyone` and `groups`.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Me {
     pub id: str
     pub name: str
@@ -126,15 +133,15 @@ pub struct Me {
 }
 
 /// Someone with a role in a place. `who` is "person/ID" or "group/ID", and `from` is the place that gives the role.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Has { pub who: str, pub name: str, pub role: str, pub from: str }
 
 /// An invite. `left` is how often it can still be used, -1 for any number, and `came` names the people it brought.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Link { pub id: str, pub role: str, pub note: str, pub left: i64, pub until: i64, pub path: str, pub came: Vec<str> }
 
 /// "access/PLACE": who may do what in a place, which is a session's id, "project/ID" or "roam". Only its admins get `links`.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Access {
     pub at: str = ""
     pub private: bool = false
@@ -147,5 +154,5 @@ pub struct Access {
 
 /// "minute": the time in milliseconds, once a minute. For `roam.ago`, which needs no more.
 /// "now": the time, once a second. `offset` is what to add for the person's own clock, in minutes.
-@derive(std.Json)
+@derive(std.Json, Shape)
 pub struct Now { pub ms: i64, pub offset: i64 }

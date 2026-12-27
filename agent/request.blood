@@ -16,14 +16,22 @@ pub fn tools(far: bool) -> Vec<ai.Tool> {
     ]
 }
 
-/// Adds the person's messages from `sent` up to `end`, which is what the model had been given by then.
-priv fn add_from_person(events: [Event], mut sent: u64, end: u64, mut out: Vec<ai.Message>) {
-    let first = ""
-    for e in events { if first.is_empty() && e.kind == "user" { first = e.by.clone() } }
+/// Says who sent an input, in front of it, as Pi does. The system prompt says how to read it.
+priv fn sender(by: roam.Who) -> str {
+    let id = match by.kind { "agent" => "session", "subagent" | "conversation" => "conversation", _ => by.kind.clone() }
+    "<sender kind=\"${roam.safe(by.kind)}\" $id=\"${roam.safe(by.id)}\" name=\"${roam.safe(by.name)}\"/>"
+}
+
+/// Adds the messages from `sent` up to `end`, which is what the model had been given by then.
+priv fn add_inputs(events: [Event], mut sent: u64, end: u64, mut out: Vec<ai.Message>) {
     while sent < end && sent < events.len() {
         let e = events[sent]
-        // Whoever wrote first needs no name. Anyone else has one, so the agent knows who wants what.
-        if e.kind == "user" { out.push(ai.Message { role: "user", blocks: [ai.text_block(if e.by.is_empty() || e.by == first { given(events, sent) } else { "${e.by} writes:\n${given(events, sent)}" })] }) }
+        if is_input(e) {
+            let blocks: Vec<ai.Block> = []
+            if e.by is .Some(who) { blocks.push(ai.text_block(sender(who))) }
+            blocks.push(ai.text_block(given(events, sent)))
+            out.push(ai.Message { role: "user", blocks })
+        }
         sent += 1
     }
 }
@@ -37,7 +45,7 @@ priv fn place(calls: [ai.Block], id: str) -> u64 {
 /// The conversation in the order the model saw it, not the order things were written to the log.
 pub fn messages(events: [Event], dir: str) -> Vec<ai.Message> needs { std.sys.Fs } { between(events, dir, view_of(events), events.len(), events.len()) }
 
-/// The part of it from a view up to the event `end`, with the person's messages up to the event `heard`.
+/// The part of it from a view up to the event `end`, with the messages up to the event `heard`.
 priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> Vec<ai.Message> needs { std.sys.Fs } {
     let out: Vec<ai.Message> = []
     if !view.summary.is_empty() { out.push(ai.Message { role: "user", blocks: [ai.text_block("The conversation history before this point was compacted into the following summary:\n\n<summary>\n${view.summary}\n</summary>")] }) }
@@ -50,7 +58,7 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
         if here < view.cut || here >= end { continue }
         if e.kind == "assistant" {
             calls = e.blocks.clone()
-            add_from_person(events, mut sent, e.seen, mut out)
+            add_inputs(events, mut sent, e.seen, mut out)
             out.push(ai.Message { role: "assistant", blocks: e.blocks.clone(), api: e.api.clone(), provider: e.provider.clone(), model: e.model.clone(), stop: e.stop.clone() })
         } else if e.kind == "result" {
             let blocks: Vec<ai.Block> = [ai.text_block(e.text)]
@@ -65,20 +73,25 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
             }
         }
     }
-    add_from_person(events, mut sent, heard, mut out)
+    add_inputs(events, mut sent, heard, mut out)
     out
 }
 
 test "a message sent during a reply goes after it, as a plugin changed it, and results are in the order of their calls" {
     let log: Vec<Event> = [
-        Event { kind: "user", text: "hi", by: "Ann" },
-        Event { kind: "user", text: "and?", by: "Kim" },
+        Event { kind: "user", text: "hi" },
+        Event { kind: "user", text: "and?", by: .Some(roam.Who { kind: "person", id: "5", name: "<Kim>" }) },
+        Event { kind: "entry", entry: "todos/added", by: .Some(roam.Who { kind: "plugin", id: "todos" }) },
         Event { kind: "given", text: "and now?", seen: 1 },
         Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a" }, ai.Block { kind: "call", id: "b" }] },
         Event { kind: "result", call_id: "b", text: "2" },
         Event { kind: "result", call_id: "a", text: "1" },
     ]
     let got: Vec<str> = []
-    provide { std.sys.MemFs } { for m in messages(log, "/s") { got.push("${m.role} ${m.blocks[0].text}") } }
-    assert std.text.join(got, ",") == "user hi,assistant ,result 1,result 2,user Kim writes:\nand now?"
+    provide { std.sys.MemFs } { for m in messages(log, "/s") {
+        let text = m.role.clone()
+        for b in m.blocks { text.push(" ${b.text}") }
+        got.push(text)
+    } }
+    assert std.text.join(got, ",") == "user hi,assistant  ,result 1,result 2,user <sender kind=\"person\" person=\"5\" name=\"&lt;Kim&gt;\"/> and now?"
 }

@@ -1,4 +1,6 @@
 /// What a plugin keeps: values in files of its data folder, `NAME.json`. They outlive new code and restarts.
+/// When the shape changes so that older data no longer opens, the name gets a version, as "lines@2", and `open_from` turns the one before it into it.
+/// The older file stays, so the code before this one still finds its data when it has to come back.
 namespace host
 
 /// Opens what was kept under this name, or begins with `start`. Several calls can run at once, so it comes in a lock: `lines.with { mut all => ... }`.
@@ -14,6 +16,27 @@ pub fn open<T: std.Json + std.Portable>(name: str, move start: T) -> std.sync.Mu
     std.sync.Mutex.new(move start)
 }
 
+/// The same for a name with a version, "lines@3". When there is nothing of that version yet, the newest one before it goes through `step`,
+/// which gets a version and the JSON of then and answers the JSON of the next version. "lines" is version 1.
+pub fn open_from<T: std.Json + std.Portable>(name: str, move start: T, step: (u64, str) -> str from { step }) -> std.sync.Mutex<T> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = (name.rfind("@") ?? name.len())
+    let base = name[0..at].clone()
+    let version = if at < name.len() { std.num.parse_u64(name[at + 1..name.len()]) ?? 1 } else { 1 }
+    let from = version
+    while from > 1 && !(std.sys.Fs.exists(file_of(base, from))?) { from -= 1 }
+    if from < version && std.sys.Fs.exists(file_of(base, from))? {
+        let text = std.sys.Fs.read_text(file_of(base, from)) ?? "null"
+        while from < version {
+            text = step(from, text)
+            from += 1
+        }
+        std.sys.Fs.write_atomic(file_of(base, version), std.bytes.of_str(text))?
+    }
+    open(name, move start)?
+}
+
+priv fn file_of(base: str, version: u64) -> str { if version < 2 { "$base.json" } else { "$base@$version.json" } }
+
 /// Keeps the value, in one step. Open pages that read from the plugin ask again.
 pub fn save<T: std.Json>(name: str, value: T) needs { std.sys.Fs } fails { Refused } {
     std.sys.Fs.write_atomic("$name.json", std.bytes.of_str(std.json.encode(value))) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
@@ -21,3 +44,18 @@ pub fn save<T: std.Json>(name: str, value: T) needs { std.sys.Fs } fails { Refus
 
 /// Makes open pages ask again for the data they read from this plugin, for when it changed without a file being saved.
 pub fn tell() needs { std.sys.Fs } { std.sys.Fs.write_atomic("changed", []) ?? () }
+
+test "data of an older version goes through each step, and stays for the code before" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("lines.json", "[1]")?
+        let now = open_from<Vec<u64>>("lines@3", [], { from, old => old.replace("]", ",$from]") })?
+        assert std.json.encode(std.sync.Mutex.into_inner(move now)) == "[1,1,2]"
+        let old = std.sys.Fs.read_text("lines.json")?
+        assert old == "[1]"
+        // Once it is there, nothing is done again.
+        let again = open_from<Vec<u64>>("lines@3", [], { _f, _o => "[]" })?
+        assert std.sync.Mutex.into_inner(move again).len() == 3
+        let new = open_from<Vec<u64>>("other@2", [7], { _f, _o => "[]" })?
+        assert std.sync.Mutex.into_inner(move new).len() == 1
+    }
+}
