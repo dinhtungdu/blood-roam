@@ -19,6 +19,8 @@ pub struct Call {
     pub cwd: str = ""
     pub session: str = ""
     pub conversation: str = ""
+    /// The place it is asked from: the session, or the project on screen. Empty for all of Roam.
+    pub at: str = ""
     /// A tool call's id. With the conversation, it says where `host.signal` goes.
     pub call: str = ""
     /// Why a tool that answered `host.wait` is asked again: time, signal or message (the person wrote something). Empty the first time.
@@ -32,6 +34,9 @@ pub struct Call {
     pub by: roam.Who = roam.Who {}
 }
 
+/// The place whose roles count when a method names none.
+pub fn Call.from(c: Call) -> str { if !c.at.is_empty() { c.at.clone() } else if !c.session.is_empty() { c.session.clone() } else { "roam" } }
+
 /// `code` says why a call didn't reach the plugin: "fit" for an input of another shape or no such method, and "version" when who asks was made for
 /// another version of it. The plugin's own refusal has none.
 @derive(std.Json, roam.Shape)
@@ -44,6 +49,10 @@ pub shareable service Plugin {
     fn work() -> Option<i64>
     /// Does a job that `host.start` started, and answers what `finish` gets. It can take as long as it needs.
     fn run(j: Job) -> str fails { Refused } { fail Refused { message: "there is no job ${j.name}" } }
+    /// Begins what is kept of a new thing, before anyone sees it, or refuses it. It can come twice for the same thing.
+    fn make(_n: New) fails { Refused } { }
+    /// Something was done with a thing: archive, restore or gone. When it fails it is tried again until it worked, also after a crash, so doing it twice must do no harm.
+    fn step(_s: Step) fails { Refused } { }
     /// Keeps what came of a job. When it fails it is tried again, so doing it twice must do no harm.
     fn finish(_e: Ended) fails { Refused } { }
 }
@@ -64,7 +73,7 @@ priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.Io
 }
 
 /// The first byte says that the call was taken, so the caller knows whether it can safely ask again.
-priv fn take(move fd: std.os.Fd, name: str, about: roam.About) needs { Plugin, std.sys.Net } {
+priv fn take(move fd: std.os.Fd, name: str, about: roam.About) needs { Plugin, Reach } {
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, ['+']) ?? return
     let text = read_line(fd) ?? return
@@ -73,7 +82,7 @@ priv fn take(move fd: std.os.Fd, name: str, about: roam.About) needs { Plugin, s
             let m = entry_for(name, about, c)?
             let asked = c.clone()
             asked.version = if m is .Some(one) { one.until } else { 0 }
-            let text = Plugin.call(asked)?
+            let text = answer_roam(asked)? ?? (answer_maker(name, about, asked)? ?? Plugin.call(asked)?)
             let why = if m is .Some(one) { wrong_answer(one, text) } else { "" }
             if !why.is_empty() { fail Refused { message: "${c.method} answered something else than it says it does: $why" } }
             Reply { ok: true, text }
@@ -89,7 +98,7 @@ priv fn take(move fd: std.os.Fd, name: str, about: roam.About) needs { Plugin, s
 /// How many calls can run at the same time. More wait for their turn.
 const HANDS: u64 = 32
 
-priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, name: str, about: roam.About) needs { Plugin, std.sys.Net } {
+priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, name: str, about: roam.About) needs { Plugin, Reach } {
     loop {
         let fd: std.os.Fd = calls.recv() ?? return
         take(move fd, name, about)
@@ -102,6 +111,7 @@ priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, name: str, about: roam.Ab
 pub fn run(said: roam.About, body: () -> () from { body } fails E) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, E } {
     let about = said.clone()
     about.roam = roam.VERSION
+    for m in makers(said) { about.methods.push(m.clone()) }
     if (std.sys.Env.arg(0) ?? "") == "about" {
         std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(about)))?
         return

@@ -15,6 +15,9 @@ struct Look { pub problem: str = "", pub form: u64 = 0, pub made: str = "", pub 
 struct Act { pub what: str, pub at: str = "", pub who: str = "", pub role: str = "", pub id: str = "", pub name: str = "", pub on: bool = false, pub uses: i64 = 1, pub hours: i64 = 24 }
 
 @derive(std.Json)
+struct NewProject { pub at: str, pub name: str }
+
+@derive(std.Json)
 struct Text { pub text: str }
 
 const ROLES: [str; 5] = ["viewer", "participant", "editor", "admin", "none"]
@@ -81,7 +84,11 @@ fn happened(a: roam.Asked, look: Look) -> roam.Answer {
         "sign-out" => act(look, Act { what: "sign-out", id: h.value.clone() })
         "device" => act(look, Act { what: "device" })
         "remove" => act(look, Act { what: "remove", id: h.value.clone() })
-        "project" => act(look, Act { what: "project", name: h.fields.lookup("name") ?? "" })
+        "project" => {
+            let out = roam.state(Look { form: look.form, made: look.made.clone() })
+            out.calls = [roam.Call { to: "chats@1/make-project", args: roam.json(NewProject { at: "roam", name: h.fields.lookup("name") ?? "" }), then: "done" }]
+            out
+        }
         "group" => act(look, Act { what: "group", name: h.fields.lookup("name") ?? "" })
         "ungroup" => act(look, Act { what: "ungroup", id: h.value.clone() })
         // The value is "GROUP PERSON".

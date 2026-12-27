@@ -26,6 +26,8 @@ namespace asker.server
 layer Asker: host.Plugin needs { host.Reach } {
     fn call(c: host.Call) -> str fails { host.Refused } { std.json.encode(host.may(c, "roam", "admin")) }
     fn work() -> Option<i64> { .None }
+
+    fn step(_s: host.Step) fails { host.Refused } { host.save_thing("1", 1u64)? }
 }
 
 pub fn main() fails { std.sys.IoError } {
@@ -33,16 +35,24 @@ pub fn main() fails { std.sys.IoError } {
 }
 BLOOD
 want "$(bin/plugin apply asker 2>&1)" "is live" "a plugin of the person"; want "$(bin/plugin ask asker mine)" true "which asks Roam something"
+bin/plugin new counter 2> /dev/null; want "$(bin/plugin apply counter 2>&1)" "is live" "a new plugin"; bin/plugin ask counter press > /dev/null
 host=$work/data/core/source/host/core.blood; world=$work/data/core/source/world/core.blood
 change "$host" 's|^pub struct Say |pub struct RoleNow { pub role: str }\n\n@derive(std.Json, roam.Shape)\n&|; s|asks("role", roam.shape<RoleOf>(), text.clone())|asks("role", roam.shape<RoleOf>(), roam.shape<RoleNow>())|; s|asked<str>("role", \(.*\)) ?? "none", least|(asked<RoleNow>("role", \1) ?? RoleNow { role: "none" }).role, least|'
 change "$world" 's|std.json.encode(look({ t => t.role_of(r.by, r.at) })?)|std.json.encode(host.RoleNow { role: look({ t => t.role_of(r.by, r.at) })? })|'
 want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1 was live' "a change to what plugins get without a new version"
 change "$work/data/core/source/roam/contract.blood" 's/const VERSION: u64 = 1/const VERSION: u64 = 2/'
 want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1, and nothing answers' "a new version that leaves older plugins out"
+change "$work/data/core/source/host/things.blood" 's/save_thing/keep_thing/g'
 change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: 1, takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|'
 change "$world" 's|std.json.encode(host.RoleNow {.*|{ let now = look({ t => t.role_of(r.by, r.at) })?; if c.version == 1 { std.json.encode(now) } else { std.json.encode(host.RoleNow { role: now }) } }|'
 want "$(bin/roam apply 2>&1)" "the new Roam is live" "with an answer for them"
 sleep 2; want "$(bin/plugin ask asker mine)" true "a plugin built before goes on"
+# It is also built again as before, with the libraries it was made with, though a function that it uses has another name now. So is the starter of then.
+now=$(readlink "$work/data/core/live" 2> /dev/null || cat "$work/data/core/live"); newer=$now/bin/plugin; [ -x "$newer" ] || newer=$work/data/core/$now/bin/plugin
+want "$("$newer" apply asker 2>&1)" "made for version 1 of Roam's libraries" "an older plugin is built again"; soon 15 [ "$("$newer" ask asker mine 2> /dev/null)" = true ]; want "$("$newer" ask asker mine)" true "and works"
+change "$work/data/plugins/counter/page/counter.blood" 's/Add 1/One more/'
+want "$("$newer" apply counter 2>&1)" "is live" "the starter of then, after a change"; comes '"$newer" ask counter look' '"count":1' "and it kept its number"
+"$newer" update asker > /dev/null; want "$("$newer" apply asker 2>&1 || true)" "save_thing" "with today's libraries the build says what has another name"
 # The trial runs on port 0, so this one passes it.
 change "$code" 's|            let port = std.num.parse_u64|            let none: Vec<u64> = []\n            if (std.sys.Env.arg(0) ?? "0") != "0" { let _bad = none[root.len()] }\n&|'
 want "$(bin/roam apply 2>&1 || true)" "the version before it is back: its server did not start. blood trap: bounds_check" "a version that falls over when it is live"

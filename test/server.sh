@@ -275,27 +275,28 @@ RUN {"name":"chats__choose","input":{"model":"anthropic/none"}}'; rest
 want "$(log | grep '"kind":"model"' | tail -1)" '"text":"medium"' "the agent chooses how much it thinks"
 want "$(results | tail -1)" "There is no chat model called anthropic/none" "a model that isn't there"
 # What a chat's menu does, for a person and for the agent. This chat's agent has the role editor in all of Roam since then.
-menu() { me -X POST -d "$2" $url/api/ask/chats/$1; }
+pin() { me -X POST -d "$1" $url/api/ask/chats/pin; }
+menu() { me -X POST -d "$2" $url/api/ask/things/$1; }
 field() { me $url/api/sessions | jq -c --arg id "$made" ".[] | select(.id==\$id) | $1"; }
-menu rename "{\"at\":\"$made\",\"name\":\" Two  names \"}" > /dev/null; want "$(field .title)" '"Two names"' "a person renames a chat"
-want "$(menu rename "{\"at\":\"$made\",\"name\":\" \"}")" "1 to 200" "a name with nothing in it"
-menu pin "{\"at\":\"$made\",\"on\":true}" > /dev/null; want "$(field .pinned)" true "and pins it"
-place=$(me -X POST -d '{"name":"Shop"}' $url/api/people/project | jq -r .)
-menu move "{\"at\":\"$made\",\"to\":\"$place\"}" > /dev/null; want "$(field .at)" "\"$place\"" "and moves it to a project"
-want "$(menu move "{\"at\":\"$made\",\"to\":\"99\"}")" "no such place" "a project that isn't there"
+menu rename "{\"thing\":\"$made\",\"name\":\" Two  names \"}" > /dev/null; want "$(field .title)" '"Two names"' "a person renames a chat"
+want "$(menu rename "{\"thing\":\"$made\",\"name\":\" \"}")" "1 to 200" "a name with nothing in it"
+pin "{\"at\":\"$made\",\"on\":true}" > /dev/null; want "$(field .pinned)" true "and pins it"
+place=$(me -X POST -d '{"at":"roam","name":"Shop"}' $url/api/ask/chats/make-project | jq -r .)
+menu move "{\"thing\":\"$made\",\"to\":\"$place\"}" > /dev/null; want "$(field .at)" "\"$place\"" "and moves it to a project"
+want "$(menu move "{\"thing\":\"$made\",\"to\":\"99\"}")" "no such place" "a project that isn't there"
 me -X POST -d '{"text":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 84\"}}"}' $url/api/sessions/$made/say; soon 30 pgrep -f '^sleep 84'
 want "$(me $url/api/sessions/$made/doing)" '"Running sleep 84"' "a line says what an agent is at"
-menu archive "{\"at\":\"$made\"}" > /dev/null; want "$(field '.archived > 0')" true "and archives it"
+menu archive "{\"thing\":\"$made\"}" > /dev/null; want "$(field '.archived > 0')" true "and archives it"
 if pgrep -f '^sleep 84'; then echo "FAIL: an archived chat goes on working"; exit 1; fi
 want "$(me -X POST -d '{"text":"x"}' $url/api/sessions/$made/say)" "Restore it first" "nobody writes in the archive"
 say "RUN {\"name\":\"chats__send\",\"input\":{\"at\":\"$made\",\"text\":\"x\"}}
 THEN
-RUN {\"name\":\"chats__rename\",\"input\":{\"at\":\"$made\",\"name\":\"By the agent\"}}"; rest
+RUN {\"name\":\"things__rename\",\"input\":{\"thing\":\"$made\",\"name\":\"By the agent\"}}"; rest
 want "$(results)" "has to be restored first" "an agent doesn't either"; want "$(field .title)" '"By the agent"' "but it renames a chat"
-say "RUN {\"name\":\"chats__delete\",\"input\":{\"at\":\"$id\"}}"; rest
+say "RUN {\"name\":\"things__delete\",\"input\":{\"thing\":\"$id\"}}"; rest
 want "$(results | tail -1)" "can't delete its own chat" "an agent and its own chat"
-menu restore "{\"at\":\"$made\"}" > /dev/null; comes "me $url/api/sessions/$made/log/0" "cut off" "a chat goes on where it was once it is back"
-say "RUN {\"name\":\"chats__delete\",\"input\":{\"at\":\"$made\"}}"; rest
+menu restore "{\"thing\":\"$made\"}" > /dev/null; comes "me $url/api/sessions/$made/log/0" "cut off" "a chat goes on where it was once it is back"
+say "RUN {\"name\":\"things__delete\",\"input\":{\"thing\":\"$made\"}}"; rest
 want "$(results | tail -1)" deleted "an agent that may deletes a chat"; want "$(field .id)" "" "and it is gone"
 [ ! -e "$work/data/sessions/$made" ] || { echo "FAIL: a deleted chat left its files"; exit 1; }
 new=$(me -X POST -d '{"text":"Say begun","cwd":"'"$work"'"}' $url/api/sessions | jq -r .id); comes "me $url/api/sessions/$new/log/0" "Done: Say begun" "a chat begins with its first message"

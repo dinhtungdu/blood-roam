@@ -62,6 +62,7 @@ Then on both, the last line in the clone of this repo:
 - A `pub bundle` names several services at once, and `needs { host.Reach }` takes them all.
 - `caps` of a `Dep` must cover all the package needs, also what you don't call. So plugins depend on `host` and not on `world`, which needs random numbers and tables.
 - A closure that a service takes can't fail. `world.look` and `world.change` put its result in a local and give that back. The closure's type then needs `from {}`.
+- A method of a layer can't pass a closure to a function that needs a service, such as `host.change_thing`. The compiler only says that a closure is second-class. Put that call in a named `fn`.
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
 - A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`.

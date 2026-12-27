@@ -166,6 +166,10 @@ pub struct Named { pub id: str, pub name: str }
 @derive(std.Json, Shape)
 pub struct Project { pub id: str, pub name: str, pub at: str = "roam", pub role: str }
 
+/// A thing or place, with what the person may do with it. `kind` is "PLUGIN/KIND", and `at` the place it is in.
+@derive(std.Json, Shape)
+pub struct Thing { pub id: str, pub kind: str, pub name: str, pub at: str = "", pub role: str = "", pub made: i64 = 0, pub archived: i64 = 0 }
+
 @derive(std.Json, Shape)
 pub struct Group { pub id: str, pub name: str, pub people: Vec<str> = [] }
 

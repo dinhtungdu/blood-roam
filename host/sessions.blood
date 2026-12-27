@@ -286,9 +286,6 @@ pub fn freeze_in(root: str, session: str) needs { Posix, std.sys.Fs, std.sys.Pro
     }
 }
 
-/// Says it to the plugins that hear "roam/deleted".
-pub fn tell_deleted(root: str, session: str) needs { std.sys.Fs } fails { std.sys.IoError } { tell_all("$root/run", "roam", "deleted", std.json.Value.parse(std.json.encode(session)) ?? std.json.Value.Null)? }
-
 /// Takes away the files of a session that is gone, once its agents ended.
 pub fn remove_in(root: str, session: str) needs { Posix, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     freeze_in(root, session)?

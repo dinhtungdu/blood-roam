@@ -1,0 +1,185 @@
+/// What can be done with everything that has a place, for people and agents alike: chats, projects, and the things that plugins have.
+/// Roam itself knows them and checks who may, in `world/table.blood`. This is only the way there.
+namespace things.server
+
+@derive(std.Json, roam.Shape)
+struct Where {
+    /// "roam", or the id of a project or a chat. Without it, where this is asked.
+    pub at: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Which {
+    /// The id of a thing, a chat or a project.
+    pub thing: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Rename { pub thing: str, pub name: str }
+
+@derive(std.Json, roam.Shape)
+struct Move {
+    pub thing: str
+    /// Where it goes: "roam", or the id of a project or a chat.
+    pub to: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Role {
+    pub thing: str
+    /// "person/ID", "group/ID" or "agent/CHAT", as `things__shared` and `things__people` name them.
+    pub who: str
+    /// Leave it empty to go back to the role from further up. "none" takes them out.
+    @roam.Shape(one_of: "viewer,participant,editor,admin,none,") pub role: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Private { pub thing: str, pub on: bool }
+
+@derive(std.Json, roam.Shape)
+struct Invite {
+    pub thing: str
+    @roam.Shape(one_of: "viewer,participant,editor,admin") pub role: str
+    /// Who it is for. Only those who manage the thing read it.
+    pub note: str = ""
+    /// How often it works, -1 for anyone who has it.
+    pub uses: i64 = 1
+    pub hours: i64 = 24
+}
+
+@derive(std.Json, roam.Shape)
+struct EndInvite {
+    pub thing: str
+    /// The link's id, from `things__shared`.
+    pub id: str
+    /// Whether those who came by it lose the role it gave them.
+    pub people_too: bool = false
+}
+
+@derive(std.Json, roam.Shape)
+struct NewGroup { pub name: str }
+
+@derive(std.Json, roam.Shape)
+struct OneGroup { pub id: str }
+
+@derive(std.Json, roam.Shape)
+struct Member {
+    /// The group's id.
+    pub id: str
+    /// The person's id.
+    pub person: str
+    /// Whether they are in it from now on.
+    pub on: bool
+}
+
+/// `path` goes behind the address of Roam as the person has it open, and makes the link.
+@derive(std.Json, roam.Shape)
+struct Invited { pub path: str }
+
+/// What `/api/people` takes.
+@derive(std.Json)
+struct Act { pub at: str = "", pub who: str = "", pub role: str = "", pub id: str = "", pub name: str = "", pub on: bool = false, pub uses: i64 = 1, pub hours: i64 = 24 }
+
+/// Everyone and the groups, for someone who manages all of Roam.
+@derive(std.Json, roam.Shape)
+struct People { pub everyone: Vec<roam.Named> = [], pub groups: Vec<roam.Group> = [] }
+
+fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that does not fit" } } }
+
+fn people(c: host.Call, what: str, d: Act) -> str needs { host.Reach } fails { host.Refused } { host.people(c, what, std.json.encode(d))? }
+
+fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    match c.method {
+        "list" => {
+            let at = args<Where>(c)?.at.clone()
+            std.json.encode(host.things_in(c, if at.is_empty() { c.from() } else { at })?)
+        }
+        // The page asks with the id alone.
+        "get" => std.json.encode(host.thing_of(c, args<str>(c)?)?)
+        "rename" => {
+            let d = args<Rename>(c)?
+            host.change(c, "rename", d.thing, d.name)?
+            "\"renamed\""
+        }
+        "move" => {
+            let d = args<Move>(c)?
+            host.change(c, "move", d.thing, d.to)?
+            "\"moved\""
+        }
+        "archive" => {
+            let id = args<Which>(c)?.thing.clone()
+            host.change(c, "archive", id, "")?
+            if c.by.kind == "agent" && id == c.session { "\"archived. Your answer still ends as usual, and nobody can write here until it is restored\"" } else { "\"archived\"" }
+        }
+        "restore" | "delete" => {
+            host.change(c, c.method, args<Which>(c)?.thing, "")?
+            "\"${c.method}d\""
+        }
+        "shared" => people(c, "shared", Act { at: args<Which>(c)?.thing.clone() })?
+        "share" => {
+            let d = args<Role>(c)?
+            people(c, "role", Act { at: d.thing.clone(), who: d.who.clone(), role: d.role.clone() })?
+        }
+        "private" => {
+            let d = args<Private>(c)?
+            people(c, "private", Act { at: d.thing.clone(), on: d.on })?
+        }
+        "invite" => {
+            let d = args<Invite>(c)?
+            people(c, "invite", Act { at: d.thing.clone(), role: d.role.clone(), name: d.note.clone(), uses: d.uses, hours: d.hours })?
+        }
+        "end-invite" => {
+            let d = args<EndInvite>(c)?
+            people(c, "revoke", Act { at: d.thing.clone(), id: d.id.clone(), on: d.people_too })?
+        }
+        "people" => {
+            let me = std.json.decode<People>(people(c, "me", Act {})?) ?? People {}
+            std.json.encode(me)
+        }
+        "group" => people(c, "group", Act { name: args<NewGroup>(c)?.name.clone() })?
+        "ungroup" => people(c, "ungroup", Act { id: args<OneGroup>(c)?.id.clone() })?
+        "member" => {
+            let d = args<Member>(c)?
+            people(c, "member", Act { id: d.id.clone(), who: d.person.clone(), on: d.on })?
+        }
+        _ => fail host.Refused { message: "there is no ${c.method}" }
+    }
+}
+
+layer Things: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } { answer(c)? }
+
+    fn work() -> Option<i64> { .None }
+}
+
+/// For something that is done with a thing. Roam then checks more than the role on it, such as the one in the place around it.
+fn does(name: str, takes: std.json.Value, answers: std.json.Value, least: str, safe: bool, tool: str) -> roam.Method {
+    roam.Method { name: name.clone(), takes: takes.clone(), answers: answers.clone(), people: least.clone(), agents: least.clone(), at: "thing", safe, tool: tool.clone() }
+}
+
+fn about() -> roam.About {
+    let text = roam.shape<str>()
+    let none = std.json.Value.Null
+    roam.About { version: 1, methods: [
+        roam.Method { name: "list", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Thing>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "What is right in a place, given as `at`: documents and other things, chats and projects, also those in the archive, whose `archived` is above 0. A thing's `kind` is \"PLUGIN/KIND\", and the tools of that plugin work with its id." }
+        roam.Method { name: "get", takes: text.clone(), answers: roam.shape<roam.Thing>(), people: "viewer", people_only: "it is what the page reads of a thing, and things__list says the same" }
+        does("rename", roam.shape<Rename>(), text, "viewer", true, "Give a chat, a project or a thing another name, also this chat.")
+        does("move", roam.shape<Move>(), text, "viewer", true, "Move a chat, a project or a thing to another place, with all that is in it. That changes who sees it, so tell the person first who that is. You need the role admin on it, and editor where it goes.")
+        does("archive", roam.shape<Which>(), text, "viewer", true, "Put a chat, a project or a thing away, with all that is in it: it leaves the lists, and its agents rest until it is restored. For this chat only when a person asked for it.")
+        does("restore", roam.shape<Which>(), text, "viewer", true, "Take something out of the archive, with all that went away with it. Its agents go on where they were.")
+        does("delete", roam.shape<Which>(), text, "viewer", false, "Delete a chat, a project or a thing for good, with all that is in it. Only when a person asked for exactly that. To put one away, archive it.")
+        does("shared", roam.shape<Which>(), roam.shape<roam.Access>(), "viewer", true, "Who has which role in a place or on a thing, and from where. Whoever manages it also gets its invite links.")
+        does("share", roam.shape<Role>(), none, "admin", true, "Give someone a role in a place or on a thing, or take them out. A role for the agents of a chat outside of it makes that chat private.")
+        does("private", roam.shape<Private>(), none, "admin", true, "Make a place or thing private, so that roles from further up don't count there, or open it again. Look at `things__shared` first and tell the person who loses it.")
+        does("invite", roam.shape<Invite>(), roam.shape<Invited>(), "admin", false, "Make a link that gives whoever opens it a role in a place or on a thing.")
+        does("end-invite", roam.shape<EndInvite>(), none, "admin", true, "End an invite link.")
+        roam.Method { name: "people", answers: roam.shape<People>(), people: "admin", agents: "admin", at: "roam", safe: true, tool: "Everyone who can use this Roam, and the groups." }
+        roam.Method { name: "group", takes: roam.shape<NewGroup>(), people: "admin", agents: "admin", at: "roam", tool: "Make a group of people, which can have a role as one person has." }
+        roam.Method { name: "ungroup", takes: roam.shape<OneGroup>(), people: "admin", agents: "admin", at: "roam", safe: true, tool: "Delete a group. Its people lose what they could do through it." }
+        roam.Method { name: "member", takes: roam.shape<Member>(), people: "admin", agents: "admin", at: "roam", safe: true, tool: "Put a person into a group, or take them out of it." }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Things } { host.serve()? } }? }
+}

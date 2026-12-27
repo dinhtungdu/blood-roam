@@ -2,15 +2,30 @@
 /// Rights are asked of a place, for each method.
 namespace world
 
-/// The place whose roles count for a call.
+/// The place whose roles count for a call, or the thing that it is about.
 priv fn place_of(m: roam.Method, c: host.Call) -> str {
     if m.at == "roam" { return ROOT.clone() }
-    if m.at == "input" { return ((std.json.Value.parse(c.input) ?? .Null).get("at") ?? .Null).as_str() ?? "" }
-    if c.session.is_empty() { ROOT.clone() } else { c.session.clone() }
+    if m.at != "input" && m.at != "thing" && m.kind.is_empty() { return c.from() }
+    let field = if m.at == "input" && m.kind.is_empty() { "at" } else { "thing" }
+    let named = ((std.json.Value.parse(c.input) ?? .Null).get(field) ?? .Null).as_str() ?? ""
+    if named.is_empty() && field == "at" { c.from() } else { named }
+}
+
+/// What someone may do with a thing that is used from a place. Below its own place, where it comes down, it is at most participant there, unless
+/// they have more where it lives. So whoever is let into one chat can use what holds for it, and can't change it for the others.
+pub fn Table.role_through(t: Table, by: roam.Who, thing: str, from: str) -> str {
+    let home = t.role_of(by, thing)
+    let one = t.get(thing) ?? return home
+    let path = t.path(from)
+    if roam.may(home, "participant") || one.at == host.session_of(from) || !path.contains(one.at) { return home }
+    // Someone who was taken out of the thing itself is out of it everywhere.
+    for r in t.roles_at(thing) { if r.role == "none" && (r.who == "${by.kind}/${by.id}" || t.book.groups_of(by.id).contains(r.who)) { return home } }
+    let here = t.role_of(by, from)
+    if roam.may(here, "participant") { "participant" } else if roam.may(here, home) { here } else { home }
 }
 
 /// Lets someone ask a plugin something, or says why not.
-pub fn Table.let_through(t: Table, about: roam.About, c: host.Call) fails { No } {
+pub fn Table.let_through(t: Table, plugin: str, about: roam.About, c: host.Call) fails { No } {
     // Plugins and Roam itself may ask everything, and what the agent asks while it works isn't a method.
     if c.by.kind == "plugin" || c.by.kind == "roam" || c.by.kind == "agent" && about.hooks.contains(c.method) { return }
     let m = roam.method_for(about, c.method, c.version) ?? return
@@ -19,7 +34,17 @@ pub fn Table.let_through(t: Table, about: roam.About, c: host.Call) fails { No }
     if c.by.kind == "agent" && least.is_empty() { fail No { code: "role", message: "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } }
     if c.by.kind == "agent" && m.main && host.conversation_id(c.conversation) != "${host.session_of(c.conversation)}.1" { fail No { code: "role", message: "Only the main agent of a chat can use ${m.name}." } }
     let at = place_of(m, c)
-    if at.is_empty() { fail No { code: "fit", message: "the input needs the field `at`: \"roam\", or the id of a project or a chat" } }
+    if at.is_empty() { fail No { code: "fit", message: "the input needs the field `thing`, with the id of what it is about" } }
+    if !m.kind.is_empty() {
+        let has = t.role_through(c.by, at, c.from())
+        if has == "none" { fail lacks(c.by, has, at, "viewer") }
+        let one = t.known(at)?
+        if one.kind != "$plugin/${m.kind}" { fail No { code: "fit", message: "\"${one.name}\" is no ${m.kind} of $plugin" } }
+        if least.is_empty() { fail No { code: "role", message: "Only agents and plugins use ${m.name}." } }
+        if one.archived > 0 && least != "viewer" { fail no("\"${one.name}\" is in the archive. It has to be restored first.") }
+        if !roam.may(has, least) { fail lacks(c.by, has, at, least) }
+        return
+    }
     // An agent has no role outside of its chat until someone gives it one, so it learns what to ask for. All of Roam is no secret.
     if least.is_empty() {
         t.need(c.by, at, "viewer")?
@@ -45,15 +70,37 @@ test "a method is only for those whose role is high enough where it counts" {
     for one in [("5", "read", ""), ("5", "all", ""), ("5", "there", here.clone()), ("5", "there", "{\"at\":\"roam\"}"), ("5", "inside", "1"), ("5", "prompt", ""), ("1", "all", ""), ("1", "there", "{\"at\":\"77\"}"), ("agent", "read", ""), ("agent", "all", ""), ("agent", "there", here.clone()), ("agent", "prompt", ""), ("plugin", "all", ""), ("", "read", "")] {
         let by = if one.0 == "agent" { agent.clone() } else if one.0 == "plugin" { roam.Who { kind: "plugin", id: "x" } } else { person(one.0) }
         let c = host.Call { method: one.1.clone(), input: if one.2.is_empty() { "null" } else { one.2.clone() }, session: "30", by }
-        said.push(match (try t.let_through(about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
+        said.push(match (try t.let_through("x", about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
     }
     assert std.text.join(said, " ") == "ok none ok none role ok ok none ok role ok ok ok none"
     let main = host.Call { method: "main", session: "30", conversation: "30.1", by: agent.clone() }
-    t.let_through(about, main)?
+    t.let_through("x", about, main)?
     main.conversation = "30.2"
-    assert (try t.let_through(about, main)) is .Err(_)
+    assert (try t.let_through("x", about, main)) is .Err(_)
     // An agent gets more only where a person gave it that.
     t.set_role("roam", "agent/30", "admin")?
     t.set_role("30", "agent/30", "viewer")?
     assert t.role_of(agent, "roam") == "admin" && t.role_of(agent, "30") == "admin" && t.role_of(agents("5"), "30") == "none"
+}
+
+test "a thing is used where it comes down, and changed where it lives" {
+    let t = example()?
+    let me = person(OWNER)
+    let page = t.add("notes/page", "Plan", "10", me, 70, "")?.id.clone()
+    t.set_role("30", "person/5", "editor")?
+    t.set_role("20", "person/6", "viewer")?
+    assert t.role_of(person("5"), page) == "none" && t.role_through(person("5"), page, "30") == "participant" && t.role_through(person("5"), page, "40") == "none"
+    assert t.role_through(person("6"), page, "30.2") == "viewer" && t.role_through(agents("30"), page, "30") == "participant" && t.role_through(me, page, "30") == "admin"
+    let about = roam.About { methods: [roam.Method { name: "read", people: "viewer", kind: "page" }, roam.Method { name: "write", people: "participant", kind: "page" }, roam.Method { name: "set", people: "editor", kind: "page" }] }
+    let said: Vec<str> = []
+    for one in [("read", "70", "30"), ("write", "70", "30"), ("set", "70", "30"), ("read", "70", "40"), ("read", "30", "30"), ("read", "", "30")] {
+        let c = host.Call { method: one.0.clone(), input: "{\"thing\":\"${one.1}\"}", session: one.2.clone(), by: person("5") }
+        said.push(match (try t.let_through("notes", about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
+    }
+    assert std.text.join(said, " ") == "ok ok role none fit fit"
+    t.set_role(page, "person/5", "none")?
+    assert t.role_through(person("5"), page, "30") == "none"
+    let _ = t.archive(me, page, 100)?
+    let late = host.Call { method: "write", input: "{\"thing\":\"70\"}", session: "30", by: me }
+    assert refused(try t.let_through("notes", about, late))
 }

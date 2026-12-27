@@ -63,8 +63,9 @@ pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
 /// A method of a plugin's server side. One that isn't named in `About` can't be asked.
 /// `takes` and `answers` are shapes, as `roam.shape<Line>()`. What doesn't fit is refused. Without one, anything goes.
 /// `people` and `agents` are the lowest role that may ask it: viewer, participant, editor or admin. Empty means none of them, only other plugins.
-/// The role counts where the call comes from. With `at: "roam"` it is the one in all of Roam, and with `at: "input"` the one in the place
-/// that the field `at` of the input names.
+/// The role counts where the call comes from. With `at: "roam"` it is the one in all of Roam, with `at: "input"` the one in the place
+/// that the field `at` of the input names, and with `at: "thing"` the one on the thing or place that its field `thing` names.
+/// With `kind` it is about one thing of that kind of this plugin, which the field `thing` names, and nothing else gets through.
 /// With words in `tool`, the agent gets it as a tool, and the words tell it what the tool is for. What the method answers is what the agent reads.
 /// What people may ask, agents get as a tool too. When only a person should do it, `people_only` says why, and an agent that asks reads that.
 /// With `main` only the agent that people write to gets the tool, and not the ones that were started next to it.
@@ -79,6 +80,7 @@ pub struct Method {
     @std.Json(omit_empty: true) pub people: str = ""
     @std.Json(omit_empty: true) pub agents: str = ""
     @std.Json(omit_empty: true) pub at: str = ""
+    @std.Json(omit_empty: true) pub kind: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
     @std.Json(omit_empty: true) pub people_only: str = ""
     pub safe: bool = false
@@ -86,6 +88,29 @@ pub struct Method {
     pub until: u64 = 0
     pub refuse: bool = false
 }
+
+/// A kind of thing that a plugin has: a document, a board, a project. Only the name is needed. A thing has an id, a name and a place, and roles of its own.
+/// Roam does the renaming, moving, sharing, archiving and deleting, and the plugin keeps the rest by the thing's id.
+/// With `place` it can hold things, and also places unless it is a `leaf`. With `sets` it configures the place it is in and what is below, so agents need the role admin to
+/// make, change or move one. With `one` there is at most one in a place, and a nearer one takes over from those above.
+/// `make` is the lowest role that may make one, and `nobody` leaves it to the plugin. `takes` is the shape of what is needed for that besides a name.
+/// Words in `tool` let agents make one too. `title` is what people read, and without it the name.
+@derive(std.Json, Shape)
+pub struct Kind {
+    pub name: str
+    @std.Json(omit_empty: true) pub title: str = ""
+    @std.Json(omit_empty: true) pub icon: str = ""
+    pub place: bool = false
+    pub leaf: bool = false
+    pub sets: bool = false
+    pub one: bool = false
+    pub make: str = "editor"
+    pub takes: std.json.Value = std.json.Value.Null
+    @std.Json(omit_empty: true) pub tool: str = ""
+}
+
+/// The method that makes a thing of a kind. Every plugin with the kind has it without writing it.
+pub fn Kind.maker(k: Kind) -> str { "make-${k.name}" }
 
 /// An event a plugin sends with `host.emit`, or something that others add to it with `adds`, and the shape of its value.
 /// `until` and `refuse` are as in a method.
@@ -138,10 +163,11 @@ pub struct ToolAnswer { pub text: str = "", pub data: std.json.Value = std.json.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "message", "before_tool", "after_tool" and "before_shorten".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 /// `events` are the events it sends itself, and `offers` the places it has for others.
+/// `kinds` are the kinds of things it has. `steps` names kinds of others, as "roam/session", for which it does something when one goes, is archived or comes back.
 /// `version` is the one of its contract, once other plugins use it, and `oldest` the oldest one it still answers. See `roam/contract.blood`.
 /// `roam` is the version of these libraries it was built with, which `host.run` writes in.
 @derive(std.Json, Shape)
-pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
+pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [], pub kinds: Vec<Kind> = [], pub steps: Vec<str> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json, Shape)

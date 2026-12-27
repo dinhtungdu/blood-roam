@@ -58,18 +58,19 @@ want "$(ask "$one")" '"entries"' "an editor of a session has files there"
 want "$(ask "$two")" "nothing here" "but not from another one"
 want "$(ask roam)" "nothing here" "or from everywhere"
 # An editor of one chat names it. Taking it away needs a role around it, or the one who manages the chat.
-menu() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -X POST -d "$2" $url/api/ask/chats/$1; }
-want "$(menu rename "{\"at\":\"$one\",\"name\":\"Kim's\"}")" renamed "an editor renames a chat"
-for how in archive delete; do want "$(menu $how "{\"at\":\"$one\"}")" "doesn't allow that" "an editor can't $how it"; done
-want "$(menu archive "{\"at\":\"$two\"}")" "nothing here" "and doesn't reach another"
-want "$(menu pin "{\"at\":\"$one\",\"on\":true}")" null "anyone pins"
+pin() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -X POST -d "$1" $url/api/ask/chats/pin; }
+menu() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -X POST -d "$2" $url/api/ask/things/$1; }
+want "$(menu rename "{\"thing\":\"$one\",\"name\":\"Kim's\"}")" renamed "an editor renames a chat"
+for how in archive delete; do want "$(menu $how "{\"thing\":\"$one\"}")" "doesn't allow that" "an editor can't $how it"; done
+want "$(menu archive "{\"thing\":\"$two\"}")" "nothing here" "and doesn't reach another"
+want "$(pin "{\"at\":\"$one\",\"on\":true}")" null "anyone pins"
 want "$(as kim GET /api/sessions | jq -c '[.[].pinned]')$(as owner GET /api/sessions | jq -c --arg id "$one" '[.[]|select(.id==$id).pinned]')" "[true][false]" "for themself"
 role "$one" "$kim" admin > /dev/null
-want "$(menu archive "{\"at\":\"$one\"}")$(menu restore "{\"at\":\"$one\"}")" '"archived""restored"' "whoever manages it does"
+want "$(menu archive "{\"thing\":\"$one\"}")$(menu restore "{\"thing\":\"$one\"}")" '"archived""restored"' "whoever manages it does"
 want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d '{"name":"x","address":"x"}' $url/api/ask/computers/add)" "nothing here" "managing one session is not managing Roam"
 
 # Projects, and a private session in one.
-project=$(as owner POST /api/people/project '{"name":"Shop"}' | jq -r .)
+project=$(as owner POST /api/ask/chats/make-project '{"at":"roam","name":"Shop"}' | jq -r .)
 three=$(as owner POST /api/sessions "{\"cwd\":\"$work\",\"at\":\"$project\"}" | jq -r .id)
 join leo "$(invite "$project" editor)" Leo
 want "$(as leo GET /api/sessions | jq -c '[.[].id]')" "[\"$three\"]" "a project shares its sessions"

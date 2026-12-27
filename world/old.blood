@@ -3,6 +3,9 @@
 /// This file can go when nobody has data from before 2027.
 namespace world
 
+/// The kind that projects have now.
+const OLD_PROJECT: str = "chats/project"
+
 @derive(std.Json)
 struct OldRow { pub at: str, pub who: str, pub role: str }
 
@@ -36,7 +39,7 @@ fn first(root: str) -> Table needs { std.sys.Fs } fails { sql.Error, std.sys.IoE
     let known: Vec<str> = []
     for p in old.projects {
         known.push(p.id.clone())
-        t.put(Thing { id: p.id.clone(), kind: PROJECT.clone(), name: p.name.clone(), at: ROOT.clone() })
+        t.put(Thing { id: p.id.clone(), kind: OLD_PROJECT.clone(), name: p.name.clone(), at: ROOT.clone() })
     }
     for s in sessions { t.put(old_session(s, known)) }
     for r in old.rows { if t.get(plain(r.at)).is_some() { t.put_role(plain(r.at), r.who, r.role) } }

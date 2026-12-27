@@ -16,12 +16,12 @@ fn where_of(by: roam.Who) -> Vec<host.At> needs { World } fails { No } {
 }
 
 /// Answers for one entry of `host.core()`. Plugins may ask all of it.
-fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { No, host.Refused, std.sys.IoError } {
+fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } fails { No, host.Refused, std.sys.IoError } {
     match c.method {
         "check" => {
             let k = given<host.Check>(c)?
             let about = host.about_of("$root/run", k.plugin)
-            let said = look({ t => try t.let_through(about, k.call) })?
+            let said = look({ t => try t.let_through(k.plugin, about, k.call) })?
             std.json.encode(match said { .Ok(_) => host.No {}, .Err(e) => host.No { code: if e.code.is_empty() { "fit" } else { e.code.clone() }, message: e.message.clone() } })
         }
         "role" => {
@@ -55,9 +55,33 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sy
             b.from = host.sent_by(c, b.from)
             std.json.encode(begin_for(root, b)?)
         }
+        "make" => {
+            let m = given<host.MakeThing>(c)?
+            // A plugin is only itself, or passes on who asked it.
+            if m.by.kind == "plugin" || m.by.kind == "roam" { m.by = c.by.clone() }
+            std.json.encode(make(root, m)?)
+        }
+        "thing" => {
+            let o = given<host.OneThing>(c)?
+            std.json.encode((look({ t => try thing_for(t, o) })?)?)
+        }
+        "things" => {
+            let o = given<host.OneThing>(c)?
+            std.json.encode((look({ t => try things_for(t, o) })?)?)
+        }
         "change" => {
-            change_session(root, given<host.Change>(c)?)?
+            change_thing(root, given<host.Change>(c)?)?
             "null"
+        }
+        "pin" => {
+            let p = given<host.Pin>(c)?
+            host.pin_in(root, session(root, p.session)?.id, p.by.id, p.on)?
+            "null"
+        }
+        "people" => {
+            let p = given<host.AboutPeople>(c)?
+            let act = std.json.decode<Act>(if p.act.is_null() { "{}" } else { p.act.encode() }) catch { std.json.Bad { .. } => fail no("that does not fit") }
+            about_people(Asker { who: p.by.clone() }, p.what, act, now())?
         }
         "adjust" => {
             let a = given<host.Adjust>(c)?
@@ -97,7 +121,7 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sy
 }
 
 /// `root` is the data folder.
-pub layer Core(root: str): host.Plugin needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+pub layer Core(root: str): host.Plugin needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
     fn call(c: host.Call) -> str fails { host.Refused } {
         try { answer_core(root, c)? } catch {
             No { message, .. } => fail host.Refused { message }

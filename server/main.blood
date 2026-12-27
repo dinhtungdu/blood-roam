@@ -291,8 +291,29 @@ priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.
     }
 }
 
+/// Takes in what each plugin says of itself, whenever another one is live.
+priv fn learn_kinds(setup: Setup, mut known: str) needs { world.World, std.sys.Fs } {
+    let now = ""
+    for w in plugin.wanted(setup.data, setup.home) ?? [] { now.push("${w.label()}\n") }
+    if now == known { return }
+    let all = plugin.additions(setup.data, setup.home) ?? return
+    world.change<()>({ mut t => .Ok(t.learn(all)) }) ?? return
+    known = now
+}
+
+/// Has plugins do what is left to do for things that were archived, restored or deleted.
+priv fn do_steps(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
+    let later: std.Map<str, world.Later> = std.Map.new()
+    let known = ""
+    while !closing.load(.Acquire) {
+        learn_kinds(setup, mut known)
+        world.do_steps(setup.data, mut later)
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
 /// Answers what plugins ask of Roam itself.
-priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { world.World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
+priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Random, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
     provide { world.Core(data) } {
         world.serve_core(data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
     }
@@ -351,11 +372,12 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
             let session = if in_chat { host.session_of(at) } else { "" }
             let conversation = if in_chat { host.conversation_id(at) } else { "" }
             let asked = try {
-                let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: a.who.clone() }
+                let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, at: if at == world.ROOT { "" } else { host.session_of(at) }, by: a.who.clone() }
                 let name = req.param(0) ?? ""
                 c.version = roam.member(name).version
-                let about = host.about_of("$data/run", roam.member(name).plugin)
-                (world.look({ t => try t.let_through(about, c) })?)?
+                let to = roam.member(name).plugin
+                let about = host.about_of("$data/run", to)
+                (world.look({ t => try t.let_through(to, about, c) })?)?
                 let got = plugin.pass(data, setup.home, name, c, 60)?
                 if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
                     http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
@@ -531,11 +553,14 @@ pub fn main() -> u8 {
                 let kept = std.sys.Env.arg(1) is .Some(_)
                 let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let ended_all: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+                let kinds = ""
+                learn_kinds(setup, mut kinds)
                 let problem = scope {
                     let workers = fork { pool.run() }
                     let keeper = fork { plugin.keep(data, home, closing) }
                     let roam = fork { if kept { listen_for_end(handle) } }
                     let agents = fork { keep_agents(setup, closing) }
+                    let steps = fork { do_steps(setup, closing) }
                     let core = fork { let_plugins_ask(data, ended_all) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
@@ -553,6 +578,7 @@ pub fn main() -> u8 {
                     workers.join_ok()
                     closing.store(true, .Release)
                     keeper.join_ok()
+                    steps.join_ok()
                     // Plugins can ask for as long as one runs.
                     ended_all.store(true, .Release)
                     core.join_ok()

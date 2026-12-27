@@ -46,7 +46,7 @@ fn me(t: Table, a: Asker) -> roam.Me {
     let role = t.role(a.key(), ROOT)
     let out = roam.Me { id: a.who.id.clone(), name: a.who.name.clone(), owner: a.who.id == OWNER, role: word(role) }
     for s in t.book.sign_ins { if s.person == a.who.id { out.browsers.push(roam.Browser { id: s.id.clone(), label: s.label.clone(), used: s.used, here: s.id == a.sign_in }) } }
-    let all = t.of_kind(PROJECT)
+    let all = t.places()
     all.reverse()
     for p in all {
         let has = t.role(a.key(), p.id)
@@ -114,11 +114,6 @@ fn change_people(mut t: Table, a: Asker, what: str, d: Act, secret: str, now: i6
             }
         }
         return "null"
-    }
-    if what == "project" {
-        let at = if d.at.is_empty() { ROOT.clone() } else { d.at.clone() }
-        t.need(a.who, at, "editor")?
-        return std.json.encode(t.add(PROJECT, d.name, at, a.who, now, "")?.id)
     }
     if what == "group" || what == "ungroup" || what == "member" {
         t.need(a.who, ROOT, "admin")?

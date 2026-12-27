@@ -95,7 +95,7 @@ priv fn plain_values(all: [Value]) -> Vec<Value> {
 pub fn contract(about: About) -> Contract {
     let out = Contract { version: about.version, events: plain_values(about.events), offers: plain_values(about.offers) }
     for m in about.methods {
-        if m.until == 0 { out.methods.push(Method { name: m.name.clone(), takes: plain(m.takes), answers: plain(m.answers), people: m.people.clone(), agents: m.agents.clone(), at: m.at.clone() }) }
+        if m.until == 0 { out.methods.push(Method { name: m.name.clone(), takes: plain(m.takes), answers: plain(m.answers), people: m.people.clone(), agents: m.agents.clone(), at: m.at.clone(), kind: m.kind.clone() }) }
     }
     out.methods.sort_by({ a, b => a.name.cmp(b.name) })
     out.fingerprint = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(out)))[0..8])

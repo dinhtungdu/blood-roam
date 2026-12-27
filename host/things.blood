@@ -1,0 +1,114 @@
+/// Things: what a plugin has of a kind that `kinds` in its `about()` names. Roam knows where each is, what it is called and who may do what with it.
+/// The plugin keeps the rest by the thing's id, here in `things/ID.json` of its folder. That file goes by itself when the thing is deleted.
+namespace host
+
+/// What `Plugin.make` gets, before anyone sees the thing. `input` has the shape that `takes` of the kind says.
+@derive(std.Json, roam.Shape)
+pub struct New { pub thing: str, pub kind: str, pub at: str, pub name: str, pub input: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {} }
+
+/// What `Plugin.step` gets. `what` is archive, restore or gone, and `kind` "PLUGIN/KIND".
+@derive(std.Json, roam.Shape)
+pub struct Step { pub what: str, pub thing: str, pub kind: str }
+
+priv fn file_of_thing(id: str) -> str { "things/$id" }
+
+/// What is kept of a thing, or `start` when nothing is yet.
+pub fn thing<T: std.Json>(id: str, move start: T) -> T needs { std.sys.Fs } {
+    if !is_id(id) { return start }
+    std.json.decode<T>(std.sys.Fs.read_text("${file_of_thing(id)}.json") ?? "") ?? start
+}
+
+/// Keeps it, in one step. Open pages that read from the plugin ask again.
+pub fn save_thing<T: std.Json>(id: str, value: T) needs { std.sys.Fs } fails { Refused } {
+    if !is_id(id) { fail Refused { message: "there is no thing $id" } }
+    std.sys.Fs.make_dir_all("things") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+    save(file_of_thing(id), value)?
+}
+
+/// Changes what is kept of a thing. One change at a time, so none is lost.
+pub fn change_thing<T: std.Json>(id: str, move start: T, body: (mut T) -> ()) needs { std.sys.Fs } fails { Refused } {
+    let fd: std.os.Fd = std.sys.Fs.open("things.lock", .Append) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+    // Closing it lets the next one in.
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+    let path = "${file_of_thing(id)}.json"
+    let now = start
+    if is_id(id) && (std.sys.Fs.exists(path) ?? false) {
+        now = std.json.decode<T>(std.sys.Fs.read_text(path) ?? "") catch { std.json.Bad { .. } => fail Refused { message: "what is kept of $id can't be read" } }
+    }
+    body(mut now)
+    save_thing(id, now)?
+}
+
+/// The methods that make things, which every plugin with kinds has.
+priv fn makers(about: roam.About) -> Vec<roam.Method> {
+    let out: Vec<roam.Method> = []
+    for k in about.kinds {
+        let shape = if k.takes.is_null() { roam.shape<ToMakeEmpty>() } else {
+            // The input of the kind is one field more.
+            std.json.Value.parse(roam.shape<ToMakeEmpty>().encode().replace("\"required\":[\"name\"]", "\"required\":[\"name\",\"input\"]").replace("\"properties\":{", "\"properties\":{\"input\":${k.takes.encode()},")) ?? std.json.Value.Null
+        }
+        let people = if k.make == "nobody" { "" } else { k.make.clone() }
+        out.push(roam.Method { name: k.maker(), takes: shape, answers: roam.shape<str>(), people, agents: if k.tool.is_empty() || people.is_empty() { "" } else if k.sets { "admin" } else { people.clone() }, at: "input", tool: k.tool.clone(), people_only: if k.tool.is_empty() { "nothing says what agents would make it for" } else { "" } })
+    }
+    out
+}
+
+@derive(std.Json, roam.Shape)
+struct ToMakeEmpty {
+    pub name: str
+    /// The place it goes to: "roam", or the id of a project or a chat. Without it, where this is asked.
+    pub at: str = ""
+}
+
+/// What Roam itself asks a plugin about its things. None for any other call.
+fn answer_roam(c: Call) -> Option<str> needs { Plugin, std.sys.Fs } fails { Refused } {
+    if c.by.kind != "roam" { return .None }
+    if c.method == "thing/make" {
+        Plugin.make(std.json.decode<New>(c.input) catch { std.json.Bad { .. } => fail Refused { message: "that is no thing" } })?
+        return .Some("null")
+    }
+    if c.method != "thing/step" { return .None }
+    let s = std.json.decode<Step>(c.input) catch { std.json.Bad { .. } => fail Refused { message: "that is no step" } }
+    Plugin.step(s)?
+    if s.what == "gone" && is_id(s.thing) && (std.sys.Fs.exists("${file_of_thing(s.thing)}.json") ?? false) {
+        std.sys.Fs.remove("${file_of_thing(s.thing)}.json") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+        tell()
+    }
+    .Some("null")
+}
+
+/// A call of `make-KIND`, which goes on to Roam in the name of whoever made it. None for any other.
+fn answer_maker(plugin: str, about: roam.About, c: Call) -> Option<str> needs { Reach } fails { Refused } {
+    for k in about.kinds { if c.method == k.maker() {
+        let d = std.json.Value.parse(c.input) ?? std.json.Value.Null
+        let at = (d.get("at") ?? std.json.Value.Null).as_str() ?? ""
+        let new = MakeThing { kind: "$plugin/${k.name}", name: (d.get("name") ?? std.json.Value.Null).as_str() ?? "", at: if at.is_empty() { c.from() } else { at }, input: d.get("input") ?? std.json.Value.Null, by: c.by.clone() }
+        return .Some(of_roam("make", std.json.encode(new))?)
+    } }
+    .None
+}
+
+/// Makes a thing of this plugin, as itself or for someone, and answers its id. For a kind that nobody else may make, and for what comes from elsewhere.
+pub fn make_thing(kind: str, name: str, at: str, input: str) -> str needs { Reach } fails { Refused } {
+    let given = std.json.Value.parse(input) ?? std.json.Value.Null
+    asked<str>("make", std.json.encode(MakeThing { kind: "${myself().id}/$kind", name: name.clone(), at: at.clone(), input: given, by: myself() }))?
+}
+
+test "the method that makes a thing takes what the kind needs" {
+    let all = makers(roam.About { kinds: [roam.Kind { name: "plain" }, roam.Kind { name: "page", takes: roam.shape<Step>(), tool: "Make a page.", sets: true }, roam.Kind { name: "seed", make: "nobody" }] })
+    assert all[0].name == "make-plain" && all[0].people == "editor" && all[0].agents.is_empty() && !all[0].people_only.is_empty()
+    assert all[1].agents == "admin" && all[2].people.is_empty()
+    assert roam.misfit(all[0].takes, std.json.Value.parse("{\"name\":\"a\"}") ?? .Null).is_empty()
+    assert !roam.misfit(all[1].takes, std.json.Value.parse("{\"name\":\"a\"}") ?? .Null).is_empty() && roam.misfit(all[1].takes, std.json.Value.parse("{\"name\":\"a\",\"input\":{\"what\":\"a\",\"thing\":\"1\",\"kind\":\"k\"}}") ?? .Null).is_empty()
+}
+
+test "what is kept of a thing goes with it" {
+    provide { std.sys.MemFs } {
+        change_thing<Vec<u64>>("7", [], { mut all => all.push(1) })?
+        change_thing<Vec<u64>>("7", [], { mut all => all.push(2) })?
+        assert thing<Vec<u64>>("7", []).len() == 2 && thing<Vec<u64>>("8", [5]).len() == 1
+        let outside: Option<()> = try save_thing("../x", 1u64)
+        assert outside.is_none()
+    }
+}

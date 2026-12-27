@@ -13,6 +13,7 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
 | `plugin apply NAME` | builds it and puts it live, and names the tools you have now. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
+| `plugin update NAME` | has a plugin that was made for an older Roam built with today's libraries. Only when it needs something new from them |
 | `plugin ask NAME METHOD JSON` | asks the running server side and prints the answer. From your shell it asks as you, with the role of this chat's agents, and from a person's as the owner. JSON can be left out |
 
 Before you say that it works, try it with its tools: do what the person would do, then read back what the page would show. `plugin ask` does the same for a method you have no tool for. That also goes for what
@@ -32,6 +33,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something more in a chat's menu | a part in `chat.menu` |
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
+| something people make several of, each with a name, a place and roles of its own: documents, boards, lists | a kind of thing on the server side |
 | one app to react to another | `follows` or `hears` on the server side |
 | an app with a lot of data, or one to search in | tables on the server side |
 | something that takes long, with its progress on the page | a job on the server side |
@@ -315,7 +317,7 @@ fn about() -> roam.About {
   Empty means none of them, and then only other plugins and Roam ask it. For what changes what agents may do or are told, use `editor` for people and `admin` for agents.
 - **Whatever people may ask, give agents too**, with a role in `agents` and words in `tool`, also for reading what the page shows. Leave it out only when a person has to do it, and say why in `people_only`: an agent that tries reads the reason.
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
-  the field `at` of the input names: "roam", or the id of a project or a session. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
+  the field `at` of the input names: "roam", or the id of a project or a session. `kind: "page"` is for a method about one thing of that kind. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. For the plugin `acme.reading-list` it is `acme__reading_list__add`, with at most 64 letters. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
   With `main: true` only the agent that people write to gets it, and not the ones that were started next to it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
@@ -336,6 +338,38 @@ gives way to the version before it. What it writes to stderr is in `run/NAME.log
 
 **A program that must outlive all this**, as a terminal's shell does, needs a process of its own: start it `detached`, let it answer with `host.serve_until`, and ask it with `host.ask`.
 `plugins/terminals/server` shows how.
+
+### Things
+
+A thing is something of a kind that people make several of: a document, a board, a list. It has an id, a name, and a place: all of Roam, a project or a chat. Roam does the renaming, moving, sharing, archiving and deleting,
+for people and for you, with the tools of `things`. The plugin only names the kind and keeps what is in it:
+
+```blood
+@derive(std.Json, roam.Shape)
+struct Page { pub text: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Which { pub thing: str }
+
+fn about() -> roam.About {
+    roam.About { kinds: [roam.Kind { name: "page", tool: "Make a page." }], methods: [
+        roam.Method { name: "read", takes: roam.shape<Which>(), answers: roam.shape<Page>(), people: "viewer", agents: "viewer", kind: "page", tool: "Read a page." }
+    ] }
+}
+```
+
+- The plugin `notes` has the method `make-page` with that, and you the tool `notes__make_page`. It takes a `name`, and as `at` the place, which is where it is asked when it is left out. It answers the id.
+- A method with `kind: "page"` gets the id in the field `thing`. Roam checks that it is a page and what the role on it allows. A page in a project can be used in all chats there: people of such a chat can read and write it,
+  and only who has a role in the project can rename or move it.
+- `host.thing(id, Page {})` reads what you keep of a thing, or answers the second one when there is nothing yet. `host.change_thing(id, Page {}, { mut p => p.text = text.clone() })?` changes it, one change at a time. Call that in a named `fn`,
+  not right in the layer. `host.save_thing(id, page)?` writes it whole. All of it is in `things/ID.json` and goes with the thing.
+- `host.things_in(c, at)?` lists what is right in a place, as far as who asks can see it. A `kind` in there is "notes/page".
+- `takes: roam.shape<Page>()` in the kind asks for more than a name, in the field `input`. Write `fn make(n: host.New) fails { host.Refused }` in the layer to keep it, or to refuse. Nobody sees the thing before that worked.
+- `sets: true` is for a kind that says how agents in a place work. They need the role admin to make or change one. `one: true` allows one in a place. `place: true` lets it hold things and other places, and with `leaf: true` only things.
+- `make: "participant"` lets more people make one, and `make: "nobody"` leaves it to the plugin, with `host.make_thing`. Without words in `tool` agents can't make one.
+
+**When one is archived, restored or deleted**, write `fn step(s: host.Step) fails { host.Refused }` in the layer for anything of your own that has to follow, such as a program to end. `s.what` is archive, restore or gone.
+If it fails it is tried again until it worked, also after a crash or while your plugin wasn't running, so doing it twice must do no harm. `steps: ["roam/session"]` in `about()` has it told of chats too, or of another plugin's kind.
 
 ### Tables
 
@@ -479,7 +513,7 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
 - Stop in the chat doesn't stop the ones it started. `host.stop_conversation(id)?` does.
 - `host.say(id, text)?` sends it a message, under your plugin's name. `host.add(id, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.conversation_now(id)?` says how it does, with its last reply.
   `host.session(id)?` has the session's title and folder, `host.change(host.Change { session, what, value })?` renames, archives, moves or deletes one, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
-- `hears: ["roam@1/deleted"]` is told the id of a session that is gone, for what your plugin keeps of it.
+- `steps: ["roam/session"]` in `about()` has your plugin's `step` told of a session that was archived, restored or deleted, for what it keeps of it. See "Things" below.
 - `hears: ["roam@1/settled"]` is told of every conversation that has nothing left to do, with a `host.ConversationNow` as the value.
 
 A plugin can also put something of its own in a chat: `host.add(c.conversation, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
@@ -523,7 +557,8 @@ roam.About { version: 3, methods: [
 4. `oldest: 3` ends all that was before version 3.
 
 Whoever can't be answered any more gets a refusal that names the plugin, the method and both versions, and never a wrong value. It works again by itself once a version that fits is live.
-What Roam itself gives plugins, such as `roam.Session`, follows the same rules, so plugins that were built with an older Roam go on working. `host/core.blood` has all of it.
+What Roam itself gives plugins, such as `roam.Session`, follows the same rules, so plugins that were built with an older Roam go on working.
+Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
 Only the shapes are looked at. When a field keeps its shape but means something else, give it another name.
 
 ### A place for other plugins

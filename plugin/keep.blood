@@ -12,6 +12,9 @@ const PROVEN_MS: i64 = 10_000
 /// A server side that should run.
 pub struct Wanted { name: str, version: str, program: str }
 
+/// Says which code it is, so that a change shows.
+pub fn Wanted.label(w: Wanted) -> str { "${w.name} ${w.version}" }
+
 struct Running { name: str, version: str, child: std.sys.IoChild, started: i64, up: bool, ending: i64 }
 
 /// How a plugin's program did lately.

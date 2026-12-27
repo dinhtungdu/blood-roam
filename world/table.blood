@@ -15,7 +15,6 @@ fn no(message: str) -> No { No { message: message.clone() } }
 /// The kinds that Roam itself has.
 pub const ROAM: str = "roam/roam"
 pub const SESSION: str = "roam/session"
-pub const PROJECT: str = "chats/project"
 
 /// `at` is the place it is in, empty only for all of Roam. A private one lets no role in from further up, except admin.
 /// `archived` is the time of the archive that took it, 0 when none did. All that one archive took has the same time, so a restore finds it again.
@@ -33,6 +32,10 @@ pub struct Thing {
     pub state: str = ""
 }
 
+/// Something that a plugin still has to do, or `roam` itself. It is written down in the commit that is the reason for it, and goes once it was done.
+@derive(sql.Row)
+pub struct ToDo { pub id: i64, pub plugin: str, pub what: str, pub thing: str, pub kind: str }
+
 pub struct Table {
     priv things: Map<str, Thing> = Map.new()
     /// What is right in a place, by the place.
@@ -40,12 +43,19 @@ pub struct Table {
     /// The roles that are given right there, by the place or thing.
     priv roles: Map<str, Vec<Row>> = Map.new()
     pub book: Book = new_book()
+    /// By their numbers, the oldest first.
+    priv steps: std.OrderedMap<i64, ToDo> = std.OrderedMap.new()
+    priv last_step: i64 = 0
+    /// What the plugins of today say of their kinds, by full name, and which plugins have steps for a kind. These two aren't written down.
+    priv kinds: Map<str, roam.Kind> = Map.new()
+    priv helpers: Map<str, Vec<str>> = Map.new()
     /// The highest id so far, so that none comes twice.
     priv last: i64 = 0
     /// What has to be written down: things and places whose roles changed, by their ids, and the book.
     priv dirty: Map<str, bool> = Map.new()
     priv dirty_roles: Map<str, bool> = Map.new()
     pub dirty_book: bool = false
+    priv dirty_steps: Map<i64, bool> = Map.new()
     /// Whether a change was refused half way. What is in memory is then read again.
     priv refused: bool = false
 }
@@ -130,6 +140,91 @@ fn Table.below(t: Table, id: str) -> Vec<str> {
     out
 }
 
+/// Takes in what the plugins say of themselves.
+pub fn Table.learn(mut t: Table, all: [(str, roam.About)]) {
+    t.kinds = Map.new()
+    t.helpers = Map.new()
+    for pair in all {
+        let (name, about) = pair
+        for k in about.kinds { t.kinds.insert("$name/${k.name}", k.clone()) }
+        for kind in about.steps {
+            let who = t.helpers.lookup(kind) ?? []
+            who.push(name.clone())
+            t.helpers.insert(kind.clone(), who)
+        }
+    }
+}
+
+/// A kind, as its plugin says it today. One whose plugin is gone holds nothing and is otherwise as any.
+pub fn Table.kind_of(t: Table, kind: str) -> roam.Kind {
+    if kind == ROAM { return roam.Kind { name: "roam", title: "Roam", place: true, make: "nobody" } }
+    if kind == SESSION { return roam.Kind { name: "session", title: "Chat", place: true, leaf: true, make: "nobody" } }
+    t.kinds.lookup(kind) ?? roam.Kind { name: kind.split("/").get_cloned(1) ?? kind.clone(), make: "nobody" }
+}
+
+/// All places but sessions and all of Roam, the newest first.
+pub fn Table.places(t: Table) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for one in t.things.values_view() { if one.state.is_empty() && one.kind != ROAM && one.kind != SESSION && t.kind_of(one.kind).place { out.push(one.clone()) } }
+    out.sort_by({ a, b => (std.num.parse_i64(b.id) ?? 0).cmp(std.num.parse_i64(a.id) ?? 0) })
+    out
+}
+
+/// Why something of a kind can't be in a place, or nothing.
+fn Table.no_room(t: Table, kind: str, place: Thing, besides: str) -> str {
+    let holder = t.kind_of(place.kind)
+    let k = t.kind_of(kind)
+    if !holder.place { return "Nothing can be in \"${place.name}\"." }
+    if k.place && holder.leaf { return "No place can be in \"${place.name}\"." }
+    if place.archived > 0 { return "\"${place.name}\" is in the archive. It has to be restored first." }
+    if k.one { for x in t.inside.lookup(place.id) ?? [] { if x != besides { if t.things.lookup(x) is .Some(one) { if one.kind == kind && one.archived == 0 { return "This place already has one: \"${one.name}\"." } } } } }
+    ""
+}
+
+// ---- What plugins still have to do
+
+/// Writes down that something was done with a thing, for its own plugin and those that help with its kind.
+fn Table.plan(mut t: Table, what: str, one: Thing, except: str) {
+    let who = [one.kind.split("/").get_cloned(0) ?? ""].to_vec()
+    for name in t.helpers.lookup(one.kind) ?? [] { if !who.contains(name) { who.push(name.clone()) } }
+    for name in who {
+        if name.is_empty() || name == except { continue }
+        t.last_step += 1
+        t.put_step(ToDo { id: t.last_step, plugin: name.clone(), what: what.clone(), thing: one.id.clone(), kind: one.kind.clone() })
+    }
+}
+
+fn Table.put_step(mut t: Table, s: ToDo) {
+    if s.id > t.last_step { t.last_step = s.id }
+    t.steps.insert(s.id, s.clone())
+    t.dirty_steps.insert(s.id, true)
+}
+
+/// The first step of each plugin that has one to do.
+pub fn Table.next_steps(t: Table) -> Vec<ToDo> {
+    let out: Vec<ToDo> = []
+    let seen: Vec<str> = []
+    t.steps.for_each({ _id, s => if !seen.contains(s.plugin) {
+        seen.push(s.plugin.clone())
+        out.push(s.clone())
+    } })
+    out
+}
+
+/// Whether what a step is about is still so. An archive that was taken back in the meantime is nothing to tell.
+pub fn Table.holds(t: Table, s: ToDo) -> bool {
+    match s.what {
+        "archive" => (t.get(s.thing).map({ move x => x.archived }) ?? 1) > 0
+        "restore" => (t.get(s.thing).map({ move x => x.archived }) ?? 1) == 0
+        _ => true
+    }
+}
+
+pub fn Table.did(mut t: Table, id: i64) {
+    let _ = t.steps.remove(id)
+    t.dirty_steps.insert(id, true)
+}
+
 /// All of one kind, the newest first.
 pub fn Table.of_kind(t: Table, kind: str) -> Vec<Thing> {
     let out: Vec<Thing> = []
@@ -170,7 +265,7 @@ pub fn Table.role_of(t: Table, by: roam.Who, at: str) -> str {
 /// Whether someone may make a chat in any place.
 pub fn Table.may_make(t: Table, by: roam.Who) -> bool {
     if roam.may(t.role_of(by, ROOT), "editor") { return true }
-    for p in t.of_kind(PROJECT) { if roam.may(t.role_of(by, p.id), "editor") { return true } }
+    for p in t.places() { if roam.may(t.role_of(by, p.id), "editor") { return true } }
     false
 }
 
@@ -237,8 +332,8 @@ fn Table.known(t: Table, id: str) -> Thing fails { No } {
 /// Adds something, or, with a `state`, what is still being made. Whoever makes it manages it. Agents get no role for that, as in Pi.
 pub fn Table.add(mut t: Table, kind: str, name: str, at: str, by: roam.Who, now: i64, state: str) -> Thing fails { No } {
     let place = t.get(at) ?? fail no("There is no place $at.")
-    if !(place.kind == ROAM || place.kind == PROJECT) { fail no("Nothing can be made in there.") }
-    if place.archived > 0 { fail no("\"${place.name}\" is in the archive. It has to be restored first.") }
+    let why = t.no_room(kind, place, "")
+    if !why.is_empty() { fail no(why) }
     let one = Thing { id: t.new_id(now), kind: kind.clone(), name: name_from(name)?, at: at.clone(), made: now, by: if by.kind == "person" { by.id.clone() } else { "" }, state: state.clone() }
     t.put(one)
     // The owner is admin of everything already.
@@ -253,9 +348,21 @@ pub fn Table.finish(mut t: Table, id: str) {
     t.put(one)
 }
 
+/// The role that changes or moves something. What configures a place tells its agents what to do, so for them it is admin, as in Pi.
+fn Table.least(t: Table, by: roam.Who, one: Thing) -> str { if by.kind == "agent" && t.kind_of(one.kind).sets { "admin" } else { "editor" } }
+
+/// Checks whether someone may make a thing of a kind in a place.
+pub fn Table.need_make(t: Table, by: roam.Who, kind: str, at: str) fails { No } {
+    let k = t.kinds.lookup(kind) ?? fail no("There is no kind of thing called $kind.")
+    let plugin = kind.split("/").get_cloned(0) ?? ""
+    if by.kind == "roam" || by.kind == "plugin" && by.id == plugin { return }
+    if k.make == "nobody" || by.kind == "agent" && k.tool.is_empty() { fail No { code: "role", message: "Only the plugin $plugin makes these." } }
+    t.need(by, at, if by.kind == "agent" && k.sets { "admin" } else { k.make })?
+}
+
 pub fn Table.rename(mut t: Table, by: roam.Who, id: str, name: str) fails { No } {
     let one = t.known(id)?
-    t.need(by, one.id, "editor")?
+    t.need(by, one.id, t.least(by, one))?
     one.name = name_from(name)?
     t.put(one)
 }
@@ -263,14 +370,14 @@ pub fn Table.rename(mut t: Table, by: roam.Who, id: str, name: str) fails { No }
 /// Whether someone may take a thing away from where it is: an editor of the place around it, or a person who manages the thing itself.
 /// A session's agents are editors of it, which isn't enough.
 pub fn Table.may_take(t: Table, by: roam.Who, one: Thing) -> bool {
-    !one.at.is_empty() && (roam.may(t.role_of(by, one.at), "editor") || by.kind == "person" && roam.may(t.role_of(by, one.id), "admin"))
+    !one.at.is_empty() && (roam.may(t.role_of(by, one.at), t.least(by, one)) || by.kind == "person" && roam.may(t.role_of(by, one.id), "admin"))
 }
 
 fn Table.need_take(t: Table, by: roam.Who, one: Thing) fails { No } {
     if t.may_take(by, one) { return }
     if one.at.is_empty() { fail no("All of Roam stays where it is.") }
     if t.role_of(by, one.id) == "none" { fail lacks(by, "none", one.id, "editor") }
-    fail lacks(by, "viewer", one.at, "editor")
+    fail lacks(by, "viewer", one.at, t.least(by, one))
 }
 
 /// Moves something with all that is in it. That changes who sees it, so only who may share it can do it.
@@ -279,11 +386,11 @@ pub fn Table.move_to(mut t: Table, by: roam.Who, id: str, to: str) fails { No } 
     if one.at.is_empty() { fail no("All of Roam stays where it is.") }
     t.need(by, one.id, "admin")?
     let place = t.get(to) ?? fail No { code: "none", message: "There is no such place that you can see." }
-    t.need(by, place.id, "editor")?
-    if !(place.kind == ROAM || place.kind == PROJECT) { fail no("Nothing can be put in there.") }
+    t.need(by, place.id, t.least(by, one))?
     if t.path(to).contains(one.id) { fail no("A place can't go into itself.") }
-    if place.archived > 0 { fail no("\"${place.name}\" is in the archive. It has to be restored first.") }
     if one.archived > 0 { fail no("\"${one.name}\" is in the archive. It has to be restored first.") }
+    let why = t.no_room(one.kind, place, one.id)
+    if !why.is_empty() { fail no(why) }
     if one.at == to { return }
     one.at = to.clone()
     t.put(one)
@@ -292,8 +399,12 @@ pub fn Table.move_to(mut t: Table, by: roam.Who, id: str, to: str) fails { No } 
 /// Puts something away with all that is in it. Answers what it took.
 pub fn Table.archive(mut t: Table, by: roam.Who, id: str, now: i64) -> Vec<Thing> fails { No } {
     let one = t.known(id)?
-    // The agents of a session can put it away once they are done in it.
-    if !(by.kind == "agent" && by.id == one.id) { t.need_take(by, one)? }
+    // The agents of a session can put it away once they are done in it. They still finish their answer, so they aren't ended here.
+    let own = by.kind == "agent" && by.id == one.id
+    if !own {
+        t.need_take(by, one)?
+        if by.kind == "agent" && t.path(by.id).contains(one.id) { fail no("An agent can't archive the place its own chat is in.") }
+    }
     if one.at.is_empty() { fail no("All of Roam stays where it is.") }
     let out: Vec<Thing> = []
     if one.archived > 0 { return out }
@@ -305,6 +416,7 @@ pub fn Table.archive(mut t: Table, by: roam.Who, id: str, now: i64) -> Vec<Thing
         if thing.archived > 0 { continue }
         thing.archived = time
         t.put(thing)
+        t.plan("archive", thing, if own { "roam" } else { "" })
         out.push(thing)
     }
     out
@@ -316,13 +428,14 @@ pub fn Table.restore(mut t: Table, by: roam.Who, id: str) -> Vec<Thing> fails { 
     t.need_take(by, one)?
     let out: Vec<Thing> = []
     if one.archived == 0 { return out }
-    if t.get(one.at) is .Some(around) { if around.archived > 0 { fail no("It is in \"${around.name}\", which is in the archive. Restore that first.") } }
+    if t.get(one.at) is .Some(around) { if around.archived > 0 { fail no("It was in \"${around.name}\", which is in the archive. Restore that first.") } }
     let time = one.archived
     for x in t.below(one.id) {
         let thing = t.get(x) ?? continue
         if thing.archived != time { continue }
         thing.archived = 0
         t.put(thing)
+        t.plan("restore", thing, "")
         out.push(thing)
     }
     out
@@ -347,7 +460,10 @@ fn Table.sweep(mut t: Table, id: str) -> Vec<Thing> {
     while i > 0 {
         i -= 1
         let x = all[i].clone()
-        if t.things.lookup(x) is .Some(thing) { out.push(thing.clone()) }
+        if t.things.lookup(x) is .Some(thing) {
+            t.plan("gone", thing, "")
+            out.push(thing.clone())
+        }
         t.drop(x)
         if t.roles.remove(x).is_some() { t.dirty_roles.insert(x.clone(), true) }
         t.forget("agent/$x")
@@ -381,6 +497,9 @@ pub fn Table.remove_person(mut t: Table, person: str) fails { No } {
 
 // ---- Tests
 
+/// The kind of project that the examples have.
+const PROJECT: str = "chats/project"
+
 fn person(id: str) -> roam.Who { roam.Who { kind: "person", id: id.clone() } }
 fn agents(session: str) -> roam.Who { roam.Who { kind: "agent", id: session.clone() } }
 
@@ -390,6 +509,7 @@ fn refused<T>(r: Result<T, No>) -> bool { r is .Err(_) }
 /// All of Roam with the project 10 in it, the project 20 in that, the session 30 in 20, and the session 40 on its own.
 fn example() -> Table fails { No } {
     let t = new_table()
+    t.learn([("chats", roam.About { kinds: [roam.Kind { name: "project", place: true, tool: "Make a project." }] }), ("notes", roam.About { kinds: [roam.Kind { name: "page", tool: "Make a page." }, roam.Kind { name: "rules", sets: true, one: true, tool: "Make rules." }] }), ("shells", roam.About { steps: ["roam/session"] })])
     let me = person(OWNER)
     let _ = t.add(PROJECT, "Shop", ROOT, me, 10, "")?
     let _ = t.add(PROJECT, "Till", "10", me, 20, "")?
@@ -463,4 +583,41 @@ test "what is still being made isn't there for anyone" {
     assert t.get(one.id).is_none() && t.path(one.id).is_empty() && t.role("person/5", one.id) == NONE && t.of_kind(SESSION).len() == 2
     t.finish(one.id)
     assert t.role("person/5", one.id) == ADMIN && t.of_kind(SESSION)[0].id == one.id && t.role("person/5", "10") == NONE
+}
+
+test "content can be in a chat, a place can't, and of some kinds there is one" {
+    let t = example()?
+    let me = person(OWNER)
+    let page = t.add("notes/page", "Plan", "30", me, 70, "")?
+    assert t.path(page.id) == ["70", "30", "20", "10", "roam"] && refused(try t.add(PROJECT, "P", "30", me, 71, "")) && refused(try t.add("notes/page", "x", page.id, me, 71, ""))
+    let _ = t.add("notes/rules", "Rules", "10", me, 72, "")?
+    assert refused(try t.add("notes/rules", "More", "10", me, 73, ""))
+    let other = t.add("notes/rules", "More", "20", me, 74, "")?
+    assert refused(try t.move_to(me, other.id, "10"))
+    t.move_to(me, page.id, "10")?
+    // What configures a place needs more from agents than from people.
+    t.set_role("10", "agent/40", "editor")?
+    t.set_role("10", "person/5", "editor")?
+    assert refused(try t.need_make(agents("40"), "notes/rules", "10")) && !refused(try t.need_make(person("5"), "notes/rules", "10")) && !refused(try t.need_make(agents("40"), "notes/page", "10"))
+    assert refused(try t.rename(agents("40"), other.id, "x")) && !refused(try t.rename(agents("40"), page.id, "x")) && refused(try t.delete(agents("40"), other.id))
+}
+
+test "every plugin that has to do something about it gets a step, until it did it" {
+    let t = example()?
+    let me = person(OWNER)
+    let _ = t.add("notes/page", "Plan", "30", me, 70, "")?
+    let _ = t.archive(me, "20", 100)?
+    let said: Vec<str> = []
+    for s in t.steps.values() { said.push("${s.plugin} ${s.what} ${s.thing}") }
+    assert std.text.join(said, ", ") == "chats archive 20, roam archive 30, shells archive 30, notes archive 70"
+    let first = t.next_steps()
+    assert first.len() == 4 && t.holds(first[0])
+    let _ = t.restore(me, "20")?
+    assert !t.holds(first[0]) && t.next_steps()[0].what == "archive"
+    t.did(first[0].id)
+    assert t.next_steps().len() == 4 && t.steps.values()[0].plugin == "roam"
+    // The agents of a chat go on until their answer ends.
+    let before = t.steps.len()
+    let _ = t.archive(agents("40"), "40", 200)?
+    assert t.steps.len() == before + 1 && refused(try t.archive(agents("30"), "10", 300))
 }

@@ -1,6 +1,6 @@
 /// The menu of a chat: what can be done with it, from its name in the bar, its row in the sidebar or anywhere else.
 /// Whoever has a chat to offer it for tells this part: `roam/part` to "chats/menu" with the name `open` and the chat's id as the value.
-/// Every row in it is a method of the server side, so the agent has the same.
+/// Every row in it is a method of the plugin `things`, so the agent has the same. Only the pin is here.
 namespace chats.page
 
 /// `step` is what the menu shows: empty for the menu itself, then more, rename, move or delete. `from` is where it was opened: `title`, `row` or nothing.
@@ -12,13 +12,13 @@ struct Menu { pub id: str = "", pub step: str = "", pub from: str = "", pub prob
 struct Given { pub session: str }
 
 @derive(std.Json)
-struct Which { pub at: str }
+struct Which { pub thing: str }
 
 @derive(std.Json)
-struct Rename { pub at: str, pub name: str }
+struct Rename { pub thing: str, pub name: str }
 
 @derive(std.Json)
-struct Move { pub at: str, pub to: str }
+struct Move { pub thing: str, pub to: str }
 
 @derive(std.Json)
 struct Pin { pub at: str, pub on: bool }
@@ -45,7 +45,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     roam.Answer {}
 }
 
-fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: "chats/$to", args, then: then.clone() } }
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: if to == "pin" { "chats/pin" } else { "things@1/$to" }, args, then: then.clone() } }
 
 fn tell(part: str, name: str, value: str) -> roam.Call { roam.Call { to: "roam/part", args: roam.json(Tell { part: part.clone(), name: name.clone(), value: value.clone() }) } }
 
@@ -72,24 +72,24 @@ fn happened(h: roam.Happened, m: Menu, all: [roam.Session], place: roam.Place, n
         "rename" => if narrow { step(m, "rename") } else { end([tell(if m.from == "title" { "frame/title" } else { "sidebar/sessions" }, "rename", s.id)]) }
         "more" | "move" | "delete" => step(m, h.name)
         "pin" => end([call("pin", roam.json(Pin { at: s.id.clone(), on: !s.pinned }), "")])
-        "named" => end([call("rename", roam.json(Rename { at: s.id.clone(), name: h.fields.lookup("name") ?? "" }), "")])
-        "to" => end([call("move", roam.json(Move { at: s.id.clone(), to: h.value.clone() }), "")])
-        "restore" => end([call("restore", roam.json(Which { at: s.id.clone() }), "")])
+        "named" => end([call("rename", roam.json(Rename { thing: s.id.clone(), name: h.fields.lookup("name") ?? "" }), "")])
+        "to" => end([call("move", roam.json(Move { thing: s.id.clone(), to: h.value.clone() }), "")])
+        "restore" => end([call("restore", roam.json(Which { thing: s.id.clone() }), "")])
         // Also told from a row, which archives at one press.
         "archive" => {
-            let calls = [call("archive", roam.json(Which { at: s.id.clone() }), "archived ${s.id}")].to_vec()
+            let calls = [call("archive", roam.json(Which { thing: s.id.clone() }), "archived ${s.id}")].to_vec()
             if shown { calls.push(around) }
             end(calls)
         }
         "deleted" => {
-            let calls = [call("delete", roam.json(Which { at: s.id.clone() }), "")].to_vec()
+            let calls = [call("delete", roam.json(Which { thing: s.id.clone() }), "")].to_vec()
             if shown { calls.push(around) }
             end(calls)
         }
         _ => if h.name.starts_with("archived ") {
             if !h.ok { return roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: h.value.clone() }) }] } }
             let id = h.name["archived ".len()..h.name.len()].clone()
-            roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: "Archived", undo: .Some(roam.Call { to: "chats/restore", args: roam.json(Which { at: id }) }) }) }] }
+            roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: "Archived", undo: .Some(roam.Call { to: "things@1/restore", args: roam.json(Which { thing: id }) }) }) }] }
         } else { roam.state(Menu {}) }
     }
 }

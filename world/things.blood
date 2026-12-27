@@ -1,0 +1,128 @@
+/// What is done with things and places, and what plugins have to do for it.
+///
+/// Two programs can't share one commit. So a new thing is written down first as one that is being made, then its plugin begins what it keeps of it, and only then
+/// anyone sees it. What was done with one is written down together with a step for each plugin that has to know, and the server tries a step until it worked.
+namespace world
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn shown(t: Table, by: roam.Who, one: Thing) -> roam.Thing {
+    roam.Thing { id: one.id.clone(), kind: one.kind.clone(), name: one.name.clone(), at: one.at.clone(), role: t.role_of(by, one.id), made: one.made, archived: one.archived }
+}
+
+fn thing_for(t: Table, o: host.OneThing) -> roam.Thing fails { No } {
+    let one = t.known(o.thing)?
+    t.need(o.by, one.id, "viewer")?
+    shown(t, o.by, one)
+}
+
+fn things_for(t: Table, o: host.OneThing) -> Vec<roam.Thing> fails { No } {
+    t.need(o.by, o.thing, "viewer")?
+    let out: Vec<roam.Thing> = []
+    for one in t.within(host.session_of(o.thing)) {
+        let x = shown(t, o.by, one)
+        if x.role != "none" { out.push(x) }
+    }
+    out
+}
+
+/// Asks a plugin for its part of a thing.
+priv fn tell(root: str, plugin: str, method: str, input: str) needs { host.Reach } fails { host.Refused } {
+    let _ = host.ask("$root/run", plugin, host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "roam" } }, 60)?
+}
+
+/// Makes a thing for someone, and answers its id.
+fn make(root: str, m: host.MakeThing) -> str needs { World, host.Reach } fails { No } {
+    let at = host.session_of(m.at)
+    let time = now()
+    let one = change({ mut t => try {
+        t.need_make(m.by, m.kind, at)?
+        let takes = t.kind_of(m.kind).takes.clone()
+        let why = if takes.is_null() { "" } else { roam.misfit(takes, m.input) }
+        if !why.is_empty() { fail no("the input doesn't fit: $why") }
+        t.add(m.kind, m.name, at, m.by, time, "making")?
+    } })?
+    let new = host.New { thing: one.id.clone(), kind: one.kind.clone(), at: one.at.clone(), name: one.name.clone(), input: m.input.clone(), by: m.by.clone() }
+    let why = try {
+        tell(root, m.kind.split("/").get_cloned(0) ?? "", "thing/make", std.json.encode(new))?
+        ""
+    } catch { host.Refused { message } => if message.is_empty() { "it was refused" } else { message.clone() } }
+    if !why.is_empty() {
+        change<()>({ mut t => .Ok({ let _ = t.sweep(one.id) }) })?
+        fail no(why)
+    }
+    change<()>({ mut t => .Ok(t.finish(one.id)) })?
+    one.id.clone()
+}
+
+/// What the menu of a thing or place does.
+fn change_thing(root: str, c: host.Change) needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { No } {
+    let id = host.session_of(c.thing)
+    let time = now()
+    match c.what {
+        "rename" => change<()>({ mut t => try t.rename(c.by, id, c.value) })?
+        "move" => change<()>({ mut t => try t.move_to(c.by, id, host.session_of(c.value)) })?
+        "archive" => { let _ = change({ mut t => try t.archive(c.by, id, time) })? }
+        "restore" => { let _ = change({ mut t => try t.restore(c.by, id) })? }
+        "delete" => { let _ = change({ mut t => try t.delete(c.by, id) })? }
+        _ => fail no("there is no ${c.what}")
+    }
+    // Its agents are gone when this answers. If that fails, the server tries it again.
+    own_steps(root)
+}
+
+// ---- Steps
+
+/// Roam's own part: the agents and files of a session.
+priv fn do_own(root: str, s: ToDo) needs { host.Posix, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if s.kind != SESSION { return }
+    if s.what == "archive" { host.freeze_in(root, s.thing)? }
+    if s.what == "gone" { host.remove_in(root, s.thing)? }
+}
+
+priv fn finished(id: i64) needs { World } { change<()>({ mut t => .Ok(t.did(id)) }) ?? () }
+
+fn own_steps(root: str) needs { World, host.Posix, std.sys.Fs, std.sys.Process } {
+    loop {
+        let next: Option<(ToDo, bool)> = look({ t =>
+            let out: Option<(ToDo, bool)> = Option.None
+            for s in t.next_steps() { if s.plugin == "roam" { out = .Some((s.clone(), t.holds(s))) } }
+            out
+        }) ?? .None
+        let (s, holds) = next ?? return
+        if holds { do_own(root, s) catch { std.sys.IoError { .. } => return } }
+        finished(s.id)
+    }
+}
+
+/// When a plugin whose step failed is asked again, and how often it failed.
+pub struct Later { pub at: i64, pub fails: u64 }
+
+/// Does what is left to do, one step of each plugin after the other. The server calls it again and again. A plugin that isn't up keeps its steps until it is.
+pub fn do_steps(root: str, mut later: Map<str, Later>) needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
+    own_steps(root)
+    let next = look({ t =>
+        let out: Vec<(ToDo, bool)> = []
+        for s in t.next_steps() { out.push((s.clone(), t.holds(s))) }
+        out
+    }) ?? []
+    for pair in next {
+        let (s, holds) = pair
+        if s.plugin == "roam" || (later.lookup(s.plugin).map({ move l => l.at }) ?? 0) > now() { continue }
+        if holds {
+            if !(std.sys.Fs.exists("$root/run/${s.plugin}.sock") ?? false) { continue }
+            let why = try {
+                tell(root, s.plugin, "thing/step", std.json.encode(host.Step { what: s.what.clone(), thing: s.thing.clone(), kind: s.kind.clone() }))?
+                ""
+            } catch { host.Refused { message } => "$message " }
+            if !why.is_empty() {
+                let fails = (later.lookup(s.plugin).map({ move l => l.fails }) ?? 0) + 1
+                std.sys.Stdio.eprintln("${s.plugin} could not do its part of \"${s.what}\" for ${s.thing}: $why")
+                later.insert(s.plugin.clone(), Later { at: now() + (if fails > 6 { 60_000 } else { (500 << fails).to_i64() }), fails })
+                continue
+            }
+        }
+        let _ = later.remove(s.plugin)
+        finished(s.id)
+    }
+}

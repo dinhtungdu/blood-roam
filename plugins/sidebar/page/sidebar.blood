@@ -13,10 +13,10 @@ struct Hidden { pub hidden: bool = false }
 struct Making { pub open: bool = false, pub problem: str = "" }
 
 @derive(std.Json)
-struct Project { pub what: str, pub name: str }
+struct Project { pub at: str, pub name: str }
 
 @derive(std.Json)
-struct Rename { pub at: str, pub name: str }
+struct Rename { pub thing: str, pub name: str }
 
 @derive(std.Json)
 struct Tell { pub part: str, pub name: str, pub value: str = "" }
@@ -46,7 +46,7 @@ fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
     if a.part == "sidebar" { return roam.state(Hidden { hidden: h.name == "hide" }) }
     if a.part == "new" {
         if h.name == "open" { return roam.state(Making { open: true }) }
-        if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "roam/people", args: roam.json(Project { what: "project", name: h.fields.lookup("name") ?? "" }), then: "made" }] } }
+        if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "chats@1/make-project", args: roam.json(Project { at: "roam", name: h.fields.lookup("name") ?? "" }), then: "made" }] } }
         return roam.state(Making { open: h.name == "made" && !h.ok, problem: if h.ok { "" } else { h.value.clone() } })
     }
     let set = roam.from<Set>(a.state) ?? Set {}
@@ -72,7 +72,7 @@ fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
             set.renaming = ""
             let out = roam.state(set)
             let name = if h.name == "named" { h.fields.lookup("name") ?? "" } else { h.value.clone() }
-            for s in all { if s.id == id && !name.trim().is_empty() && name.trim() != s.title { out.calls = [roam.Call { to: "chats@1/rename", args: roam.json(Rename { at: id.clone(), name: name.clone() }) }] } }
+            for s in all { if s.id == id && !name.trim().is_empty() && name.trim() != s.title { out.calls = [roam.Call { to: "things@1/rename", args: roam.json(Rename { thing: id.clone(), name: name.clone() }) }] } }
             out
         }
         _ => {

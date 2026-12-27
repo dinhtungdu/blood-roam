@@ -6,6 +6,7 @@ plugin new NAME    make a plugin of your own
 plugin edit NAME   copy a built-in plugin, to change it
 plugin apply NAME  build it and put it live
 plugin undo NAME   stop using your version
+plugin update NAME build it with today's libraries, when it was made for older ones
 plugin ask NAME METHOD [JSON]   ask its server side, as the owner or, in the shell of an agent, as that agent
 """
 
@@ -85,11 +86,12 @@ pub fn main() -> u8 {
                     undo(root, name)?
                     "your $name is no longer in use. Its source is still in $root/plugins/$name"
                 }
+                "update" => update(root, name)?
                 "apply" => {
                     apply(root, home, name, now)?
                     if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, "$now")? }
                     let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$root/builds/$name/$now.about") ?? "") ?? roam.About {}
-                    "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}${note_methods(name, about)}${note_page(root, name)}"
+                    "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}${note_methods(name, about)}${note_older(root, name)}${note_page(root, name)}"
                 }
                 _ => fail Refused { message: USAGE.trim() }
             }

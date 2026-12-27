@@ -37,10 +37,23 @@ pub struct ToWho { pub by: roam.Who }
 @derive(std.Json, roam.Shape)
 pub struct At { pub at: str, pub role: str }
 
-/// What someone does with a session from its menu: `rename` (to `value`), `archive`, `freeze` (which also stops its agents until it is back), `restore`,
-/// `move` (to the place with the id `value`), `pin` and `unpin`, or `delete`. Roam checks whether `by` may.
+/// What someone does with a thing or place: `rename` (to `value`), `move` (to the place `value`), `archive`, `restore` or `delete`. Roam checks whether `by` may.
 @derive(std.Json, roam.Shape)
-pub struct Change { pub session: str, @roam.Shape(one_of: "rename,archive,freeze,restore,move,pin,unpin,delete") pub what: str, pub value: str = "", pub by: roam.Who = roam.Who {} }
+pub struct Change { pub thing: str, @roam.Shape(one_of: "rename,move,archive,restore,delete") pub what: str, pub value: str = "", pub by: roam.Who = roam.Who {} }
+
+/// A new thing. `kind` is "PLUGIN/KIND".
+@derive(std.Json, roam.Shape)
+pub struct MakeThing { pub kind: str, pub name: str, pub at: str, pub input: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {} }
+
+@derive(std.Json, roam.Shape)
+pub struct OneThing { pub by: roam.Who, pub thing: str }
+
+@derive(std.Json, roam.Shape)
+pub struct Pin { pub by: roam.Who, pub session: str, pub on: bool }
+
+/// Something about people and roles. `what` and `act` are as in the address `/api/people/WHAT`, and `world/people.blood` has them.
+@derive(std.Json, roam.Shape)
+pub struct AboutPeople { pub by: roam.Who, pub what: str, pub act: std.json.Value }
 
 /// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
 @derive(std.Json, roam.Shape)
@@ -80,7 +93,7 @@ fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Metho
 pub fn core() -> roam.About {
     let none = std.json.Value.Null
     let text = roam.shape<str>()
-    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }, roam.Value { name: "deleted", shape: text.clone() }], methods: [
+    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }], methods: [
         asks("check", roam.shape<Check>(), roam.shape<No>())
         asks("role", roam.shape<RoleOf>(), text.clone())
         asks("path", text.clone(), roam.shape<Vec<str>>())
@@ -93,7 +106,12 @@ pub fn core() -> roam.About {
         asks("choice", text.clone(), roam.shape<Choice>())
         asks("choose", roam.shape<ToChoose>(), none.clone())
         asks("begin", roam.shape<Begin>(), text.clone())
+        asks("make", roam.shape<MakeThing>(), text.clone())
+        asks("thing", roam.shape<OneThing>(), roam.shape<roam.Thing>())
+        asks("things", roam.shape<OneThing>(), roam.shape<Vec<roam.Thing>>())
         asks("change", roam.shape<Change>(), none.clone())
+        asks("pin", roam.shape<Pin>(), none.clone())
+        asks("people", roam.shape<AboutPeople>(), none.clone())
         asks("adjust", roam.shape<Adjust>(), none.clone())
         asks("tool-sets", text.clone(), roam.shape<Vec<ToolSet>>())
         asks("say", roam.shape<Say>(), none.clone())
@@ -143,6 +161,8 @@ pub fn core() -> roam.About {
         asks("hook/before_shorten", roam.shape<roam.ToShorten>(), roam.shape<roam.Hooked>())
         asks("program/call", roam.shape<Call>(), roam.shape<Reply>())
         asks("program/about", none.clone(), roam.shape<roam.About>())
+        asks("program/make", roam.shape<New>(), none.clone())
+        asks("program/step", roam.shape<Step>(), none.clone())
         asks("program/news", roam.shape<News>(), none.clone())
         asks("program/wait", none.clone(), roam.shape<roam.Wait>())
         asks("program/answer", none.clone(), roam.shape<roam.ToolAnswer>())
@@ -210,9 +230,23 @@ pub fn conversation_now(id: str) -> ConversationNow needs { Reach } fails { Refu
 /// Starts a conversation with a first message, and answers its id. The agent in it begins within a second.
 pub fn begin_conversation(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
 
-/// Renames, archives, moves, pins or deletes a session, in the name of whoever made this call. Roam checks that they may.
-pub fn change(c: Call, what: str, session: str, value: str) needs { Reach } fails { Refused } {
-    let _ = of_roam("change", std.json.encode(Change { session: session.clone(), what: what.clone(), value: value.clone(), by: c.by.clone() }))?
+/// Renames, moves, archives, restores or deletes a thing or place, in the name of whoever made this call. Roam checks that they may.
+pub fn change(c: Call, what: str, thing: str, value: str) needs { Reach } fails { Refused } {
+    let _ = of_roam("change", std.json.encode(Change { thing: thing.clone(), what: what.clone(), value: value.clone(), by: c.by.clone() }))?
+}
+
+/// A thing or place, with the role that who asks has on it.
+pub fn thing_of(c: Call, id: str) -> roam.Thing needs { Reach } fails { Refused } { asked<roam.Thing>("thing", std.json.encode(OneThing { by: c.by.clone(), thing: id.clone() }))? }
+
+/// What is right in a place, as far as who asks can see it, also what was put away.
+pub fn things_in(c: Call, at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("things", std.json.encode(OneThing { by: c.by.clone(), thing: at.clone() }))? }
+
+/// Pins a session for the person who made this call.
+pub fn pin(c: Call, session: str, on: bool) needs { Reach } fails { Refused } { let _ = of_roam("pin", std.json.encode(Pin { by: c.by.clone(), session: session.clone(), on }))? }
+
+/// Something about people and roles, in the name of whoever made this call. Answers JSON.
+pub fn people(c: Call, what: str, act: str) -> str needs { Reach } fails { Refused } {
+    of_roam("people", std.json.encode(AboutPeople { by: c.by.clone(), what: what.clone(), act: std.json.Value.parse(act) ?? std.json.Value.Null }))?
 }
 
 /// Changes a conversation that something started: whether it is put away, its folder, its tools, or stops it.

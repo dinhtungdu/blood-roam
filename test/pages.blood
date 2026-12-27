@@ -1,0 +1,54 @@
+/// A plugin for the tests: pages with a text, and rules that can't be made while they are blocked.
+namespace pages.server
+
+@derive(std.Json, roam.Shape)
+struct Page { pub text: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Which { pub thing: str }
+
+@derive(std.Json, roam.Shape)
+struct Write { pub thing: str, pub text: str }
+
+fn about() -> roam.About {
+    roam.About { steps: ["roam/session"], kinds: [
+        roam.Kind { name: "page", takes: roam.shape<Page>(), tool: "Make a page with a text." }
+        roam.Kind { name: "plain" }
+    ], methods: [
+        roam.Method { name: "read", takes: roam.shape<Which>(), answers: roam.shape<Page>(), people: "viewer", agents: "viewer", kind: "page", tool: "Read a page." }
+        roam.Method { name: "write", takes: roam.shape<Write>(), people: "participant", agents: "participant", kind: "page", tool: "Write a page." }
+        roam.Method { name: "told", people: "viewer" }
+    ] }
+}
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn write(w: Write) needs { std.sys.Fs } fails { host.Refused } { host.change_thing(w.thing, Page {}, { mut p => p.text = w.text.clone() })? }
+
+layer Pages: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "told" { return std.json.encode(std.sys.Fs.read_text("told") ?? "") }
+        if c.method == "read" { return std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Page {})) }
+        let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
+        write(w)?
+        "null"
+    }
+
+    fn work() -> Option<i64> { .None }
+
+    fn make(n: host.New) fails { host.Refused } {
+        if n.kind != "pages/page" { return }
+        let p = std.json.decode<Page>(n.input.encode()) ?? Page {}
+        if p.text == "no" { fail no("a page can't say no") }
+        host.save_thing(n.thing, p)?
+    }
+
+    fn step(s: host.Step) fails { host.Refused } {
+        if std.sys.Fs.exists("blocked") ?? false { fail no("it is blocked") }
+        std.sys.write_text("told", "${std.sys.Fs.read_text("told") ?? ""}${s.what} ${s.kind} ${s.thing}\n") catch { std.sys.IoError { kind, path } => fail no("$kind: $path") }
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Pages } { host.serve()? } }? }
+}

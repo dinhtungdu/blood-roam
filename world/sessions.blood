@@ -34,7 +34,7 @@ const MOST_SEEN: u64 = 50
 fn reached(root: str, by: roam.Who) -> host.Reached needs { World, std.sys.Fs } fails { No } {
     let out = host.Reached { places: look({ t =>
         let places: Vec<host.Place> = []
-        let all = t.of_kind(PROJECT)
+        let all = t.places()
         if t.get(ROOT) is .Some(top) { all.insert(0, top.clone()) ?? () }
         for p in all {
             let role = t.role_of(by, p.id)
@@ -100,29 +100,6 @@ fn begin_for(root: str, move b: host.Begin) -> str needs { World, std.sys.Clock,
         }
     }
     begin(root, b, b.from)?.id.clone()
-}
-
-/// What a session's menu does.
-pub fn change_session(root: str, c: host.Change) needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
-    let id = session(root, c.session)?.id
-    let now = std.sys.Clock.wall().ns / 1_000_000
-    match c.what {
-        "rename" => change<()>({ mut t => try t.rename(c.by, id, c.value) })?
-        "move" => change<()>({ mut t => try t.move_to(c.by, id, c.value) })?
-        "archive" | "freeze" => {
-            let _ = change({ mut t => try t.archive(c.by, id, now) })?
-            if c.what == "freeze" { host.freeze_in(root, id)? }
-        }
-        "restore" => { let _ = change({ mut t => try t.restore(c.by, id) })? }
-        "delete" => {
-            // It is gone for everyone before its agents and files go, so that nothing starts in it any more.
-            let _ = change({ mut t => try t.delete(c.by, id) })?
-            host.remove_in(root, id)?
-            host.tell_deleted(root, id)?
-        }
-        "pin" | "unpin" => host.pin_in(root, id, c.by.id, c.what == "pin")?
-        _ => fail no("there is no ${c.what}")
-    }
 }
 
 test "a session is there once its files are, and its first message names it" {

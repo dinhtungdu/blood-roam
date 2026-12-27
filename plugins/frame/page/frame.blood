@@ -18,7 +18,7 @@ struct Menu { pub open: bool = false }
 struct Tell { pub part: str, pub name: str, pub value: str = "" }
 
 @derive(std.Json)
-struct Rename { pub at: str, pub name: str }
+struct Rename { pub thing: str, pub name: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
@@ -73,7 +73,7 @@ fn happened(a: roam.Asked, place: roam.Place) -> roam.Answer {
                 if now.id.is_empty() { return roam.Answer {} }
                 let out = roam.state(Naming {})
                 let old = (roam.data<roam.Session>(a, "session") ?? return out).title.clone()
-                if !name.trim().is_empty() && name.trim() != old { out.calls = [roam.Call { to: "chats@1/rename", args: roam.json(Rename { at: now.id.clone(), name }) }] }
+                if !name.trim().is_empty() && name.trim() != old { out.calls = [roam.Call { to: "things@1/rename", args: roam.json(Rename { thing: now.id.clone(), name }) }] }
                 out
             }
             _ => roam.state(Naming {})
