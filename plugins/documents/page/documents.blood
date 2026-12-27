@@ -95,7 +95,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "history" => history(a)
         "earlier" => {
             let old = roam.from<Old>(a.given) ?? return roam.Answer {}
-            roam.Answer { html: if old.problem.is_empty() { roam.markdown(old.text) } else { "<p class=\"error\">${roam.safe(old.problem)}</p>" } }
+            roam.Answer { html: if old.problem.is_empty() { "<div class=\"reply\">${roam.markdown(old.text)}</div>" } else { "<p class=\"error\">${roam.safe(old.problem)}</p>" } }
         }
         "home" => {
             let rows: Vec<Home> = []
@@ -311,7 +311,7 @@ fn drawn(s: State, d: Now, t: roam.Thing, may: bool, to_agent: u64, me: str, vis
     if d.earlier > 0 { bar.push("<button class=\"quiet sign\" key=\"history\" on-click=\"history\" aria-label=\"Earlier texts\" title=\"Earlier texts\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.HISTORY)}</button>") }
     if writes { bar.push("<button class=\"primary\" key=\"done\" on-click=\"read\">Done</button>") } else if may { bar.push("<button key=\"write\" on-click=\"write\" focuses=\"doc-field\">${if text.trim().is_empty() { "Write" } else { "Edit" }}</button>") }
     let note = if to_agent == 0 || writes { "" } else { "<div class=\"doc-send\" key=\"send\"><span>${count(to_agent, "comment")} the agent doesn't know yet</span><button on-click=\"send\">Send</button></div>" }
-    let inside = if writes { "<textarea id=\"doc-field\" class=\"doc-field\" key=\"field\" on-write=\"wrote\" value=\"${roam.safe(text)}\" aria-label=\"${roam.safe(t.name)}\" placeholder=\"Write in Markdown\"></textarea>" } else if text.trim().is_empty() { "<p class=\"note\" key=\"empty\">Nothing is written yet.</p>" } else { "<div class=\"doc-text\" key=\"text\"${if may { " on-select=\"chosen\"" } else { "" }}>${blocks(text, places(s.mine, d.comments))}</div>" }
+    let inside = if writes { "<textarea id=\"doc-field\" class=\"doc-field\" key=\"field\" on-write=\"wrote\" value=\"${roam.safe(text)}\" aria-label=\"${roam.safe(t.name)}\" placeholder=\"Write in Markdown\"></textarea>" } else if text.trim().is_empty() { "<p class=\"note\" key=\"empty\">Nothing is written yet.</p>" } else { "<div class=\"doc-text reply\" key=\"text\"${if may { " on-select=\"chosen\"" } else { "" }}>${blocks(text, places(s.mine, d.comments))}</div>" }
     let pick = if s.pick.is_some() && may && !writes && s.sheet.is_empty() { "<div class=\"doc-pick\" key=\"pick\"><button class=\"primary\" on-click=\"comment\" keep-focus aria-haspopup=\"dialog\">Comment</button></div>" } else { "" }
     "<div class=\"doc\"><div class=\"doc-bar\">$bar</div>$note$inside${if writes { "" } else { comments(d) }}$pick</div>${sheet(s, d, may, me)}"
 }
