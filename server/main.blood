@@ -7,9 +7,9 @@ struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped:
 @derive(std.Json)
 struct NewSession { cwd: str = "", project: str = "", on: str = "" }
 
-/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on.
+/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
 @derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64 }
+struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, project: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64 }
 
 /// The time of the newest answer that is on the person's screen.
 @derive(std.Json)
@@ -70,9 +70,9 @@ const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 const RETURN_PAGE: str = "<!doctype html><meta name=referrer content=no-referrer><title>Roam</title><script>location.replace('/#signed-in' + location.search)</script>"
 
 /// Starts the agent. It leaves this server, writes to the log and outlives it. Stop can end it with everything it started.
-priv fn start_agent(setup: Setup, s: host.Session) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn start_agent(setup: Setup, s: host.Session, conversation: str) needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(setup.agent)
-    for a in ["start", host.session_dir(setup.data, s.id), s.cwd.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["start", host.conversation_dir(setup.data, conversation), s.cwd.clone()] { std.sys.arg(mut cmd, a) }
     let _ = std.sys.Process.run_status(cmd)?
 }
 
@@ -183,7 +183,16 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
             let on = if s.on.is_empty() { "" } else { "a removed computer" }
             for c in computers { if c.id == s.on { on = c.name.clone() } }
             let f = host.facts_in(setup.data, s.id)
-            out.push(Seen { state: host.state_in(setup.data, s.id, f), touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.id), id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: people.word(role), on })
+            let state = host.state_in(setup.data, s.id, f)
+            let others: Vec<roam.Conversation> = []
+            for c in host.conversations_in(setup.data, s.id) {
+                if c.parent.is_empty() { continue }
+                let one = host.state_in(setup.data, c.id, host.facts_in(setup.data, c.id))
+                // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
+                if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
+                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one })
+            }
+            out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.id), id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, project: s.project.clone(), role: people.word(role), on })
         }
         return http.Response.json(200, out)
     }
@@ -209,15 +218,17 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         }
         let last = last_choice(setup.data)
         let made = host.begin_in(setup.data, host.Begin { text: "", cwd, model: last.model.clone(), level: last.level.clone(), project: asked.project.clone(), by: a.id.clone(), on: asked.on.clone() })?
-        give_to_maker(setup.data, made.id, a.id)?
-        return http.Response.json(201, made)
+        give_to_maker(setup.data, host.session_of(made.id), a.id)?
+        return http.Response.json(201, host.session_in(setup.data, made.id) ?? return http.Response.status(500))
     }
+    // What follows is about a conversation. The session's own id means its first one.
     let id = req.param(0) ?? ""
     let s = host.session_in(setup.data, id) ?? return http.Response.status(404)
-    let dir = host.session_dir(setup.data, id)
+    if host.conversation_in(setup.data, id).is_none() { return http.Response.status(404) }
+    let dir = host.conversation_dir(setup.data, id)
     a.need(host.places_in(setup.data, id), if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ { people.VIEWER } else if req.route_id == CHOOSE { people.EDITOR } else { people.PARTICIPANT })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
-    if req.route_id == PICTURE { return picture(dir, req.param(1) ?? "") }
+    if req.route_id == PICTURE { return picture(host.session_dir(setup.data, s.id), req.param(1) ?? "") }
     if req.route_id == READ {
         host.mark_read(setup.data, id, a.id, req.json<Shown>()?.at)?
         return http.Response.no_content()
@@ -232,18 +243,20 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     let say = req.json<Say>()?
     if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
-    host.say_in(setup.data, s.clone(), host.Said { text: say.text.clone(), key: say.key.clone(), by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } })?
-    start_agent(setup, s)?
+    host.say_in(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } })?
+    start_agent(setup, s, id)?
     http.Response.no_content()
 }
 
 /// Starts an agent wherever one was cut off, also when this computer went down, and wherever it is time or something came in for one that waits.
 priv fn revive(setup: Setup) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    for d in std.sys.Fs.list("${setup.data}/sessions")? {
-        let working = std.sys.Fs.read_text("${host.session_dir(setup.data, d.name)}/working") ?? continue
-        if std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, d.name) { continue }
-        if host.session_in(setup.data, d.name) is .Some(s) { start_agent(setup, s)? }
-    }
+    for d in std.sys.Fs.list("${setup.data}/sessions")? { for n in std.sys.Fs.list("${setup.data}/sessions/${d.name}") ?? [] {
+        let id = "${d.name}.${n.name}"
+        if !host.is_id(id) { continue }
+        let working = std.sys.Fs.read_text("${host.conversation_dir(setup.data, id)}/working") ?? continue
+        if std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, id) { continue }
+        if host.session_in(setup.data, id) is .Some(s) { start_agent(setup, s, id)? }
+    } }
 }
 
 /// Asks the server to end once stdin closes, which happens when `roam` wants that or is gone itself.
@@ -319,8 +332,9 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.P
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
                 let session = if host.is_id(places[0]) { places[0].clone() } else { "" }
+                let conversation = if session.is_empty() { "" } else { host.conversation_id(req.header("X-Roam-At") ?? session) }
                 let asked = try {
-                    let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
+                    let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
                     let got = plugin.ask(data, req.param(0) ?? "", c, 60)?
                     if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
                         http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
@@ -413,31 +427,31 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys
     }
 }
 
-/// Tells open pages which logs grew. The pages then read the new part themselves.
+/// Tells open pages which conversations grew. The pages then read the new part themselves.
 layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
     let sizes: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex<Map<str, u64>>(Map.new())
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let moved = false
-        for d in std.sys.Fs.list("$data/sessions") ?? [] {
-            let size = (try std.sys.Fs.stat("$data/sessions/${d.name}/log.jsonl")).ok().map({ move s => s.len }) ?? 0
+        for d in std.sys.Fs.list("$data/sessions") ?? [] { for n in std.sys.Fs.list("$data/sessions/${d.name}") ?? [] {
+            let id = "${d.name}.${n.name}"
+            if !host.is_id(id) { continue }
+            let size = (try std.sys.Fs.stat("${host.conversation_dir(data, id)}/log.jsonl")).ok().map({ move s => s.len }) ?? 0
             let grew = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup(d.name) != .Some(size)
-                known.insert(d.name.clone(), size)
+                let changed = known.lookup(id) != .Some(size)
+                known.insert(id.clone(), size)
                 changed
             })
-            if grew {
-                let _ = http.SseHub.publish("changes", http.SseFrame.data(d.name.clone()))
-            }
-            // A folder's time moves when a file in it comes, goes or is written anew, as those do that say how the session is.
-            let folder = (try std.sys.Fs.stat("$data/sessions/${d.name}")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
+            if grew { let _ = http.SseHub.publish("changes", http.SseFrame.data(id.clone())) }
+            // A folder's time moves when a file in it comes, goes or is written anew, as those do that say how the conversation is.
+            let folder = (try std.sys.Fs.stat(host.conversation_dir(data, id))).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
             let other = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup("folder ${d.name}") != .Some(folder)
-                known.insert("folder ${d.name}", folder)
+                let changed = known.lookup("folder $id") != .Some(folder)
+                known.insert("folder $id", folder)
                 changed
             })
             if other { moved = true }
-        }
+        } }
         if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "sessions", data: "changed" }) }
         for p in plugin.list(data) ?? [] {
             let version = std.num.parse_u64(p.live) ?? 0

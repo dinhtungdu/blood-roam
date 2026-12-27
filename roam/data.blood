@@ -11,16 +11,16 @@ pub struct Place {
     pub what: str = ""
 }
 
-/// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `model`, `level` and `busy`.
+/// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `conversation`, `model`, `level` and `busy`.
 @derive(std.Json, Shape)
 pub struct Session {
     pub id: str
     pub title: str
     pub cwd: str = ""
     pub created: i64 = 0
-    /// The session this one belongs to, and the tool call in it that started this one. Empty for one the person started.
-    pub parent: str = ""
-    pub call: str = ""
+    /// The conversation on screen, and the session's others besides the first, "ID.1". Only the first has the session's title.
+    pub conversation: str = ""
+    pub others: Vec<Conversation> = []
     /// "provider/model".
     pub model: str = ""
     /// How much the model thinks.
@@ -40,6 +40,10 @@ pub struct Session {
     pub read: i64 = 0
 }
 
+/// One that an agent or a plugin started in a session. `parent` is the conversation that started it, and `call` the tool call there. `state` is as in `Session`.
+@derive(std.Json, Shape)
+pub struct Conversation { pub id: str, pub title: str = "", pub created: i64 = 0, pub parent: str = "", pub call: str = "", pub state: str = "" }
+
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
 @derive(std.Json, Shape)
 pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "", pub entry: str = "" }
@@ -53,6 +57,7 @@ pub struct Item {
     pub id: str = ""
     pub at: i64 = 0
     pub session: str = ""
+    pub conversation: str = ""
     /// What was said. For a tool, what it answered.
     pub text: str = ""
     /// Whether more of it is still coming. For a tool, whether it is still running.
@@ -61,7 +66,7 @@ pub struct Item {
     pub input: std.json.Value = std.json.Value.Null
     pub failed: bool = false
     pub images: Vec<str> = []
-    /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
+    /// For a tool: the call's id, which `host.signal` needs with the conversation, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
     /// For an entry: which kind of its plugin's own it is, as "todos/added". It is drawn in the slot `chat.entry.todos/added`, or else in `chat.entry`.

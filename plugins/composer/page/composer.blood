@@ -25,7 +25,7 @@ fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
     if h.name == "typed" { return roam.state(Draft { text: h.value.clone() }) }
     // Another part, such as a list of names, has a new text for it.
     if h.name == "put" { return roam.state(Draft { text: h.value.clone() }) }
-    if h.name == "stop" { return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { session: s.id.clone() }) }] } }
+    if h.name == "stop" { return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { conversation: s.conversation.clone() }) }] } }
     if h.name == "sent" {
         // What they wrote comes back when it wasn't sent.
         if h.ok { return roam.Answer {} }
@@ -33,7 +33,7 @@ fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
     }
     if d.text.trim().is_empty() { return roam.Answer {} }
     let out = roam.state(Draft { sending: d.text.clone() })
-    out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { session: s.id.clone(), text: d.text.clone() }), then: "sent" }]
+    out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text: d.text.clone() }), then: "sent" }]
     out
 }
 
@@ -42,10 +42,10 @@ fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
 struct Typed { pub text: str }
 
 @derive(std.Json)
-struct Stop { pub session: str }
+struct Stop { pub conversation: str }
 
 @derive(std.Json)
-struct Say { pub session: str, pub text: str }
+struct Say { pub conversation: str, pub text: str }
 
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

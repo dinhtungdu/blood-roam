@@ -7,12 +7,12 @@ struct Added { tools: Vec<ai.Tool>, typed: Vec<str>, owners: std.Map<str, str>, 
 /// Tools that may run twice, because running them changes nothing.
 const SAFE: [str; 2] = ["read", "wait"]
 
-/// The agents of a session as the ones who ask. Those of a session that belongs to another one count as that one's.
-priv fn myself(s: Settings) -> roam.Who needs { std.sys.Env, std.sys.Fs } { roam.Who { kind: "agent", id: host.places_in(ai.data_dir(), s.session()).get_cloned(0) ?? "" } }
+/// The agents of a session as the ones who ask. All its conversations have the same role.
+priv fn myself(s: Settings) -> roam.Who { roam.Who { kind: "agent", id: s.session() } }
 
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
 priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
-    let got = plugin.ask(ai.data_dir(), name, host.Call { by: myself(s), method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
+    let got = plugin.ask(ai.data_dir(), name, host.Call { by: myself(s), method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), conversation: s.conversation(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
         host.Refused { message } => fail ToolFailed { message: message.clone() }
     }
     if got.ok { got.text.clone() } else { fail ToolFailed { message: got.text.clone() } }

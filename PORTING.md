@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 107 | 37 | 229 | 7 |
+| Their features, with the base | 108 | 37 | 228 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
-Of 44 design decisions, 15 are the same, 20 differ and 9 are missing here.
+Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.
 
 The marks, as in the lists below:
 
@@ -51,10 +51,12 @@ These get costlier with every plugin, because each plugin would build on what is
 - A session's agents are editors of it, and nothing elsewhere until someone gives them a role. The session is private then, as in Pi.
 - A tool is a method with words for the agent. An agent whose role is too low doesn't get it.
 
-**3. A session with several conversations.** (B1, B5)
-- Now: one session is one log. A helper is a session of its own that points at its parent, with its own terminals and its own pictures.
-- Why first: subagents are next on the list. Search, context tools, comments, terminals and the address all name a conversation.
-- Do: a session holds conversations, each with a log and an agent program of its own, as now. The session has the place, the roles and the files.
+**3. A session with several conversations.** (B1, B5) Done.
+- A session has the place, the roles, the files, the pictures and the terminals. Its conversations are folders in it, `sessions/SESSION/1`, `2` and so on, each with a log and an agent program of its own. People write in the first.
+- One id names a conversation: "SESSION.2". "SESSION" is short for the first. So a branch only needs a new number and where it began.
+- A plugin starts others with `host.begin_conversation`. The end of one is a signal for the call that waits for it, or a message to where it was started.
+- Stop reaches only the conversation it is pressed in.
+- A session in a list works, or needs someone, when any of its conversations does.
 
 **4. What is stored of a message and an answer.** (B2) Done.
 - An event's id is the number of its line, because a log only grows. The first line has the version of the format. Each event has its time.
@@ -115,11 +117,11 @@ These get costlier with every plugin, because each plugin would build on what is
 
 | | Decision | State | Do |
 | --- | --- | --- | --- |
-| B1 | Conversations in a session | differs | follow |
+| B1 | Conversations in a session | same | keep, add branches |
 | B2 | What an entry holds | same | keep |
 | B3 | Work that outlives a crash | same | keep |
 | B4 | Waiting without a program | same | keep |
-| B5 | Helpers report back | differs | follow |
+| B5 | Helpers report back | same | keep |
 | B6 | Prompt sections | differs | follow, later |
 | B7 | Tool names and sets | differs | follow |
 | B8 | Code mode | missing | follow, wire it in |
@@ -128,11 +130,11 @@ These get costlier with every plugin, because each plugin would build on what is
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
 | B12 | Hooks | same | keep, add the rest |
 
-- **B1.** Pi: a main conversation, subagents and branches in one session. `plugins/sessions/agent-thing.ts`, `durable/README.md`. We: one log. `host/sessions.blood`.
+- **B1.** Pi: a main conversation, subagents and branches in one session. `plugins/sessions/agent-thing.ts`, `durable/README.md`. We: the same, without branches yet. `host/sessions.blood`.
 - **B2.** Pi: entries with an id, a kind, data, what the model reads, and an author. A message has a `requestId`. `durable/src/entries.ts`, `plugins/harness/contract.ts` (`InputAuthor`). We: the same, as lines of JSON. `agent/log.blood`, `host/sessions.blood` (`Said`).
 - **B3.** Pi: every step is committed before it shows, and a call that was cut off isn't run twice. We: the same with an append-only file. A file is enough for one writer. Pi: `durable/src/harness/scheduler.ts`. We: `agent/{main,log}.blood`.
 - **B4.** Pi: a call sleeps for a time or a signal. We: the same, also for hooks. A new message wakes it too. Pi: `durable/src/{signals,timers}.ts`. We: `agent/waits.blood`.
-- **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the call that started the helper waits for it, and Stop ends both. `host/sessions.blood` (`settled_in`, `stop_in`).
+- **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same, or the call that started the helper waits for it. `host/sessions.blood` (`settled_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
 - **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: bare names, all on. `agent/plugin_tools.blood`.
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself. But scripts run already, in `codemode/`. See "Code mode" below.
@@ -756,9 +758,9 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [x] New tries, and shortening when the provider says too long
 - [x] The log keeps what the model no longer gets
 - [~] The cost of each answer, tool and summary. Missing: of requests that failed
-- [~] A helper that belongs to a call. Missing: one that belongs to the chat and goes on after the call
+- [x] A helper that belongs to a call, or to the chat and goes on after the call
 - [x] The same message sent twice counts once
-- [ ] Several conversations and branches
+- [~] Several conversations. Missing: branches
 - [ ] A fresh start with a note
 - [ ] Shortening early, in the background
 - [ ] A run that failed goes on without a new message

@@ -49,6 +49,7 @@ pub struct Asked {
 pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
 
 /// Who does something: `kind` is person, agent, plugin or roam, which is Roam itself. An agent's `id` is its session, and a plugin's its name.
+/// A message can also be from a `subagent`, another conversation of the same session, with the conversation as its `id`.
 @derive(std.Json, Shape)
 pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
 

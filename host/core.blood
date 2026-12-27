@@ -15,13 +15,13 @@ struct Check { pub plugin: str, pub call: Call }
 struct RoleOf { pub by: roam.Who, pub at: str }
 
 @derive(std.Json, roam.Shape)
-struct Say { pub session: str, pub said: Said }
+struct Say { pub conversation: str, pub said: Said }
 
 @derive(std.Json, roam.Shape)
-struct ToSay { pub session: str, pub text: str }
+struct ToSay { pub conversation: str, pub text: str }
 
 @derive(std.Json, roam.Shape)
-struct Signal { pub session: str, pub call: str, pub value: std.json.Value }
+struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value }
 
 /// The computer of a session. For agents it has to be one they may work on.
 @derive(std.Json, roam.Shape)
@@ -29,10 +29,10 @@ struct ComputerOf { pub session: str, pub agent: bool }
 
 /// What the page's part of the contract takes, by name: `roam/say` and so on.
 @derive(std.Json, roam.Shape)
-struct ToSession { pub session: str }
+struct ToStop { pub conversation: str }
 
 @derive(std.Json, roam.Shape)
-struct ToChoose { pub session: str, pub model: str, pub level: str }
+struct ToChoose { pub conversation: str, pub model: str, pub level: str }
 
 @derive(std.Json, roam.Shape)
 struct ToMake { pub cwd: str = "", pub project: str = "", pub on: str = "" }
@@ -53,12 +53,14 @@ fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Metho
 pub fn core() -> roam.About {
     let none = std.json.Value.Null
     let text = roam.shape<str>()
-    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<SessionNow>() }], methods: [
+    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }], methods: [
         asks("check", roam.shape<Check>(), none.clone())
         asks("role", roam.shape<RoleOf>(), text.clone())
         asks("path", text.clone(), roam.shape<Vec<str>>())
         asks("session", text.clone(), roam.shape<Session>())
-        asks("session-now", text.clone(), roam.shape<SessionNow>())
+        asks("conversations", text.clone(), roam.shape<Vec<Conversation>>())
+        asks("conversation", text.clone(), roam.shape<Conversation>())
+        asks("conversation-now", text.clone(), roam.shape<ConversationNow>())
         asks("begin", roam.shape<Begin>(), text.clone())
         asks("say", roam.shape<Say>(), none.clone())
         asks("signal", roam.shape<Signal>(), none.clone())
@@ -77,7 +79,7 @@ pub fn core() -> roam.About {
         asks("page/problem", none.clone(), text.clone())
         asks("page/now", none.clone(), roam.shape<roam.Now>())
         asks("page/roam/say", roam.shape<ToSay>(), none.clone())
-        asks("page/roam/stop", roam.shape<ToSession>(), none.clone())
+        asks("page/roam/stop", roam.shape<ToStop>(), none.clone())
         asks("page/roam/new", roam.shape<ToMake>(), none.clone())
         asks("page/roam/choose", roam.shape<ToChoose>(), none.clone())
         asks("page/roam/part", roam.shape<ToPart>(), none.clone())
@@ -118,8 +120,13 @@ fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.
             std.json.encode(role_in(root, r.by, r.at))
         }
         "path" => std.json.encode(places_in(root, given<str>(c)?))
-        "session" => std.json.encode(known(root, given<str>(c)?)?)
-        "session-now" => std.json.encode(how_in(root, known(root, given<str>(c)?)?.id))
+        "session" => {
+            let id = given<str>(c)?
+            std.json.encode(session_in(root, id) ?? fail Refused { message: "there is no session $id" })
+        }
+        "conversations" => std.json.encode(conversations_in(root, given<str>(c)?))
+        "conversation" => std.json.encode(known(root, given<str>(c)?)?)
+        "conversation-now" => std.json.encode(how_in(root, known(root, given<str>(c)?)?.id))
         "begin" => {
             let b = given<Begin>(c)?
             b.from = c.by.clone()
@@ -131,13 +138,13 @@ fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.
             said.by = c.by.clone()
             // A plugin's entries have its name in front, so no two mean the same one.
             if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail Refused { message: "the message is empty" } }
-            say_in(root, known(root, s.session)?, said)?
+            say_in(root, known(root, s.conversation)?.id, said)?
             "null"
         }
         "signal" => {
             let s = given<Signal>(c)?
-            let _ = known(root, s.session)?
-            if !signal_in(root, s.session, s.call, s.value.encode())? { fail Refused { message: "nobody waits for that any more" } }
+            let _ = known(root, s.conversation)?
+            if !signal_in(root, s.conversation, s.call, s.value.encode())? { fail Refused { message: "nobody waits for that any more" } }
             "null"
         }
         "stop" => {
@@ -194,28 +201,34 @@ pub fn computer(c: Call) -> Option<Computer> needs { Reach } fails { Refused } {
     asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: c.session.clone(), agent: c.by.kind == "agent" }))?
 }
 
+/// A session, by its id or that of one of its conversations: its title, folder and project.
 pub fn session(id: str) -> Session needs { Reach } fails { Refused } { asked<Session>("session", std.json.encode(id))? }
 
-/// How a session is doing now, with its last reply.
-pub fn session_now(id: str) -> SessionNow needs { Reach } fails { Refused } { asked<SessionNow>("session-now", std.json.encode(id))? }
+/// The conversations of a session, the one people write in first.
+pub fn conversations(session: str) -> Vec<Conversation> needs { Reach } fails { Refused } { asked<Vec<Conversation>>("conversations", std.json.encode(session))? }
 
-/// Starts a session with a first message, and answers its id. The agent in it begins within a second.
-pub fn begin_session(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
+pub fn conversation(id: str) -> Conversation needs { Reach } fails { Refused } { asked<Conversation>("conversation", std.json.encode(id))? }
 
-/// Sends a message to a session, under this plugin's name. A busy agent reads it after the step it is on.
-pub fn say(session: str, text: str) needs { Reach } fails { Refused } { add(session, Said { text: text.clone() })? }
+/// How a conversation is doing now, with its last reply. A session's id means its first one, here and below.
+pub fn conversation_now(id: str) -> ConversationNow needs { Reach } fails { Refused } { asked<ConversationNow>("conversation-now", std.json.encode(id))? }
 
-/// Puts something of this plugin's own in a session: a message with a `key`, or an entry that a part in the slot `chat.entry.PLUGIN/ENTRY` draws.
-pub fn add(session: str, said: Said) needs { Reach } fails { Refused } { let _ = of_roam("say", std.json.encode(Say { session: session.clone(), said: said.clone() }))? }
+/// Starts a conversation with a first message, and answers its id. The agent in it begins within a second.
+pub fn begin_conversation(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
 
-/// Gives a waiting tool call what it waits for, as JSON. `Call.session` and `Call.call` say which one it is.
-pub fn signal(session: str, call: str, value: str) needs { Reach } fails { Refused } {
+/// Sends a message to a conversation, under this plugin's name. A busy agent reads it after the step it is on.
+pub fn say(conversation: str, text: str) needs { Reach } fails { Refused } { add(conversation, Said { text: text.clone() })? }
+
+/// Puts something of this plugin's own in a conversation: a message with a `key`, or an entry that a part in the slot `chat.entry.PLUGIN/ENTRY` draws.
+pub fn add(conversation: str, said: Said) needs { Reach } fails { Refused } { let _ = of_roam("say", std.json.encode(Say { conversation: conversation.clone(), said: said.clone() }))? }
+
+/// Gives a waiting tool call what it waits for, as JSON. `Call.conversation` and `Call.call` say which one it is.
+pub fn signal(conversation: str, call: str, value: str) needs { Reach } fails { Refused } {
     let v = std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "a signal must be JSON" } }
-    let _ = of_roam("signal", std.json.encode(Signal { session: session.clone(), call: call.clone(), value: v }))?
+    let _ = of_roam("signal", std.json.encode(Signal { conversation: conversation.clone(), call: call.clone(), value: v }))?
 }
 
-/// Stops the agent of a session, and the sessions that belong to it.
-pub fn stop_session(session: str) needs { Reach } fails { Refused } { let _ = of_roam("stop", std.json.encode(session))? }
+/// Stops the agent of a conversation. Others that it started go on.
+pub fn stop_conversation(id: str) needs { Reach } fails { Refused } { let _ = of_roam("stop", std.json.encode(id))? }
 
 test "the contract with plugins has each name once" {
     let names: std.Map<str, bool> = std.Map.new()

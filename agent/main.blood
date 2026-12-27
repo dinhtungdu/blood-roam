@@ -1,12 +1,15 @@
-/// Runs one session's agent until it has answered, then exits: `agent SESSION_DIR WORK_DIR`.
-/// `agent start SESSION_DIR WORK_DIR` starts that in the background and exits at once.
-/// Each session has its own process, so a crash here can't take the server down.
+/// Runs one conversation's agent until it has answered, then exits: `agent CONVERSATION_DIR WORK_DIR`.
+/// `agent start CONVERSATION_DIR WORK_DIR` starts that in the background and exits at once.
+/// Each conversation has its own process, so a crash here can't take the server down.
 namespace agent
 
-struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, home: str, dir: str, cwd: str, on: str }
+/// `dir` is the folder of the conversation, and `files` the one of its session, where the pictures are.
+struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, home: str, dir: str, files: str, cwd: str, on: str }
+
+fn Settings.session(s: Settings) -> str { std.path.file_name(s.files) ?? "" }
 
 /// The conversation's id.
-fn Settings.session(s: Settings) -> str { std.path.file_name(s.dir) ?? "" }
+fn Settings.conversation(s: Settings) -> str { "${s.session()}.${std.path.file_name(s.dir) ?? ""}" }
 
 /// Waits before each new try of a request that failed for a passing reason.
 const WAITS: [i64; 3] = [2, 4, 8]
@@ -40,7 +43,7 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         // Plugins too, so the agent can use a tool right after it made it.
         let added = from_plugins(s)?
         if give(s, log, added, events)? { continue }
-        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level: level.clone(), session: s.session() }
+        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.files), tools: added.tools.clone(), level: level.clone(), session: s.conversation() }
         let window = model.context_window
         if window > 0 && size_of(events, ask) > window - at_most_a_quarter(FREE, window) {
             if cut_at(events, at_most_a_quarter(KEPT, window), false) is .Some(cut) {
@@ -114,10 +117,10 @@ priv fn work(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         if go { turn(s, log)? }
         let open = open_calls(read(log)?)
         if open.is_empty() {
-            host.settled_in(ai.data_dir(), s.session())?
+            host.settled_in(ai.data_dir(), s.conversation())?
             if std.sys.Fs.exists(working)? { std.sys.Fs.remove(working)? }
         } else {
-            host.waits_in(ai.data_dir(), s.session(), needs_person(open))?
+            host.waits_in(ai.data_dir(), s.conversation(), needs_person(open))?
             std.sys.write_text(working, "${first_time(open)}")?
         }
         // Something that came in just before the file changed would be missed without this look.
@@ -194,17 +197,18 @@ pub fn main() -> u8 {
             } }
         }
         if args.len() != 2 {
-            std.sys.Stdio.eprintln("usage: agent SESSION_DIR WORK_DIR")
+            std.sys.Stdio.eprintln("usage: agent CONVERSATION_DIR WORK_DIR")
             return 2
         }
         let log = std.path.join(args[0], "log.jsonl")
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
-        let on = host.session_in(ai.data_dir(), std.path.file_name(args[0]) ?? "").map({ move s => s.on }) ?? ""
+        let files = std.path.parent(args[0]) ?? ""
+        let on = host.session_in(ai.data_dir(), std.path.file_name(files) ?? "").map({ move s => s.on }) ?? ""
         let far = if on.is_empty() { "" } else { "that was removed" }
         for c in host.computers_in(ai.data_dir()) { if c.id == on { far = c.name.clone() } }
-        let s = Settings { models: ai.models(), system: system_prompt(home, args[1], far), home: home.clone(), dir: args[0].clone(), cwd: args[1].clone(), on }
+        let s = Settings { models: ai.models(), system: system_prompt(home, args[1], far), home: home.clone(), dir: args[0].clone(), files, cwd: args[1].clone(), on }
         try {
-            // One agent per session at a time. A second one waits, then exits if nothing is left to answer.
+            // One agent per conversation at a time. A second one waits, then exits if nothing is left to answer.
             std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {
                 std.sys.write_text(std.path.join(s.dir, "pid"), "${std.sys.Process.pid()}")?
                 // Roam starts another agent as long as this file is there and no agent runs.

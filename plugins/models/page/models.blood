@@ -5,7 +5,7 @@ namespace models.page
 struct Picker { pub open: bool = false, pub find: str = "" }
 
 @derive(std.Json)
-struct Choice { pub session: str, pub model: str, pub level: str }
+struct Choice { pub conversation: str, pub model: str, pub level: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "providers"] }] } }
@@ -32,18 +32,18 @@ fn happened(h: roam.Happened, s: roam.Session, all: [roam.Provider], p: Picker) 
         return out
     }
     if h.name == "find" { return roam.state(Picker { open: true, find: h.value.clone() }) }
-    if h.name == "level" { return choose(s.id, s.model, h.value) }
+    if h.name == "level" { return choose(s.conversation, s.model, h.value) }
     if h.name == "pick" {
         let levels = if found(all, h.value) is .Some(m) { m.levels.clone() } else { [] }
         // The level stays when the new model has it too.
         let level = if levels.contains(s.level) { s.level.clone() } else if levels.contains("low") { "low" } else { levels.get_cloned(0) ?? "off" }
-        return choose(s.id, h.value, level)
+        return choose(s.conversation, h.value, level)
     }
     roam.state(Picker {})
 }
 
-fn choose(session: str, model: str, level: str) -> roam.Answer {
-    roam.Answer { calls: [roam.Call { to: "roam/choose", args: roam.json(Choice { session: session.clone(), model: model.clone(), level: level.clone() }) }] }
+fn choose(conversation: str, model: str, level: str) -> roam.Answer {
+    roam.Answer { calls: [roam.Call { to: "roam/choose", args: roam.json(Choice { conversation: conversation.clone(), model: model.clone(), level: level.clone() }) }] }
 }
 
 /// 5 instead of 5.0.

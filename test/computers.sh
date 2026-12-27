@@ -41,7 +41,7 @@ id=$(me -d "$(jq -nc --arg cwd "$repo" --arg on "$box" '{$cwd,$on}')" $url/api/s
 want "$(me $url/api/sessions)" '"on":"box"' "the page hears where it works"
 want "$(ask computers/list null "$id")" '"address":"127.0.0.1"' "who manages Roam sees all of it, also with a session on screen"
 say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
-rest() { soon 60 [ ! -e "$work/data/sessions/$id/working" ]; } # until the agent is done
+rest() { soon 60 [ ! -e "$work/data/sessions/$id/1/working" ]; } # until the agent is done
 log() { me $url/api/sessions/$id/log/0; }
 results() { log | jq -c 'select(.kind=="result")' | tail -"$1"; }
 say $'RUN {"name":"bash","input":{"command":"echo at-$WHERE; pwd; exit 3"}}\nRUN {"name":"write","input":{"path":"b.txt","content":"it\'s $HOME\\n"}}\nRUN {"name":"edit","input":{"path":"b.txt","old":"it\'s","new":"é"}}\nRUN {"name":"read","input":{"path":"b.txt"}}\nRUN {"name":"bash","input":{"command":"echo at-$WHERE.","at_roam":true}}'
@@ -75,7 +75,7 @@ comes screen 't-far' "a terminal there"; comes screen "it's a repo" "in the fold
 # What the agent is told is read there too.
 echo THERE-RULES > "$repo/AGENTS.md"; mkdir -p "$repo/.pi/prompts"; echo 'say $1' > "$repo/.pi/prompts/greet.md"
 want "$(ask prompt/here null "$id" | jq -c '[.docs[]|select(.from=="project")|.path[-9:]]')" '["AGENTS.md","/greet.md"]' "AGENTS.md and saved prompts there"
-say "/greet you"; rest; want "$(cat "$work/data/sessions/$id/request.json")" THERE-RULES "the agent gets its AGENTS.md"; want "$(log)" '"kind":"given","text":"say you' "and a saved prompt filled in"
+say "/greet you"; rest; want "$(cat "$work/data/sessions/$id/1/request.json")" THERE-RULES "the agent gets its AGENTS.md"; want "$(log)" '"kind":"given","text":"say you' "and a saved prompt filled in"
 
 # Who may use it.
 ask computers/agents "{\"id\":\"$box\",\"on\":false}" > /dev/null

@@ -13,8 +13,9 @@ The agent can run any command as you, so keep the link private, and let only peo
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
   does not come up gives way to the one before it.
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing.
-- `agent/` answers one session in a process of its own and writes every event to that session's `log.jsonl`.
-  An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in `images/` next to it.
+- A session is a chat's place, and in it are conversations, `sessions/SESSION/1`, `2` and so on. `host/sessions.blood` describes the files.
+- `agent/` answers one conversation in a process of its own and writes every event to that conversation's `log.jsonl`.
+  An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in the session's `images/`.
 - `people/` has the rules for who may do what: people, groups, projects, invites and signed-in browsers, in `people.json`. The server checks every request with them, and each plugin's program every call.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
@@ -44,10 +45,10 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 107 | 37 | 229 | 7 |
+| Their features, with the base | 108 | 37 | 228 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
-Of 44 design decisions, 15 are the same, 20 differ and 9 are missing here.
+Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.
 
 ## License
 

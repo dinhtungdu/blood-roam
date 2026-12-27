@@ -76,7 +76,7 @@ fn wrong_answer(m: roam.Method, text: str) -> str {
 test "a method is only for those whose role is high enough where it counts" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
-        let s = begin_in("/r", Begin { text: "a", cwd: "/" })?.id.clone()
+        let s = session_of(begin_in("/r", Begin { text: "a", cwd: "/" })?.id)
         let b = people.new_book()
         b.people.push(people.Person { id: "5", name: "Kim" })
         b.set_role(s, "person/5", "editor")?

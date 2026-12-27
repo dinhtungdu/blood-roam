@@ -189,7 +189,7 @@ enum Shortened { Done, Failed, Refused }
 priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str) -> Shortened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let old = view_of(events)
     let next = view_from(events, cut, "")
-    let lines = written(between(events, s.dir, View { summary: "", cut: old.cut, sent: old.sent }, cut, next.sent))
+    let lines = written(between(events, s.files, View { summary: "", cut: old.cut, sent: old.sent }, cut, next.sent))
     for name in added.shorten {
         let about = roam.ToShorten { summary: old.summary.clone(), text: std.text.join(lines, "\n\n") }
         // One that can't answer now doesn't keep the conversation from going on.
@@ -206,7 +206,7 @@ priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, 
     // Two bytes a token is less than any language needs, so a piece fits.
     for piece in pieces(lines, (if model.context_window == 0 { 100_000 } else { model.context_window }) * 2) {
         let before = if summary.is_empty() { "" } else { "[Earlier summary]:\n$summary\n\n" }
-        let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n${SUM_UP.trim()}")] }], level: level.clone(), session: s.session() }
+        let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n${SUM_UP.trim()}")] }], level: level.clone(), session: s.conversation() }
         let tries: u64 = 0
         loop {
             let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { _ => () })?

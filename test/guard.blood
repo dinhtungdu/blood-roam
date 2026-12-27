@@ -19,8 +19,8 @@ layer Guard: host.Plugin needs { host.Reach } {
         // The same as this plugin, and in the name of whoever asks.
         if c.method == "as_you" { return host.other_for(c, "notes@1", "add", c.input)? }
         if c.method == "tell" {
-            host.add(c.session, host.Said { entry: "looked", data: std.json.Value.parse("{\"at\":7}") ?? .Null })?
-            host.say(c.session, "a word from the guard")?
+            host.add(c.conversation, host.Said { entry: "looked", data: std.json.Value.parse("{\"at\":7}") ?? .Null })?
+            host.say(c.conversation, "a word from the guard")?
             return "null"
         }
         if c.method == "wrong" { return "\"one\"" }

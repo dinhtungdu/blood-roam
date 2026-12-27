@@ -113,7 +113,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
                 std.sys.Fs.write_atomic(file, host.read_there(at.root, c, path)?.view_of())?
             }
             defer if file != path { std.sys.Fs.remove(file) ?? () }
-            if ai.picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.dir, "read", b)?] } }
+            if ai.picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.files, "read", b)?] } }
             if file != path { return Event { kind: "result", text: tail(std.sys.Fs.read_text(file)?) } }
         } catch {
             ai.CallFailed { message } => fail ToolFailed { message: message.replace(std.path.join(s.dir, "fetched"), path) }

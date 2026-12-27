@@ -1,13 +1,13 @@
 import { createPage } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
-// Says which session is on screen, because someone can have a role in only that one.
-const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": current?.id ?? "roam", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+// Says which conversation is on screen, because someone can have a role in only that session.
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": current?.conversation ?? "roam", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
 let apps = []
-let current = null // the session on screen, as far as its log has been read
+let current = null // the session on screen, with the log of one of its conversations as far as it has been read
 let signIn = { step: "", url: "", problem: "" }
 
 const failed = async (res) => ({ ok: false, lost: !res, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
@@ -66,7 +66,7 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -81,7 +81,7 @@ const NOBODY = { kind: "", id: "", name: "" }
 function take(s, e, changed) {
   const add = (item) => {
     const key = String(s.next++)
-    s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, session: s.id, ...item }))
+    s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, session: s.id, conversation: s.conversation, ...item }))
     return s.items.at(-1)
   }
   const more = (kind) => {
@@ -159,7 +159,7 @@ async function read(s) {
   s.reading = true
   while (s.again) {
     s.again = false
-    const res = await fetch(`/api/sessions/${s.id}/log/${s.at}`).catch(() => null)
+    const res = await fetch(`/api/sessions/${s.conversation}/log/${s.at}`).catch(() => null)
     if (!res?.ok) break
     const bytes = new Uint8Array(await res.arrayBuffer())
     if (s !== current) break
@@ -182,20 +182,25 @@ const view = () => ({ session: publicPart(current), items: current?.items.map(({
 function placeNow() {
   const [kind, name, ...rest] = location.hash.slice(1).split("/").map((one) => decodeURIComponent(one))
   if (name && ["app", "view"].includes(kind)) return { kind, name }
-  return sessions.some((s) => s.id === kind) ? { kind: "session", name: kind, pane: name ?? "", what: rest.join("/") } : { kind: "", name: "" }
+  // "SESSION" is its first conversation, and "SESSION.2" another one.
+  const [id, number = "1"] = kind.split(".")
+  const known = sessions.find((s) => s.id === id)
+  return known && (number === "1" || known.others.some((c) => c.id === kind)) ? { kind: "session", name: kind, pane: name ?? "", what: rest.join("/") } : { kind: "", name: "" }
 }
 
 function show() {
   const place = placeNow()
-  const known = place.kind === "session" ? sessions.find((s) => s.id === place.name) : null
-  if (current?.id !== known?.id) {
+  const [id, number = "1"] = place.name.split(".")
+  const known = place.kind === "session" ? sessions.find((s) => s.id === id) : null
+  const conversation = known ? `${id}.${number}` : undefined
+  if (current?.conversation !== conversation) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
-    current = known ? { ...known, at: 0, next: 1, items: [], calls: new Map(), lines: 0, said: new Map(), model: "", level: "", busy: false } : null
+    current = known ? { ...known, conversation, at: 0, next: 1, items: [], calls: new Map(), lines: 0, said: new Map(), model: "", level: "", busy: false } : null
     // A server side can answer something else for another session.
     for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
-  document.title = known?.title ?? "Roam"
+  document.title = known?.others.find((c) => c.id === conversation)?.title ?? known?.title ?? "Roam"
   page.setData({ place, sessions, apps, ...view() })
   page.tidy()
   seen()
@@ -205,7 +210,8 @@ function show() {
 // The answer on the screen is one the person has seen. It is told once, and the list then comes again without its mark.
 function seen() {
   const s = current
-  if (!s || document.visibilityState !== "visible" || s.answered <= s.read) return
+  // A session's news are those of its first conversation.
+  if (!s || s.conversation !== `${s.id}.1` || document.visibilityState !== "visible" || s.answered <= s.read) return
   s.read = s.answered
   post(`/api/sessions/${s.id}/read`, { at: s.answered }).catch(() => {})
 }
@@ -281,17 +287,17 @@ async function changeKeys(path, body) {
 
 const ACTIONS = {
   // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
-  async say({ session, text }) {
+  async say({ conversation, text }) {
     const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
     for (let wait = 500; ; wait *= 2) {
-      const done = await ask(`/api/sessions/${session}/say`, { text, key })
+      const done = await ask(`/api/sessions/${conversation}/say`, { text, key })
       if (done.ok || !done.lost || wait > 4000) return done
       await new Promise((go) => setTimeout(go, wait))
     }
   },
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
-  stop: ({ session }) => ask(`/api/sessions/${session}/stop`),
-  choose: ({ session, model, level }) => ask(`/api/sessions/${session}/model`, { model, level }),
+  stop: ({ conversation }) => ask(`/api/sessions/${conversation}/stop`),
+  choose: ({ conversation, model, level }) => ask(`/api/sessions/${conversation}/model`, { model, level }),
   async new({ cwd, project, on }) {
     const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "", on: on ?? "" })
     if (!made.ok) return made
@@ -330,7 +336,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], choose: ["conversation", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 async function call(to, args) {
   const [plugin, name] = to.split("/")
@@ -395,10 +401,12 @@ changes.onopen = async () => {
   for (const name of page.names("")) if (name.includes("/") || name === "me") load(name)
 }
 changes.onmessage = (event) => {
-  const known = sessions.find((s) => s.id === event.data)
-  // One that isn't in the list even after asking is a session this person can't see.
-  if (known ? known.title === "New session" : !hidden.has(event.data)) refresh().then(() => sessions.some((s) => s.id === event.data) || hidden.add(event.data))
-  if (event.data === current?.id) read(current)
+  const [id, number] = event.data.split(".")
+  const known = sessions.find((s) => s.id === id)
+  const listed = known && (number === "1" ? known.title !== "New session" : known.others.some((c) => c.id === event.data))
+  // One that isn't in the list even after asking is in a session this person can't see.
+  if (!listed && !hidden.has(id)) refresh().then(() => sessions.some((s) => s.id === id) || hidden.add(id))
+  if (event.data === current?.conversation) read(current)
 }
 changes.addEventListener("people", () => {
   hidden.clear()

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . test/lib.sh
-data=$(mktemp -d); work=$data/sessions/1
+data=$(mktemp -d); work=$data/sessions/1/1
 mkdir -p "$work" "$data/run"
 echo "there is no server here" > "$data/run/prompt.failed" # so the agent does not wait for it
 python3 test/model.py $model_port & model=$!

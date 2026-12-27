@@ -35,7 +35,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
-| helpers that work next to you, or an app that has an agent do something | a session started by the server side |
+| helpers that work next to you, or an app that has an agent do something | a conversation started by the server side |
 | you to know something, or to work in some way, in every chat | nothing: write it down as instructions, as your own instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
@@ -130,7 +130,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `sidebar.header` | its top | `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
 | `sidebar.foot` | its end | `keys/keys` (40), `computers/link` (50), `people/you` (100) |
-| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session or conversation | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | the end of the chat's header | `people/share` (150), `frame/toggle` (200) |
@@ -187,11 +187,11 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `to` | `args` |
 | --- | --- |
 | `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
-| `roam/say` | `session`, `text`: sends a message |
-| `roam/stop` | `session` |
+| `roam/say` | `conversation`, `text`: sends a message |
+| `roam/stop` | `conversation` |
 | `roam/new` | `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
-| `roam/choose` | `session`, `model` ("provider/model"), `level` |
+| `roam/choose` | `conversation`, `model` ("provider/model"), `level` |
 | `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box |
 | `roam/go` | `to`: what comes after `#` in the address |
 | `roam/copy` | `text`: to the clipboard |
@@ -213,7 +213,7 @@ The agents of a session are editors of that session and nothing anywhere else, u
 
 It is one program that stays up, and starts in `plugin-data/NAME`. `plugin new` shows all of it. A layer of `host.Plugin` has two functions:
 
-- `call(c)` answers a call. `c.method` is what was asked and `c.input` is JSON. An agent's tool call also has its folder in `c.cwd`. `c.session` is the session the call comes from, and
+- `call(c)` answers a call. `c.method` is what was asked and `c.input` is JSON. An agent's tool call also has its folder in `c.cwd`. `c.session` is the session the call comes from, `c.conversation` which of its conversations, and
   `c.by` says who asks: its `kind` is person, agent, plugin or roam, with an `id` and a `name`. Several calls can run at once. To refuse, `fail host.Refused { message }`. A call from the page may take 60 seconds, and a tool 10 minutes.
 - `work()` runs in the background as soon as the plugin is live. It answers after how many milliseconds it wants to run again, or `.None` for never. It never overlaps itself.
 
@@ -375,35 +375,40 @@ if c.method == "ask" {
     return host.wait(roam.Wait { text: "for your answer", person: true })
 }
 if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
-    let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a session, a call and a text" }
-    host.signal(a.session, a.call, roam.json(a.text).encode())?
+    let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a conversation, a call and a text" }
+    host.signal(a.conversation, a.call, roam.json(a.text).encode())?
     return "null"
 }
 ```
 
 - `c.wake` is empty the first time, then `signal`, `time` (the `until` of the wait is there, in milliseconds) or `message` (the person wrote something, which you read once every tool has answered).
   Handle each: on `message`, answer what there is so far, or wait on.
-- `c.session` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.session` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
+- `c.conversation` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.conversation` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
 - `person: true` in the wait says that a person has to do something first. The list then shows that this session needs them.
-- `host.signal(session, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
+- `host.signal(conversation, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
 - `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
 - The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
 
-### Sessions of its own
+### Conversations of its own
 
-A server side can start sessions, each with an agent of its own that has all the tools. The layer needs `host.Reach`.
+A session is a chat's place, with a folder, a project, roles, files and terminals. In it are conversations, each with an agent of its own that has all the tools. People write in the first one, and a server side can start others, such as for a helper.
+A conversation's id is "SESSION.NUMBER". The session's id alone means its first one. `c.conversation` is the one a call comes from. The layer needs `host.Reach`.
 
-- `host.begin_session(host.Begin { text })?` starts one and answers its id. `text` is all its agent knows, so say everything it needs. It needs a `cwd` or a `parent`. `title`, `model` ("provider/model") and `level` can be left out.
-- With `parent: c.session` it belongs to that session: it gets its folder and model, stops when it is stopped, and isn't in the sidebar. With `call: c.call` as well, the chat links to it under that tool call, and that call gets a signal when it is done: a `host.SessionNow`, with `how` (done, failed or stopped) and `text`, its last reply.
+- `host.begin_conversation(host.Begin { text, parent: c.conversation })?` starts one in the same session and answers its id. `text` is all its agent knows, so say everything it needs. `title`, `model` ("provider/model") and `level` can be left out. It isn't in the sidebar.
+  Without a `parent` it begins a new session, which needs a `cwd`.
+- With `call: c.call` as well, the chat links to it under that tool call, and that call gets a signal when it is done: a `host.ConversationNow`, with `how` (done, failed or stopped) and `text`, its last reply.
   A call that starts several gives each a `key`. The same call and key never start a second one, so such a tool can be `safe: true`.
-- `host.say(session, text)?` sends it a message, under your plugin's name. `host.add(session, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.session_now(session)?` says how it does, with its last reply. `host.session(session)?` has its title, folder and parent. `host.stop_session(session)?` stops it.
-- `hears: ["roam@1/settled"]` is told of every session that has nothing left to do, with a `host.SessionNow` as the value.
+- With `report: true` its last reply comes to the parent as a message from it, whenever it is done and no call waits for it. So a tool can start one and answer at once, and the agent there hears of it later.
+- Stop in the chat doesn't stop the ones it started. `host.stop_conversation(id)?` does.
+- `host.say(id, text)?` sends it a message, under your plugin's name. `host.add(id, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.conversation_now(id)?` says how it does, with its last reply.
+  `host.session(id)?` has the session's title and folder, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
+- `hears: ["roam@1/settled"]` is told of every conversation that has nothing left to do, with a `host.ConversationNow` as the value.
 
-A plugin can also put something of its own in a chat: `host.add(c.session, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
+A plugin can also put something of its own in a chat: `host.add(c.conversation, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
 To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets a `roam.Item` with your `data`.
 
-So a tool that has a helper do something is: start a session with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
-A helper has the same tools, so it could start helpers too. To forbid that, refuse when `host.session(c.session)?.parent` isn't empty.
+So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
+A helper has the same tools, so it could start helpers too. To forbid that, refuse when `c.conversation` doesn't end in `.1`.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 

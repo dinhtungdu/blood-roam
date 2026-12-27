@@ -46,8 +46,6 @@ fn answer(a: roam.Asked) -> roam.Answer {
             if a.happened.name == "at" { return roam.state(Sharing { open: true, at: a.happened.value.clone() }) }
             return roam.state(Sharing { open: a.happened.name == "open" })
         }
-        // One that a tool started is shared with the session it belongs to.
-        if !s.parent.is_empty() { return roam.Answer {} }
         return roam.Answer { html: "<button class=\"quiet\" on-click=\"open\" aria-label=\"Share\">${roam.icon(roam.icons.PERSON_ADD)}<span class=\"word\">Share</span></button>${if now.open { dialog(s, me, now.at) } else { "" }}" }
     }
     let look = roam.from<Look>(a.state) ?? Look {}

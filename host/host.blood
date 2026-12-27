@@ -11,14 +11,15 @@ namespace host
 pub struct Refused { pub message: str }
 
 /// One question. `input` is JSON. An agent's tool call also has the folder it works in.
-/// `session` is the one the agent works in, or the one on screen for a call from the page.
+/// `session` is the one the agent works in, or the one on screen for a call from the page, and `conversation` which of its conversations.
 @derive(std.Json, roam.Shape)
 pub struct Call {
     pub method: str
     pub input: str = ""
     pub cwd: str = ""
     pub session: str = ""
-    /// A tool call's id. With the session, it says where `host.signal` goes.
+    pub conversation: str = ""
+    /// A tool call's id. With the conversation, it says where `host.signal` goes.
     pub call: str = ""
     /// Why a tool that answered `host.wait` is asked again: time, signal or message (the person wrote something). Empty the first time.
     pub wake: str = ""

@@ -21,7 +21,7 @@ struct Comment { pub line: str, pub code: str, pub text: str }
 struct Review { pub turned: Vec<str> = [], pub on: str = "", pub code: str = "", pub comments: Vec<Comment> = [], pub sending: bool = false, pub problem: str = "" }
 
 @derive(std.Json)
-struct Say { pub session: str, pub text: str }
+struct Say { pub conversation: str, pub text: str }
 
 /// A file with more changed lines than this starts closed.
 const LONG: u64 = 300
@@ -99,7 +99,7 @@ fn happened(h: roam.Happened, session: str, old: Review) -> roam.Answer {
             let text = "Please look at these comments on the changes:"
             for c in r.comments { text.push("\n\n`${c.line}`\n> ${c.code.trim()}\n\n${c.text}") }
             let out = roam.state(r)
-            out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { session: session.clone(), text }), then: "sent" }]
+            out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { conversation: session.clone(), text }), then: "sent" }]
             return out
         }
         "sent" => {

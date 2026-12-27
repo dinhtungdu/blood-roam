@@ -72,12 +72,10 @@ fn line(s: roam.Session, open: str, within: bool, now: i64) -> str {
 
 fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project], now: i64) -> str {
     let out = "<div class=\"list\">"
-    // One that belongs to another session is reached from there, so that one is marked.
-    let open = if place.kind == "session" { place.name.clone() } else { "" }
-    for s in all { if s.id == open && !s.parent.is_empty() { open = s.parent.clone() } }
+    // Another conversation of a session is reached from there, so that one is marked.
+    let open = if place.kind == "session" { place.name.split(".").get_cloned(0) ?? "" } else { "" }
     // The last active first, as in Pi's sidebar.
-    let own: Vec<roam.Session> = []
-    for s in all { if s.parent.is_empty() { own.push(s.clone()) } }
+    let own = all.to_vec()
     own.sort_by({ a, b => b.touched.cmp(a.touched) })
     // The ones without a project the person can see come first.
     for s in own { if !known(projects, s.project) { out.push(line(s, open, false, now)) } }

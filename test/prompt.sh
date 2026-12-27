@@ -28,8 +28,8 @@ ask() { me -H "X-Roam-At: ${3:-$id}" -d "$2" $url/api/ask/prompt/$1; }
 id=$(me -d "$(jq -nc --arg cwd "$repo/app" '{$cwd}')" $url/api/sessions | jq -r .id)
 other=$(me -d "$(jq -nc --arg cwd "$HOME" '{$cwd}')" $url/api/sessions | jq -r .id)
 say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/${2:-$id}/say; rest "${2:-$id}"; }
-rest() { soon 60 [ ! -e "$work/data/sessions/$1/working" ]; [ ! -e "$work/data/sessions/$1/working" ] || { echo "FAIL: no answer"; exit 1; }; }
-sent() { cat "$work/data/sessions/${1:-$id}/request.json"; }
+rest() { soon 60 [ ! -e "$work/data/sessions/$1/1/working" ]; [ ! -e "$work/data/sessions/$1/1/working" ] || { echo "FAIL: no answer"; exit 1; }; }
+sent() { cat "$work/data/sessions/${1:-$id}/1/request.json"; }
 system() { sent "${1:-$id}" | jq -r '.system | if type=="array" then map(.text)|join("") else . end'; }
 last() { sent | jq -r '.messages[-1].content | if type=="array" then map(.text // "")|join("") else . end'; }
 

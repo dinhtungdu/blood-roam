@@ -23,7 +23,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let text = roam.safe(item.text)
     let html = match a.part {
         "user" => {
-            if item.by.kind == "agent" || item.by.kind == "plugin" { return roam.Answer { html: news(item) } }
+            if item.by.kind != "person" && !item.by.kind.is_empty() { return roam.Answer { html: news(item) } }
             // Nobody needs to read their own name.
             let mine = item.by.id.is_empty() || item.by.id == (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id
             "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by.name)}</small>" }}$text${if item.given.is_empty() { "" } else { "<details><summary>What the agent read</summary><div class=\"thinking\">${roam.safe(item.given)}</div></details>" }}</div>"
@@ -42,24 +42,32 @@ fn answer(a: roam.Asked) -> roam.Answer {
 
 fn chat(s: roam.Session, items: [roam.ItemLine], sessions: [roam.Session]) -> str {
     let back = roam.back()
-    // One that a tool started leads back to the session it belongs to.
-    for p in sessions { if p.id == s.parent { back = "<a class=\"button quiet sign\" href=\"#${roam.safe(p.id)}\" aria-label=\"Back to ${roam.safe(p.title)}\">${roam.icon(roam.icons.ARROW_BACK)}</a>" } }
+    let title = s.title.clone()
+    let who = s.id.clone()
+    let state = roam.mood(s)
+    // Another conversation than the first leads back to the one that started it.
+    for c in s.others { if c.id == s.conversation {
+        title = c.title.clone()
+        who = c.id.clone()
+        state = roam.mood_of(c.state)
+        back = "<a class=\"button quiet sign\" href=\"#${roam.safe(c.parent)}\" aria-label=\"Back to where this was started\">${roam.icon(roam.icons.ARROW_BACK)}</a>"
+    } }
     let log = ""
     for i in items {
         let names = if i.kind == "tool" { "chat.tool.${i.tool} chat.tool" } else if i.kind == "entry" { "chat.entry.${i.entry} chat.entry" } else { "chat.${i.kind}" }
         log.push(roam.slot_from(names, i.key, "item/${i.key}"))
     }
     """
-<header>$back<strong class="title" title="${roam.safe("${s.title}
-${s.cwd}")}">${roam.creature(s.id, roam.mood(s), 16)}<span class="name">${roam.safe(s.title)}</span></strong>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}<span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
-<div class="pane"><div class="fades"><div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div></div>
-${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}</div>
+<header>$back<strong class="title" title="${roam.safe("$title
+${s.cwd}")}">${roam.creature(who, state, 16)}<span class="name">${roam.safe(title)}</span></strong>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}<span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
+<div class="pane"><div class="fades"><div class="log" key="${roam.safe(s.conversation)}" aria-live="polite" keep-end>$log</div></div>
+${roam.slot("chat.above", s.conversation, "null")}${roam.slot("composer", s.conversation, "null")}</div>
 """.trim()
 }
 
 /// What an agent or a plugin wrote: one line that unfolds, so nobody takes it for a person's words.
 fn news(item: roam.Item) -> str {
-    let who = "${if item.by.kind == "agent" { "The agent of" } else { "The plugin" }} ${item.by.name}"
+    let who = "${match item.by.kind { "agent" => "The agent of", "subagent" => "The helper", _ => "The plugin" }} ${item.by.name}"
     let line = item.text.trim().lines().get_cloned(0) ?? ""
     let first = line[0..line.floor_char_boundary(if line.len() > 100 { 100 } else { line.len() })].clone()
     "<details class=\"item\"><summary>${roam.safe(who)}${if first.is_empty() { "" } else { ": ${roam.safe(first)}" }}</summary><div class=\"thinking\">${roam.safe(item.text)}</div></details>"
@@ -82,9 +90,9 @@ fn field(input: std.json.Value, name: str) -> str {
 fn tool(item: roam.Item, sessions: [roam.Session]) -> str {
     let answer = if !item.waits.is_empty() { "Waiting ${item.waits}" } else if item.live { "Running…" } else if item.text.is_empty() { "(no output)" } else { item.text.clone() }
     let pictures = pictures(item)
-    // The sessions this call started, in that order. The list has the newest first.
+    // The conversations this call started, in that order.
     let started = ""
-    for s in sessions { if s.parent == item.session && s.call == item.call { started = "<a class=\"item helper\" href=\"#${roam.safe(s.id)}\">${roam.creature(s.id, roam.mood(s), 16)}${roam.safe(s.title)}</a>$started" } }
+    for s in sessions { if s.id == item.session { for c in s.others { if c.parent == item.conversation && c.call == item.call { started.push("<a class=\"item helper\" href=\"#${roam.safe(c.id)}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}${roam.safe(c.title)}</a>") } } } }
     // Pictures the agent made stand in the chat, and ones it only looked at are inside.
     let looked = item.tool == "read"
     "<details class=\"item\"><summary><span class=\"words\">${roam.safe(summary(item))}</span>${if item.failed { "<small class=\"error\">failed</small>" } else if !item.waits.is_empty() && !item.person { "<small>waiting ${roam.safe(item.waits)}</small>" } else { "" }}</summary><pre>${roam.safe(answer)}</pre>${if looked { pictures.clone() } else { "" }}</details>${if item.person && !item.waits.is_empty() { "<div class=\"item needs\" role=\"status\">${roam.icon(roam.icons.HOW_TO_VOTE)}Waiting ${roam.safe(item.waits)}</div>" } else { "" }}${if looked { "" } else { pictures.clone() }}$started"

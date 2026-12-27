@@ -140,9 +140,9 @@ Use what works on both, and don't ask which system it is.
 
 ## What subagents can build on
 
-`host/sessions.blood` has `begin_session` (with `parent`, `call` and `key`), `say`, `signal`, `session_now` and `stop_session`. A tool waits with `host.wait`, and `hears: ["roam/settled"]` tells when a session ended its turn. A session that belongs to a tool call stays out of the sidebar, has a link under that call, and stops with its parent. Claude Haiku built a simple version from `PLUGINS.md` alone in 55 seconds.
+`host/core.blood` has `begin_conversation` (with `parent`, `call`, `key` and `report`), `say`, `add`, `signal`, `conversations`, `conversation_now` and `stop_conversation`. A tool waits with `host.wait`, and `hears: ["roam@1/settled"]` tells when a conversation ended its turn. One that a tool call started has a link under that call. A Stop in the chat leaves it alone, as in Pi. Claude Haiku built a simple version from `PLUGINS.md` alone in 55 seconds.
 
-In Pi, a subagent's answer comes back as a message, also in the middle of a turn, so the main agent never asks again and again. `wait` makes the call itself wait for the answer. A Stop in the main chat doesn't reach the subagents. Here they stop with it, so that has to be settled.
+In Pi, a subagent's answer comes back as a message, also in the middle of a turn, so the main agent never asks again and again. That is `report: true` here. `wait` makes the call itself wait for the answer.
 
 ## Is a native app faster?
 

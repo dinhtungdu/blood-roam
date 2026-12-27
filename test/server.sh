@@ -40,7 +40,7 @@ me -X POST -d '{"provider":"anthropic","key":""}' $url/api/keys
 id=$(me -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
 say() { me -X POST -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
 log() { me $url/api/sessions/$id/log/0; }
-rest() { soon 90 [ ! -e "$work/data/sessions/$id/working" ]; } # until the agent is done
+rest() { soon 90 [ ! -e "$work/data/sessions/$id/1/working" ]; } # until the agent is done
 say $'Say hi\nRUN {"name":"bash","input":{"command":"echo from-tool"}}'
 rest
 want "$(log)" from-tool "tool ran"
@@ -53,7 +53,7 @@ want "$(log | jq -c 'select(.key=="k1").by' | tr '\n' ' ')" '{"kind":"person","i
 now() { me $url/api/sessions | jq -c --arg id "$id" '.[] | select(.id==$id) | [.state, .answered > 0, .read == .answered]'; }
 want "$(now)" '["",true,false]' "an answer nobody has seen"
 me -X POST -d '{"at":9999999999999}' $url/api/sessions/$id/read; want "$(now)" '["",true,false]' "nobody has seen what isn't there"
-me -X POST -d "{\"at\":$(jq .answered "$work/data/sessions/$id/facts.json")}" $url/api/sessions/$id/read; want "$(now)" '["",true,true]' "it was seen"
+me -X POST -d "{\"at\":$(jq .answered "$work/data/sessions/$id/1/facts.json")}" $url/api/sessions/$id/read; want "$(now)" '["",true,true]' "it was seen"
 
 me -X POST -d '{"model":"anthropic/test","level":"high"}' $url/api/sessions/$id/model
 want "$(log | tail -1)" '"text":"high"' "the choice is in the log"
@@ -91,7 +91,7 @@ rest
 want "$(log)" survived "the agent outlives a server restart"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 79.'$port'"}}'
-soon 30 pgrep -f "^sleep 79.$port"; end_session "$(cat "$work/data/sessions/$id/pid")"
+soon 30 pgrep -f "^sleep 79.$port"; end_session "$(cat "$work/data/sessions/$id/1/pid")"
 rest
 want "$(log)" '"resumed"' "the server brings back an agent that was cut off"
 want "$(log | tail -1)" done "and it finishes"
@@ -151,7 +151,7 @@ bin/plugin apply guard 2> "$work/applied" || { echo "FAIL: the guard"; cat "$wor
 want "$(me -X POST $url/api/ask/guard/notes)" "from the page" "a plugin asks another one"
 me -H "X-Roam-At: $id" -X POST $url/api/ask/guard/tell > /dev/null; rest
 want "$(log | jq -c 'select(.entry)|[.entry,.data,.by.id]')" '["guard/looked",{"at":7},"guard"]' "a plugin's own entry in a chat"
-want "$(cat "$work/data/sessions/$id/request.json")" '<sender kind=\"plugin\" plugin=\"guard\" name=\"guard\"/>' "the agent hears who wrote it"; want "$(log | tail -1)" done "and answers"
+want "$(cat "$work/data/sessions/$id/1/request.json")" '<sender kind=\"plugin\" plugin=\"guard\" name=\"guard\"/>' "the agent hears who wrote it"; want "$(log | tail -1)" done "and answers"
 want "$(me -X POST $url/api/ask/guard/wrong)" "answered something else than it says it does: it must be an integer" "an answer of another shape"
 want "$(status -b "roam=$token" -H 'X-Roam: 1' -X POST $url/api/ask/guard/for_plugins)" 403 "a method for plugins only"
 want "$(status -b "roam=$token" -H 'X-Roam: 1' -X POST $url/api/ask/guard/prompt)" 400 "a person can't ask a hook"
@@ -172,7 +172,7 @@ rest
 results() { log | jq -c 'select(.kind=="result")' | tail -2; }
 want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
-want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
+want "$(cat "$work/data/sessions/$id/1/request.json")" "It is tick" "a hook adds to the instructions"
 
 say TOOLONG; rest
 want "$(log | grep '"kind":"summary"')" "the guard's summary, with true" "a hook sums up a long conversation"
@@ -182,7 +182,7 @@ want "$(log | tail -1)" done "and the agent goes on"
 bin/plugin new helper 2> /dev/null; rm -r "$work/data/plugins/helper/page"
 rm "$work/data/plugins/helper/server/helper.blood"; cp test/helper.blood "$work/data/plugins/helper/server/"
 bin/plugin apply helper 2> "$work/applied" || { echo "FAIL: the helper"; cat "$work/applied"; exit 1; }
-helpers() { me $url/api/sessions | jq -r --arg id "$id" '.[] | select(.parent==$id).id'; }
+helpers() { me $url/api/sessions | jq -r --arg id "$id" '.[] | select(.id==$id).others[] | select(.parent==$id+".1").id'; }
 running() { { pgrep -f "bin/agent $work/data/sessions" || true; } | lines; }
 none() { [ "$(running)" = 0 ]; }
 say 'RUN {"name":"wait","input":{"seconds":10,"reason":"for a test"}}'
@@ -192,15 +192,21 @@ comes log "The time is up" "a wait outlives a restart"; rest; want "$(log | tail
 say $'RUN {"name":"helper__do","input":{"task":"RUN {\\"name\\":\\"bash\\",\\"input\\":{\\"command\\":\\"sleep 2; echo first\\"}}"}}\nRUN {"name":"helper__do","input":{"task":"second"}}'
 both() { [ "$(helpers | lines)" = 2 ]; }; soon 30 both; say 'a word meanwhile'
 rest
-want "$(helpers | lines)" 2 "each call has one helper"
+want "$(helpers | lines)" 2 "each call has one helper, in the same session"
+want "$(me $url/api/sessions/$id.3/log/0 | tail -1)$(status -b "roam=$token" $url/api/sessions/$id.9/log/0)" "}404" "each has a log of its own"
 want "$(results)" "Done: second" "a helper's answer"; want "$(results)" "'text': 'first, seen'" "and the other's, which ran at the same time"
 want "$(log | tail -1)" done "the agent goes on after its helpers"
 comes 'me -X POST $url/api/ask/helper/ended' '"how":"done","text":"Done: second' "plugins hear that a session is done"
 say 'RUN {"name":"helper__do","input":{"task":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 81.'$port'\"}}"}}'
 soon 30 pgrep -f "^sleep 81.$port"; pgrep -f "^sleep 81.$port" > /dev/null || { echo "FAIL: the helper did not start"; exit 1; }
 me -X POST $url/api/sessions/$id/stop; sleep 0.5
+pgrep -f "^sleep 81.$port" > /dev/null || { echo "FAIL: Stop in the chat reached a helper"; exit 1; }
+me -X POST $url/api/sessions/$id.4/stop; sleep 0.5
 if pgrep -f "^sleep 81.$port"; then echo "FAIL: Stop left a helper running"; exit 1; fi
 want "$(log | tail -1)" stopped "nothing wakes a stopped agent"
+say 'RUN {"name":"helper__later","input":{"task":"third"}}'
+comes log '"by":{"kind":"subagent","id":"'$id'.5","name":"third"}' "a helper that nobody waits for reports in a message"; rest
+want "$(cat "$work/data/sessions/$id/1/request.json")" '<sender kind=\"subagent\" conversation=\"'$id'.5\" name=\"third\"/>' "which the agent reads"; want "$(log | tail -1)" done "and answers"
 decide() { me -X POST -d "$1" $url/api/ask/helper/decide; }
 say 'RUN {"name":"bash","input":{"command":"echo careful"}}'
 comes 'log | tail -1' '"text":"for a yes"' "a hook lets a tool wait"; want "$(now)" '["needs-you"' "the list says that it needs someone"

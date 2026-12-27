@@ -107,10 +107,11 @@ pub fn creature_of(id: str) -> Creature {
 /// How a session is, for its creature: `wants` (it waits for the person, or has an answer they haven't seen), `failed`, `working` or `asleep`.
 /// This is Pi's rule for a row in a list, `markOf`, with Studio's own part first.
 pub fn mood(s: Session) -> str {
-    if s.state == "needs-you" { return "wants" }
-    if s.state == "failed" || s.state == "working" { return s.state.clone() }
-    if s.read > 0 && s.read < s.answered { "wants" } else { "asleep" }
+    if s.state.is_empty() && s.read > 0 && s.read < s.answered { "wants" } else { mood_of(s.state) }
 }
+
+/// The same from the state alone, for a conversation inside a session.
+pub fn mood_of(state: str) -> str { if state == "needs-you" { "wants" } else if state == "failed" || state == "working" { state.clone() } else { "asleep" } }
 
 /// A session's creature in its tile. `size` is the creature's in pixels, and a multiple of 8 keeps its pixels whole: 16 in a row, 24 in a list
 /// with two lines. The tile is a little larger. The mood is also there in words, for who can't see it.
