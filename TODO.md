@@ -9,6 +9,7 @@ One session coordinates, and each piece is made in a worktree of its own under `
 - [ ] **Mac and Linux, with the Mac first.** It builds on macOS and the unit tests pass. Left: what needs `setsid`, `/proc` and GNU options, and all of `test/` passing on the Mac
 - [ ] **The core's design, as Pi has it**, before any more plugins. In the order of "Fix first" in `PORTING.md`: who asks (2), contracts with versions (C7), what an entry holds (4), several conversations in a session (3), tool names and typed answers (5), addresses (6), then things in places (1)
 - [ ] **Code mode.** Scripts run and go on after a restart. The agent gets it once tools have full names and typed answers. `PORTING.md` lists what wiring it in needs
+- [ ] **The agent can use what a person can use.** An app made with `plugin app` has only a page, so the agent that built a counter couldn't press it. One kind of plugin with methods for both, a check at `plugin apply`, and a list of what else in Roam only a person can do
 - [ ] **The Studio look**, first the shared base: the values and the creatures
 
 ## Next
@@ -42,6 +43,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 
 ## Decided
 
+- What Roam is for: everything is a plugin, and the agent can build, change and use all of it. What a person can do, the agent can do too, through the same methods and within its role. An exception, such as trusting a computer's key, needs a reason that is written down.
 - This is a rewrite of Pi Roam in Blood, not a new design. Its application design and architecture come first, and the look after them. Where we differ, `PORTING.md` says so and why.
 - Studio is the default look, not an extra.
 - Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
