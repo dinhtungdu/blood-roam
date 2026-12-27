@@ -20,8 +20,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
-- [ ] The agent can't open a view on the page, make a project, share, or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
-- [ ] Building an app from a plain request with a real cheap model, now that the starter is a counter
+- [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
 - [ ] A pane next to the chat asks plugins as the main conversation, so `@` and `/` in a subagent's box look in the folder of the chat
