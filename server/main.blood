@@ -64,11 +64,10 @@ const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 /// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
 const RETURN_PAGE: str = "<!doctype html><meta name=referrer content=no-referrer><title>Roam</title><script>location.replace('/#signed-in' + location.search)</script>"
 
-/// Starts the agent in a process group of its own, so Stop can end it with everything it started.
-/// It writes to the log and outlives this server.
+/// Starts the agent. It leaves this server, writes to the log and outlives it. Stop can end it with everything it started.
 priv fn start_agent(setup: Setup, s: host.Session) needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("setsid")
-    for a in ["--fork", setup.agent.clone(), host.session_dir(setup.data, s.id), s.cwd.clone()] { std.sys.arg(mut cmd, a) }
+    let cmd = std.sys.command(setup.agent)
+    for a in ["start", host.session_dir(setup.data, s.id), s.cwd.clone()] { std.sys.arg(mut cmd, a) }
     let _ = std.sys.Process.run_status(cmd)?
 }
 
@@ -122,7 +121,7 @@ priv fn asked_at(data: str, a: Asker, req: http.Request) -> Vec<str> needs { std
 }
 
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
-priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno, http.Answered, people.Refused } {
+priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response needs { host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno, http.Answered, people.Refused } {
     let all = [people.ROOT.clone()]
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
     let safe = req.route_id == SAFE_PAGE || req.route_id == SAFE_SCRIPT || req.route_id == SAFE_CORE || req.route_id == BUILT_IN
@@ -278,7 +277,7 @@ priv fn let_in(setup: Setup, req: http.Request, j: Option<Joining>) -> http.Resp
 }
 
 /// The answer, or what went wrong.
-priv fn reply(setup: Setup, a: Asker, mut req: http.Request) -> http.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+priv fn reply(setup: Setup, a: Asker, mut req: http.Request) -> http.Outcome needs { host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     try { .Reply(answer(setup, a, mut req)?) } catch {
         std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
         std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
@@ -289,7 +288,7 @@ priv fn reply(setup: Setup, a: Asker, mut req: http.Request) -> http.Outcome nee
 }
 
 /// Runs what can be slow on other threads: plugins, other computers, and asking providers. The rest of the server goes on meanwhile.
-layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
+layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         let data = setup.data.clone()
@@ -326,7 +325,7 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { std.sy
     }
 }
 
-layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/safe", SAFE_PAGE)?
@@ -444,7 +443,7 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, host.Posix } {
         try {
             let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?

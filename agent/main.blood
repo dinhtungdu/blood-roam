@@ -1,4 +1,5 @@
 /// Runs one session's agent until it has answered, then exits: `agent SESSION_DIR WORK_DIR`.
+/// `agent start SESSION_DIR WORK_DIR` starts that in the background and exits at once.
 /// Each session has its own process, so a crash here can't take the server down.
 namespace agent
 
@@ -159,9 +160,35 @@ Run `blood guide std` for Blood's standard library and `blood guide` for the lan
 """.trim()
 }
 
+/// Starts the agent as the leader of a session of the system, which is how Stop finds all it started. Because this program ends,
+/// the agent belongs to nobody and outlives the server.
+priv fn leave(dir: str, cwd: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut cmd, dir)
+    std.sys.arg(mut cmd, cwd)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+    match child.detach() {
+        .Ok(_) => ()
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            child.abort()
+            fail error
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "start" {
+            return try {
+                leave(args[1], args[2])?
+                0
+            } catch { std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("$kind: $path")
+                1
+            } }
+        }
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: agent SESSION_DIR WORK_DIR")
             return 2

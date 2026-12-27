@@ -2,6 +2,7 @@
 # Tries the built server as several people with different roles. Prints what broke and exits 1 on a failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 port=8795
 work=$(mktemp -d)
 sed 's/:1"/:8094"/g' test/models.json > "$work/models.json"
@@ -22,7 +23,7 @@ invite() { as owner POST /api/people/invite "{\"at\":\"$1\",\"role\":\"$2\",\"us
 
 curl -s -c "$work/owner" -o /dev/null -A 'Firefox/1 Linux' "$url/?token=$(cat "$work/data/token")"
 want "$(as owner POST /api/people/me '{}')" '"label":"Firefox on Linux"' "the owner's browser is listed"
-want "$(stat -c %a "$work/data/people.json")" 600 "the people file is private"
+want "$(rights "$work/data/people.json")" 600 "the people file is private"
 lacks "$(cat "$work/data/people.json")" "$(awk '/roam/{print $7}' "$work/owner" | cut -d. -f2)" "a sign-in is kept as a hash"
 
 one=$(as owner POST /api/sessions "{\"cwd\":\"$work\"}" | jq -r .id)

@@ -17,7 +17,7 @@ const LONGEST_EVENTS: u64 = 1_000_000
 /// Tells every plugin that hears "THIS PLUGIN/`event`". It doesn't wait for them. `value` is JSON.
 pub fn emit(event: str, value: str) needs { std.sys.Fs } fails { Refused } {
     // A plugin runs in `plugin-data/NAME`.
-    let own = std.path.file_name(std.sys.Fs.read_link("/proc/self/cwd") ?? "") ?? ""
+    let own = std.path.file_name(std.path.resolve(".") ?? "") ?? ""
     let parsed = std.json.Value.parse(value) catch { std.json.Bad { .. } => fail Refused { message: "an event's value must be JSON" } }
     tell_all("../../run", own, event, parsed) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }

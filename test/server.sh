@@ -2,6 +2,7 @@
 # Runs the built server and agent together. Prints what broke and exits 1 on a failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 port=8797
 work=$(mktemp -d)
 sed 's/:1"/:8096"/g' test/models.json > "$work/models.json"
@@ -17,7 +18,7 @@ want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; 
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 me() { curl -s -b "roam=$token" -H 'X-Roam: 1' "$@"; }
 
-want "$(stat -c %a "$work/data/token")" 600 "token file is private"
+want "$(rights "$work/data/token")" 600 "token file is private"
 want "$(status $url/)" 401 "no sign-in"
 want "$(status -b "roam=wrong" $url/api/sessions)" 401 "wrong sign-in"
 want "$(status -b "roam=$token" -H 'Host: evil.example' $url/api/sessions)" 421 "other host name"
@@ -32,7 +33,7 @@ want "$(status $url/api/models)" 401 "models without a sign-in"
 want "$(status -b "roam=$token" -X POST -d '{"provider":"groq","key":"x"}' $url/api/keys)" 403 "a key from another site"
 want "$(status "$url/signed-in?code=x")" 200 "the page people come back to"
 me -X POST -d '{"provider":"anthropic","key":"test-key"}' $url/api/keys
-want "$(stat -c %a "$work/data/keys.json")" 600 "keys file is private"
+want "$(rights "$work/data/keys.json")" 600 "keys file is private"
 want "$(me $url/api/models)" '"key":"saved","models":[{"id":"test"' "a saved key opens its models"
 [[ $(me $url/api/models) != *test-key* ]] || { echo "FAIL: a key was sent to the page"; exit 1; }
 me -X POST -d '{"provider":"anthropic","key":""}' $url/api/keys
@@ -40,8 +41,9 @@ me -X POST -d '{"provider":"anthropic","key":""}' $url/api/keys
 id=$(me -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
 say() { me -X POST -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
 log() { me $url/api/sessions/$id/log/0; }
+rest() { soon 90 [ ! -e "$work/data/sessions/$id/working" ]; } # until the agent is done
 say $'Say hi\nRUN {"name":"bash","input":{"command":"echo from-tool"}}'
-sleep 3
+rest
 want "$(log)" from-tool "tool ran"
 want "$(log | tail -1)" done "finished"
 want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
@@ -51,7 +53,7 @@ want "$(log | tail -1)" '"text":"high"' "the choice is in the log"
 want "$(me -X POST -d '{}' $url/api/sessions | jq -r .id | xargs -I{} curl -s -b "roam=$token" $url/api/sessions/{}/log/0)" '"text":"high"' "a new session starts with the last choice"
 
 say 'RUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"a cat"}}'
-sleep 3
+rest
 want "$(log)" '"cost":0.04' "a picture's price is kept"; want "$(log | jq -r 'select(.images).images[]' | tr '\n' ' ')" "-image.svg" "both pictures are kept"
 for name in $(log | jq -r 'select(.images).images[]'); do want "$(me -D - -o /dev/null "$url/api/sessions/$id/images/$name")" "sandbox; default-src 'none'" "a picture that can't run programs"; done
 want "$(status "$url/api/sessions/$id/images/$name")" 401 "a picture without a sign-in"
@@ -59,29 +61,29 @@ want "$(status -b "roam=$token" "$url/api/sessions/$id/images/..%2Flog.jsonl")$(
 
 cp "$work/data/sessions/$id/images/$(log | jq -r 'select(.images).images[0]' | head -1)" "$work/cat.dat"
 say $'RUN {"name":"models","input":{"type":"image","query":"pai"}}\nRUN {"name":"classify","input":{"provider":"openrouter","model":"lab/judge","state":{"a":1},"images":["cat.dat"],"questions":{"ok":{"type":"bool","instructions":"Is it?","criteria":{"true":"yes","false":"no"}}}}}\nRUN {"name":"generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"forbidden"}}\nRUN {"name":"classify","input":{"provider":"openrouter","model":"lab/painter","state":{},"questions":{}}}'
-sleep 4; media=$(log | jq -c 'select(.kind=="result")' | tail -4)
+rest; media=$(log | jq -c 'select(.kind=="result")' | tail -4)
 want "$media" '[{\"provider\":\"openrouter\",\"models\":[{\"model\":\"lab/painter\"' "the agent finds image models"
 want "$media" '{\"ok\":{\"type\":\"bool\",\"probability\":0.75}}' "a classifier answers"; want "$media" '"cost":0.001' "and its price is kept"
 want "$media" '"text":"that prompt is not allowed","call_id"' "a provider's refusal"; want "$media" '"cost":0.01' "which costs money too"
 want "$media" 'openrouter has no classifier model called lab/painter' "a model of the wrong kind"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 77 & sleep 78"}}'
-sleep 2
+soon 20 pgrep -f '^sleep 78' > /dev/null
 pgrep -f '^sleep 7[78]' > /dev/null || { echo "FAIL: tool did not start"; exit 1; }
 me -X POST $url/api/sessions/$id/stop
 sleep 0.5
-if pgrep -af '^sleep 7[78]'; then echo "FAIL: Stop left programs running"; pkill -f '^sleep 7[78]'; exit 1; fi
+if pgrep -lf '^sleep 7[78]'; then echo "FAIL: Stop left programs running"; pkill -f '^sleep 7[78]'; exit 1; fi
 want "$(log | tail -1)" stopped "stop is logged"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 2; echo survived"}}'
 sleep 1; kill $server; wait $server 2>/dev/null || true
 bin/server $port 2>> "$work/err" & server=$!
-sleep 3
+rest
 want "$(log)" survived "the agent outlives a server restart"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 79"}}'
-sleep 2; pkill -KILL -s "$(cat "$work/data/sessions/$id/pid")"
-sleep 4
+soon 20 pgrep -f '^sleep 79' > /dev/null; end_session "$(cat "$work/data/sessions/$id/pid")"
+rest
 want "$(log)" '"resumed"' "the server brings back an agent that was cut off"
 want "$(log | tail -1)" done "and it finishes"
 
@@ -89,17 +91,17 @@ want "$(log | tail -1)" done "and it finishes"
 app=$work/data/plugins/counter/main.blood
 # Without Blood in PATH, as in a background service.
 say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin app counter && $PWD/bin/plugin apply counter\"}}"
-sleep 12
+soon 60 [ -e "$work/data/plugin-builds/counter/live" ]
 key=$(me $url/api/plugins | jq -r '.[0].key')
 page=$url/p/counter/$key/
 want "$(curl -s "$page")" "Clicked 0" "app is live"
 curl -s -X POST "$page" > /dev/null; curl -s -X POST "$page" > /dev/null
 want "$(status "$url/p/counter/wrong/")" 404 "app with a wrong key"
 want "$(curl -si "$page")" "sandbox allow-scripts allow-forms" "app has no access to the sign-in"
-sed -i 's/Clicked/Pressed/' "$app"; bin/plugin apply counter 2> /dev/null
+change "$app" 's/Clicked/Pressed/'; bin/plugin apply counter 2> /dev/null
 want "$(curl -s "$page")" "Pressed 2" "new version keeps its data"
 cp "$app" "$work/good"
-sed -i 's/clicks += 1/clicks += "x"/' "$app"
+change "$app" 's/clicks += 1/clicks += "x"/'
 want "$(bin/plugin apply counter 2>&1 || true)" "old version stays live" "build error"
 want "$(curl -s "$page")" "Pressed 2" "app after a build error"
 sed 's/let method = .*/&\n        let bad = clicks_of(3) \/ (clicks_of(3) - 3)/' "$work/good" > "$app"; echo 'fn clicks_of(n: u64) -> u64 { n }' >> "$app"
@@ -123,7 +125,7 @@ curl -sN -b "roam=$token" $url/api/changes > "$work/changes" & hear=$!
 sleep 0.5; : > "$work/changes"
 want "$(me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/add)" done "the page asks its server side"
 say 'RUN {"name":"notes_add","input":{"text":"from the agent"}}'
-sleep 3; kill $hear
+rest; sleep 0.5; kill $hear
 want "$(me -X POST $url/api/ask/notes/lines)" '[{"text":"from the page","done":false},{"text":"from the agent","done":false}]' "the agent has the plugin's tool"
 want "$(tr '\n' ' ' < "$work/changes")" 'event: data data: notes' "open pages hear that the data changed"
 want "$(me -X POST -d '{"text":""}' $url/api/ask/notes/add)" "the line is empty" "a refusal keeps its reason"
@@ -144,13 +146,13 @@ me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/tick > /dev/null
 ticks=$(me -X POST $url/api/ask/guard/ticks); sleep 0.5
 [ "$(me -X POST $url/api/ask/guard/ticks)" -gt "$ticks" ] || { echo "FAIL: nothing works in the background"; exit 1; }
 say $'RUN {"name":"bash","input":{"command":"echo forbidden"}}\nRUN {"name":"bash","input":{"command":"echo replaced"}}'
-sleep 3
+rest
 results() { log | jq -c 'select(.kind=="result")' | tail -2; }
 want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
 want "$(cat "$work/data/sessions/$id/request.json")" "It is tick" "a hook adds to the instructions"
 
-say TOOLONG; sleep 3
+say TOOLONG; rest
 want "$(log | grep '"kind":"summary"')" "the guard's summary, with true" "a hook sums up a long conversation"
 want "$(log | tail -1)" done "and the agent goes on"
 
@@ -159,20 +161,20 @@ bin/plugin new helper 2> /dev/null; rm -r "$work/data/plugins/helper/page"
 rm "$work/data/plugins/helper/server/helper.blood"; cp test/helper.blood "$work/data/plugins/helper/server/"
 bin/plugin apply helper 2> "$work/applied" || { echo "FAIL: the helper"; cat "$work/applied"; exit 1; }
 helpers() { me $url/api/sessions | jq -r --arg id "$id" '.[] | select(.parent==$id).id'; }
-running() { pgrep -fc "bin/agent $work/data/sessions" || true; }
+running() { { pgrep -f "bin/agent $work/data/sessions" || true; } | lines; }
 say 'RUN {"name":"wait","input":{"seconds":6,"reason":"for a test"}}'
 sleep 2; want "$(log | tail -1)" '"waiting"' "the agent waits"; want "$(running)" 0 "and no program runs meanwhile"
 kill $server; wait $server 2>/dev/null || true; bin/server $port 2>> "$work/err" & server=$!
 sleep 7; want "$(log)" "The time is up" "a wait outlives a restart"; want "$(log | tail -1)" done "and then the agent goes on"
 say $'RUN {"name":"helper","input":{"task":"RUN {\\"name\\":\\"bash\\",\\"input\\":{\\"command\\":\\"sleep 2; echo first\\"}}"}}\nRUN {"name":"helper","input":{"task":"second"}}'
 sleep 1.5; say 'a word meanwhile'
-sleep 9
-want "$(helpers | wc -l)" 2 "each call has one helper"
+rest
+want "$(helpers | lines)" 2 "each call has one helper"
 want "$(results)" "Done: second" "a helper's answer"; want "$(results)" "'text': 'first, seen'" "and the other's, which ran at the same time"
 want "$(log | tail -1)" done "the agent goes on after its helpers"
 want "$(me -X POST $url/api/ask/helper/ended)" '"how":"done","text":"Done: second' "plugins hear that a session is done"
 say 'RUN {"name":"helper","input":{"task":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 81\"}}"}}'
-sleep 4; pgrep -f '^sleep 81' > /dev/null || { echo "FAIL: the helper did not start"; exit 1; }
+soon 20 pgrep -f '^sleep 81' > /dev/null; pgrep -f '^sleep 81' > /dev/null || { echo "FAIL: the helper did not start"; exit 1; }
 me -X POST $url/api/sessions/$id/stop; sleep 0.5
 if pgrep -f '^sleep 81'; then echo "FAIL: Stop left a helper running"; exit 1; fi
 want "$(log | tail -1)" stopped "nothing wakes a stopped agent"
@@ -183,7 +185,7 @@ pkill -KILL -f "serve $work/data/run/helper.sock"; sleep 2
 want "$(log | tail -1)" '"text":"for a yes"' "and it waits on while the plugin starts again"
 me -X POST $url/api/sessions/$id/stop
 for yes in true false; do
-  say 'RUN {"name":"bash","input":{"command":"echo careful"}}'; sleep 2; decide $yes > /dev/null; sleep 3
+  say 'RUN {"name":"bash","input":{"command":"echo careful"}}'; sleep 2; decide $yes > /dev/null; rest
   want "$(results | tail -1)" "$([ $yes = true ] && echo '"text":"careful, seen"' || echo 'the person said no, seen')" "the answer $yes counts"
 done
 want "$(decide true)" "nobody waits for that" "an answer that comes too late"
@@ -225,7 +227,7 @@ me -X POST $url/api/ask/notes/slow > "$work/old" & old=$!
 wait $applying $old
 want "$(cat "$work/old")" "old code" "a call that runs during a swap finishes on the old code"
 want "$(me -X POST $url/api/ask/notes/slow)" "new code" "calls after a swap get the new code"
-want "$(pid | wc -l)" 1 "the old program is gone"
+want "$(pid | lines)" 1 "the old program is gone"
 # Code that builds but falls over gives way.
 sed 's/fn work() -> Option<i64> { .None }/fn work() -> Option<i64> {\n        let none: Vec<i64> = []\n        .Some(none[lines.with { mut all => all.len() }])\n    }/' "$work/notes" > "$notes"
 want "$(bin/plugin apply notes 2>&1 || true)" "stopped right after it started" "a server side that stops at once"
@@ -255,7 +257,7 @@ sleep 1; ask terminals/keys "{\"id\":\"$window\",\"keys\":[{\"text\":\"echo \$((
 want "$(ask terminals/screen "\"$window\"")" '"t":"42"' "a terminal runs what is typed"
 want "$(ask terminals/screen '"../../token"')" "closed" "a path in place of a terminal"
 say 'RUN {"name":"terminal_send","input":{"window":1,"keys":["cat","Enter"],"pattern":"cat"}}'
-sleep 3; want "$(results | tail -1)" "42" "the agent reads what it didn't yet"
+rest; want "$(results | tail -1)" "42" "the agent reads what it didn't yet"
 kill -9 $server; sleep 1
 [ -z "$(pid)" ] || { echo "FAIL: a plugin's program outlived the server"; exit 1; }
 bin/server $port 2> "$work/err" & server=$!

@@ -2,6 +2,7 @@
 # Runs the built agent against the stand-in model. Prints what broke and exits 1 on a failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. test/lib.sh
 port=8098
 data=$(mktemp -d); work=$data/sessions/1
 mkdir -p "$work" "$data/run"
@@ -39,7 +40,7 @@ want "$(last 7)" '"resumed"'
 want "$(last 7)" 'cut off while this ran'
 want "$(last 3)" 'héllo'
 want "$(last)" '"done"'
-[ "$(wc -l < "$work/once")" = 1 ] || { echo "FAIL: a command ran twice"; exit 1; }
+[ "$(lines < "$work/once")" = 1 ] || { echo "FAIL: a command ran twice"; exit 1; }
 [ ! -e "$work/working" ] || { echo "FAIL: a finished agent looks cut off"; exit 1; }
 
 say $'busy\nRUN {"name":"bash","input":{"command":"sleep 2"}}'
@@ -84,8 +85,8 @@ cuts=$(grep -c '"resumed"' "$log"); SECONDS=0; bin/agent "$work" "$work"
 [ $SECONDS -lt 3 ] || { echo "FAIL: the agent stayed to wait"; exit 1; }
 want "$(last)" '"kind":"waiting"'
 [ "$(cat "$work/working")" -gt "$(date +%s000)" ] || { echo "FAIL: nobody knows when to go on"; exit 1; }
-lines=$(wc -l < "$log"); bin/agent "$work" "$work"
-[ "$(wc -l < "$log")" = "$lines" ] || { echo "FAIL: an agent that came too early did something"; exit 1; }
+before=$(lines < "$log"); bin/agent "$work" "$work"
+[ "$(lines < "$log")" = "$before" ] || { echo "FAIL: an agent that came too early did something"; exit 1; }
 sleep 3; bin/agent "$work" "$work"
 want "$(last 3)" 'The time is up. It is now'
 want "$(last)" '"done"'
