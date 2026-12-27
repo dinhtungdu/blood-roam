@@ -1,0 +1,150 @@
+/// A widget's state: one JSON object, which its frames and agents change by steps, so that two who change different things at once both keep theirs.
+/// A step is a list, as in Pi: `["s", path, value]` sets, `["d", path]` deletes, and `["p", path, at, remove, items]` takes some out of a list and puts others in.
+/// A path is a list of keys and places in lists, from the state on. One that leads nowhere is refused.
+namespace widgets.server
+
+/// JSON that can be changed where it is. A list has `items`, and an object also their `keys`. Anything else is a `leaf`.
+struct Node { priv kind: Shape = .Leaf, priv leaf: std.json.Value = std.json.Value.Null, priv keys: Vec<str> = [], priv items: Vec<Node> = [] }
+
+@derive(Copy, Eq)
+enum Shape {
+    Leaf
+    List
+    Object
+}
+
+fn node(v: std.json.Value) -> Node from {} {
+    if v is .Object { keys, values } {
+        let out = Node { kind: .Object }
+        for i in 0..keys.len() {
+            out.keys.push(keys.get(i).clone())
+            out.items.push(node(values.get(i)))
+        }
+        return out
+    }
+    if !v.is_array() { return Node { leaf: v.clone() } }
+    let out = Node { kind: .List }
+    for i in 0..v.len() { out.items.push(node(v.at(i) ?? .Null)) }
+    out
+}
+
+fn put_json(n: Node, mut out: str) {
+    if n.kind == .Leaf { return out.push(n.leaf.encode()) }
+    out.push(if n.kind == .List { "[" } else { "{" })
+    for i in 0..n.items.len() {
+        if i > 0 { out.push(",") }
+        if n.kind == .Object { out.push("${std.json.encode(n.keys[i])}:") }
+        put_json(n.items[i], mut out)
+    }
+    out.push(if n.kind == .List { "]" } else { "}" })
+}
+
+/// Where a step of a path leads.
+fn find(n: Node, step: std.json.Value) -> Option<u64> {
+    if n.kind == .List {
+        let i = step.as_u64() ?? return .None
+        return if i < n.items.len() { .Some(i) } else { .None }
+    }
+    let key = step.as_str() ?? return .None
+    for i in 0..n.keys.len() { if n.keys[i] == key { return .Some(i) } }
+    .None
+}
+
+fn nowhere(path: std.json.Value) -> host.Refused { no("Nothing is at ${path.encode()} in the state, so nothing was changed. An object has to be there before something is put in it.") }
+
+/// Goes along the path from its step `i` on, and does what the step says at its end.
+fn go(mut n: Node, path: std.json.Value, i: u64, op: std.json.Value) fails { host.Refused } {
+    let verb = (op.at(0) ?? .Null).as_str() ?? ""
+    if verb == "p" && i == path.len() { return splice(mut n, path, op)? }
+    let step = path.at(i) ?? fail nowhere(path)
+    let at = find(n, step)
+    if verb == "p" || i + 1 < path.len() {
+        let next = at ?? fail nowhere(path)
+        return go(mut n.items[next], path, i + 1, op)?
+    }
+    if verb == "d" {
+        // What isn't in an object needs no deleting.
+        let gone = at ?? { if n.kind == .Object { return } else { fail nowhere(path) } }
+        let _ = n.items.remove(gone) ?? return
+        if n.kind == .Object { let _ = n.keys.remove(gone) ?? return }
+        return
+    }
+    let new = node(op.at(2) ?? .Null)
+    if at is .Some(there) {
+        n.items[there] = new
+        return
+    }
+    // At the end of a list, or a new key.
+    if n.kind == .List && step.as_u64() == .Some(n.items.len()) { return n.items.push(new) }
+    if n.kind != .Object || !step.is_str() { fail nowhere(path) }
+    n.keys.push(step.as_str() ?? "")
+    n.items.push(new)
+}
+
+fn splice(mut n: Node, path: std.json.Value, op: std.json.Value) fails { host.Refused } {
+    let at = (op.at(2) ?? .Null).as_u64() ?? fail nowhere(path)
+    let less = (op.at(3) ?? .Null).as_u64() ?? fail nowhere(path)
+    let more = op.at(4) ?? .Null
+    if n.kind != .List || at > n.items.len() || less > n.items.len() - at { fail nowhere(path) }
+    let out: Vec<Node> = []
+    for i in 0..at { out.push(n.items[i].clone()) }
+    for i in 0..more.len() { out.push(node(more.at(i) ?? .Null)) }
+    for i in at + less..n.items.len() { out.push(n.items[i].clone()) }
+    n.items = out
+}
+
+/// Whether a step has the form it needs. A key that means something else in JavaScript is never taken, because the frames work with the state there.
+fn check(op: std.json.Value) fails { host.Refused } {
+    let verb = (op.at(0) ?? .Null).as_str() ?? ""
+    let path = op.at(1) ?? .Null
+    if !path.is_array() || !(verb == "s" && op.len() == 3 || verb == "d" && op.len() == 2 || verb == "p" && op.len() == 5 && (op.at(4) ?? .Null).is_array()) {
+        fail no("${short(op.encode(), 200)} is no step. There are [\"s\", path, value], [\"d\", path] and [\"p\", path, at, remove, items], and a path is a list.")
+    }
+    if path.len() == 0 && verb != "p" { fail no("A step names what it changes: its path can't be empty.") }
+    let never: Vec<str> = ["__proto__", "constructor", "prototype"]
+    for i in 0..path.len() { if never.contains((path.at(i) ?? .Null).as_str() ?? "") { fail no("The state can't have the key ${(path.at(i) ?? .Null).encode()}.") } }
+}
+
+/// The state after some steps, all or none.
+fn changed(state: std.json.Value, ops: [std.json.Value]) -> std.json.Value fails { host.Refused } {
+    if ops.is_empty() || ops.len() > STEPS { fail no("Give 1 to $STEPS steps.") }
+    let all = node(state)
+    for op in ops {
+        check(op)?
+        go(mut all, op.at(1) ?? .Null, 0, op)?
+    }
+    let text = ""
+    put_json(all, mut text)
+    if text.len() > MOST_STATE { fail no("The widget's state would be larger than 1 MiB.") }
+    std.json.Value.parse(text) ?? fail no("The state would be nested too deep.")
+}
+
+/// How deep a value is nested: 0 for a text or a number.
+fn depth(v: std.json.Value) -> u64 {
+    let most: u64 = 0
+    if v is .Object { values, .. } { for i in 0..values.len() { most = std.num.max(most, depth(values.get(i))) } } else if v.is_array() { for i in 0..v.len() { most = std.num.max(most, depth(v.at(i) ?? .Null)) } } else { return 0 }
+    most + 1
+}
+
+priv fn after(state: str, ops: str) -> str {
+    let all: Vec<std.json.Value> = std.json.decode<Vec<std.json.Value>>(ops) ?? []
+    let now = changed(std.json.Value.parse(state) ?? .Null, all) catch { host.Refused { message } => return message.clone() }
+    now.encode()
+}
+
+test "steps change what they name and nothing else" {
+    let start = "{\"a\":1,\"b\":{\"c\":[1,2,3]},\"d\":\"é\"}"
+    assert after(start, "[[\"s\",[\"a\"],2],[\"s\",[\"e\"],{}],[\"s\",[\"e\",\"x\"],true],[\"d\",[\"d\"]],[\"d\",[\"never\"]]]") == "{\"a\":2,\"b\":{\"c\":[1,2,3]},\"e\":{\"x\":true}}"
+    assert after(start, "[[\"p\",[\"b\",\"c\"],1,1,[\"x\",\"y\"]],[\"s\",[\"b\",\"c\",4],9],[\"d\",[\"b\",\"c\",0]]]") == "{\"a\":1,\"b\":{\"c\":[\"x\",\"y\",3,9]},\"d\":\"é\"}"
+}
+
+test "steps that lead nowhere, or aren't any, change nothing" {
+    let start = "{\"a\":1,\"c\":[1]}"
+    for ops in ["[[\"s\",[\"no\",\"x\"],1]]", "[[\"s\",[\"a\",\"x\"],1]]", "[[\"s\",[\"c\",2],1]]", "[[\"d\",[\"c\",1]]]", "[[\"p\",[\"c\"],0,2,[]]]", "[[\"p\",[\"a\"],0,0,[]]]", "[[\"s\",[\"a\"],5],[\"s\",[\"no\",\"x\"],1]]"] { assert after(start, ops).starts_with("Nothing is at") }
+    for ops in ["[[\"r\",[],{}]]", "[[\"s\",\"a\",1]]", "[[\"s\",[\"a\"]]]", "[3]"] { assert after(start, ops).contains("is no step") }
+    assert after(start, "[[\"s\",[],{}]]").contains("can't be empty") && after(start, "[[\"s\",[\"__proto__\",\"x\"],1]]").contains("can't have the key") && after(start, "[]").contains("Give 1")
+}
+
+test "how deep a value is" {
+    assert depth(.Null) == 0 && depth(std.json.Value.parse("[]")?) == 1 && depth(std.json.Value.parse("{\"a\":[1,{\"b\":2}]}")?) == 3
+}

@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Roam</title>
+<script>
+// What an <iframe page="…"> of a plugin's part loads. It is empty, and the same for everybody. The page around it hands over the HTML that runs in it.
+// The server's rules for this address give it an origin of its own, so nothing in it has the person's sign-in or reaches the page around it.
+// All it can do is ask that page, through `roam`, for what the part allows. `core.js` has the other half.
+{
+  const waiting = new Map()
+  const watchers = new Map()
+  const known = new Map()
+  let last = 0
+  const ask = (roam, rest) => new Promise((ok, no) => {
+    const id = ++last
+    waiting.set(id, { ok, no })
+    parent.postMessage({ roam, id, ...rest }, "*")
+  })
+  const heard = ({ source, data }) => {
+    if (source !== parent) return
+    if (data.roam === "answer") {
+      const one = waiting.get(data.id)
+      waiting.delete(data.id)
+      if (data.ok) one?.ok(data.answer)
+      else one?.no(new Error(data.value))
+    }
+    if (data.roam === "data") {
+      known.set(data.name, data.value)
+      for (const watcher of watchers.get(data.name) ?? []) watcher(data.value)
+    }
+    if (data.roam === "page") start(data)
+  }
+  const start = ({ html, name, look }) => {
+    const roam = {
+      // This opening of the page, which no other one has.
+      name,
+      // Asks a method that the part names in `calls`.
+      call: (to, args) => ask("call", { to, args }),
+      // What the methods in `gets` answer, now and whenever it changes.
+      watch(name, watcher) {
+        watchers.set(name, [...(watchers.get(name) ?? []), watcher])
+        if (known.has(name)) watcher(known.get(name))
+      },
+      // Has the person asked whether a Blob may be saved. Answers whether it was.
+      save: (file, name) => ask("save", { file, name }),
+    }
+    Object.defineProperty(globalThis, "roam", { value: Object.freeze(roam), configurable: true })
+    // This takes every listener off, also the one that hears this.
+    document.open()
+    addEventListener("message", heard)
+    document.write(`<!doctype html><style>:root { color-scheme: light dark; ${look} }</style>${html}`)
+    document.close()
+  }
+  addEventListener("message", heard)
+  parent.postMessage({ roam: "ready" }, "*")
+}
+</script>

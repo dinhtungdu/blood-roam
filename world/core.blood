@@ -133,7 +133,8 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
         "say" => {
             let s = given<host.Say>(c)?
             let said = s.said.clone()
-            said.by = host.sent_by(c, said.by)
+            // An entry says what it is by itself, so it can also be of the person who pressed something in the plugin.
+            if !(said.by.kind == "person" && !said.entry.is_empty()) { said.by = host.sent_by(c, said.by) }
             // A plugin's entries have its name in front, so no two mean the same one.
             if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() && said.files.is_empty() { fail no("the message is empty") }
             say(root, s.conversation, said)?

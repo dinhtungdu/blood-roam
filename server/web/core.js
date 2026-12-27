@@ -174,6 +174,17 @@ const capsOf = (key) => key.split(" ").map((step) => {
   return [...CAP_ORDER.filter((one) => held.includes(one)).map((one) => CAPS[one]), KEY_CAPS[name] ?? name.toUpperCase()]
 })
 
+// What an iframe with `page` always is. The server says the same about its address, so it has no origin of ours even when one of them is lost.
+const FRAME = { src: "/frame", sandbox: "allow-scripts allow-forms allow-modals", referrerpolicy: "no-referrer" }
+const MOST_WAITING = 100 // calls of one frame that aren't answered yet
+
+// The name of a file that something in a frame chose, as a plain one: without a path, signs that can't be seen or that turn the text around, and not too long.
+function plainName(name) {
+  const text = name.normalize("NFC").replace(/[/\\:*?"<>|]/g, " ").replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim().replace(/^\.+/, "")
+  const end = /\.[\p{L}\p{N}]{1,16}$/u.exec(text)?.[0] ?? ""
+  return [...text.slice(0, text.length - end.length)].slice(0, 100).join("").trim() + end || "file"
+}
+
 const DEEPEST = 60 // boxes inside each other. More than this means a part draws itself.
 
 // `call(to, args)` does what a part asks for outside it and answers { ok, answer } or { ok: false, value }.
@@ -388,6 +399,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     if (late) return
     if (!now && holdsStill(box, next.content)) return
     for (const el of next.content.querySelectorAll("time[at]")) el.textContent = when(Number(el.getAttribute("at")))
+    for (const el of next.content.querySelectorAll("iframe[page]")) for (const [name, value] of Object.entries(FRAME)) el.setAttribute(name, value)
     morph(box, next.content)
     for (const slot of box.querySelectorAll("roam-slot")) if (slot.closest("roam-part") === box) fill(slot)
   }
@@ -597,6 +609,94 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     el.animate([{ background: "var(--semantic-color-background-fill-secondary)" }, { background: "transparent" }], 2500)
   }
 
+  // ---- Frames. An iframe with `page` runs HTML with programs of its own, which can't be trusted. It has an origin of its own, as `frame.html` says, and asks here.
+  // `page`, `gets`, `calls` and `gone` name methods of the plugin that draws it, and of no other. What `with` says is in every question, over whatever the frame says.
+  const frames = new Map() // iframe -> { name, plugin, told, waiting, file } of the page that is open in it
+  const about = (el) => JSON.parse(el.getAttribute("with") || "{}")
+  const listed = (el, name) => (el.getAttribute(name) ?? "").split(" ").filter(Boolean)
+  const dataOf = (el, name) => `${el.closest("roam-part").entry.plugin}/${name}/${JSON.stringify(about(el))}`
+  const post = (el, message) => el.contentWindow?.postMessage(message, "*")
+  function tellFrame(el) {
+    const { told } = frames.get(el)
+    for (const name of listed(el, "gets")) {
+      const from = dataOf(el, name)
+      want(from)
+      if (data[from] == null) continue
+      const text = JSON.stringify(data[from])
+      if (told.get(name) === text) continue
+      told.set(name, text)
+      post(el, { roam: "data", name, value: data[from] })
+    }
+  }
+  async function openFrame(el) {
+    // One that loaded itself again is another one.
+    if (frames.has(el)) endFrame(el)
+    const { plugin } = el.closest("roam-part").entry
+    const f = { name: [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join(""), plugin, told: new Map(), waiting: 0, file: null }
+    frames.set(el, f)
+    const got = await call(`${plugin}/${el.getAttribute("page")}`, about(el), "", true)
+    if (frames.get(el) !== f || !el.isConnected) return
+    if (!got.ok) return setData({ problem: got.value })
+    const look = getComputedStyle(root)
+    post(el, { roam: "page", name: f.name, html: String(got.answer?.html ?? ""), look: listed(el, "look").map((name) => `${name}: ${look.getPropertyValue(name)}`).join("; ") })
+    tellFrame(el)
+  }
+  function endFrame(el) {
+    const f = frames.get(el)
+    frames.delete(el)
+    if (f.file) happened(el.closest("roam-part") ?? f.file.box, { name: f.file.told, fields: { frame: "" } })
+    if (el.getAttribute("gone")) call(`${f.plugin}/${el.getAttribute("gone")}`, { ...about(el), frame: f.name })
+  }
+  function tendFrames() {
+    for (const el of [...frames.keys()]) el.isConnected ? tellFrame(el) : endFrame(el)
+  }
+  // A page that the browser kept and shows again told all of them that they are closed.
+  addEventListener("pageshow", ({ persisted }) => persisted && root.querySelectorAll("iframe[page]").forEach((el) => (el.src = FRAME.src)))
+  addEventListener("message", async ({ source, data: said }) => {
+    if (!source || typeof said?.roam !== "string") return
+    const el = [...root.querySelectorAll("iframe[page]")].find((one) => one.contentWindow === source)
+    if (!el) return
+    if (said.roam === "ready") return openFrame(el)
+    const f = frames.get(el)
+    if (!f) return
+    const { id } = said
+    const answer = (done) => frames.get(el) === f && post(el, { roam: "answer", id, ok: done.ok, answer: done.answer, value: done.value })
+    const refuse = (value) => answer({ ok: false, value })
+    if (said.roam === "call") {
+      if (!listed(el, "calls").includes(said.to)) return refuse("This page can't ask for that")
+      if (f.waiting >= MOST_WAITING) return refuse("Too many calls at once")
+      f.waiting++
+      const done = await call(`${f.plugin}/${said.to}`, { ...said.args, ...about(el), frame: f.name }, "", true)
+      f.waiting--
+      answer(done)
+    }
+    if (said.roam === "save") {
+      const told = el.getAttribute("on-save")
+      if (!told || !(said.file instanceof Blob) || typeof said.name !== "string") return refuse("It takes a Blob and a name")
+      if (f.file) return refuse("Another file still waits for an answer")
+      if (!el.checkVisibility() || document.visibilityState !== "visible") return refuse("The person doesn't see it now")
+      const box = el.closest("roam-part")
+      f.file = { file: said.file, name: plainName(said.name), told, box, answer }
+      happened(box, { name: told, fields: { frame: f.name, name: f.file.name, size: String(said.file.size) } })
+    }
+  })
+  // The person's answer to a file that something in a frame wants to save. It is saved as bytes, so nothing in it runs here.
+  function saveFile(name, yes) {
+    const f = [...frames.values()].find((one) => one.name === name && one.file)
+    if (!f) return false
+    const { file, name: called, answer } = f.file
+    f.file = null
+    if (yes) {
+      const link = document.createElement("a")
+      link.href = URL.createObjectURL(file.slice(0, file.size, "application/octet-stream"))
+      link.download = called
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 600_000)
+    }
+    answer({ ok: true, answer: yes })
+    return true
+  }
+
   const FRESH = 10_000
   const fresh = new Set()
   // What only the browser can do once everything is drawn.
@@ -611,6 +711,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
     countLayers()
     tellCommands()
+    tendFrames()
     for (const el of root.querySelectorAll("[keep-end]")) {
       if (!el.kept) {
         el.kept = new ResizeObserver(() => hold(el))
@@ -1136,6 +1237,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // Data with an argument is dropped once nothing on the page shows it, so a long visit doesn't keep every folder and file.
   function tidy() {
     const used = new Set([...root.querySelectorAll("roam-slot[from]")].map((slot) => slot.getAttribute("from")))
+    for (const el of root.querySelectorAll("iframe[gets]")) for (const name of listed(el, "gets")) used.add(dataOf(el, name))
     for (const name of asked) {
       if ((name.split("/").length < 3 && !/^(access|doing)\//.test(name)) || used.has(name)) continue
       asked.delete(name)
@@ -1226,6 +1328,9 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       }
       return out
     },
+    saveFile,
+    // The page goes away, and with it all that is open in its frames.
+    leave: () => [...frames.keys()].forEach(endFrame),
     // The data in use whose name starts like this.
     knows: (name) => data[name] != null,
     names: (start) => [...asked].filter((name) => name.startsWith(start)),

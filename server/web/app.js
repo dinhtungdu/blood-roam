@@ -2,7 +2,8 @@ import { createPage } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
 // Says which conversation it is about, because someone can have a role in only that session: the one that the request names, or the one on screen.
-const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": (typeof body?.at === "string" && body.at) || (current?.conversation ?? "roam"), "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+let leaving = false // what is asked while the page goes away still has to arrive
+const post = (path, body) => fetch(path, { method: "POST", keepalive: leaving, headers: { "X-Roam": "1", "X-Roam-At": (typeof body?.at === "string" && body.at) || (current?.conversation ?? "roam"), "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
@@ -89,7 +90,10 @@ const page = createPage(document.getElementById("page"), {
   atEnd: () => seen(),
   upload,
 })
+addEventListener("pageshow", () => (leaving = false))
 addEventListener("pagehide", () => {
+  leaving = true
+  page.leave()
   if (safe) return
   localStorage.setItem("kept", JSON.stringify(page.kept()))
   sessionStorage.setItem("states", JSON.stringify(page.states()))
@@ -623,12 +627,13 @@ const ACTIONS = {
     }
     return done
   },
+  save: ({ frame, yes }) => void page.saveFile(frame, yes === true),
   "forget-sign-in": () => setSignIn({}),
   "forget-problem": () => page.setData({ problem: "" }),
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], save: ["frame"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
 async function call(to, args, scope, again) {

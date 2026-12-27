@@ -1,0 +1,204 @@
+/// A widget on the page: its frame, which fills the pane, its versions, and the question before it saves a file. What runs in the frame can only ask for what is named
+/// here in `calls`, and only about this widget. `server/web/core.js` sees to that.
+namespace widgets.page
+
+@derive(std.Json)
+struct Version { pub version: u64, pub at: i64, pub by: roam.Who }
+
+/// What `widgets/now` answers.
+@derive(std.Json)
+struct Now { pub thing: str, pub versions: Vec<Version> }
+
+@derive(std.Json)
+struct Which { pub thing: str }
+
+/// What is in every question of the frame.
+@derive(std.Json)
+struct With { pub thing: str, pub version: u64 }
+
+/// `file` is one that the widget wants to save, and `list` says that its versions are open.
+@derive(std.Json)
+struct State { pub list: bool = false, pub frame: str = "", pub file: str = "", pub size: u64 = 0 }
+
+@derive(std.Json)
+struct Save { pub frame: str, pub yes: bool }
+
+@derive(std.Json)
+struct Begin { pub html: str }
+
+@derive(std.Json)
+struct Make { pub name: str, pub at: str, pub input: Begin }
+
+@derive(std.Json)
+struct Making { pub problem: str = "" }
+
+@derive(std.Json)
+struct Listed { pub id: str, pub name: str, pub at: str, pub touched: i64 }
+
+/// A row of Home.
+@derive(std.Json)
+struct Home { pub id: str, pub name: str, pub line: str = "", pub at: i64 = 0, pub icon: str = "", pub to: str = "" }
+
+@derive(std.Json)
+struct Told { pub thing: str, pub name: str, pub version: u64 = 0, pub value: str = "" }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+/// The look's values that the server side puts under short names, in `bridge.blood`.
+const LOOK: str = "--studio-ink --studio-pane --studio-blue --studio-mint --studio-amber --studio-coral --studio-violet --studio-sky --semantic-color-text-secondary --semantic-color-text-link --semantic-color-text-on-primary-fill --semantic-color-border-secondary --semantic-color-focus-ring --semantic-color-background-surface --semantic-color-background-fill-primary --semantic-color-background-fill-primary-hover --semantic-color-background-fill-secondary --semantic-color-background-fill-secondary-hover --semantic-color-background-fill-selected --semantic-font-family-ui --semantic-font-family-code"
+
+const CALLS: str = "change present asked ran report send"
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "widget", slot: "thing.widgets/widget" },
+        roam.Part { name: "frame", slot: "widgets.frame", reads: ["place"] },
+        roam.Part { name: "make", slot: "make.widgets/widget" },
+        roam.Part { name: "home", slot: "home.rows", reads: ["widgets/list"] },
+        roam.Part { name: "sent", slot: "chat.entry.widgets/sent", reads: ["me"] },
+        roam.Part { name: "shown", slot: "chat.entry.widgets/shown" },
+    ] } }
+    match a.part {
+        "widget" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            roam.Answer { html: "<style>$STYLE</style>${roam.slot_about("widgets.frame", t.id, "widgets/now", roam.json(Which { thing: t.id.clone() }), roam.json(t))}" }
+        }
+        "frame" => frame(a)
+        "make" => make(a)
+        "home" => {
+            let rows: Vec<Home> = []
+            for r in roam.data<Vec<Listed>>(a, "widgets/list") ?? [] { rows.push(Home { id: r.id.clone(), name: r.name.clone(), line: "Widget", at: r.touched, icon: roam.icons.SHAPES.clone(), to: roam.link(roam.Place { at: r.at.clone(), thing: r.id.clone() }) }) }
+            roam.Answer { gives: .Some(roam.json(rows)) }
+        }
+        _ => in_chat(a)
+    }
+}
+
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: to.clone(), args, then: then.clone() } }
+
+/// The address of a version, or of the newest with 0.
+fn to_version(place: roam.Place, thing: str, version: u64) -> str {
+    let to = roam.Place { at: place.at.clone(), thing: thing.clone() }
+    if version > 0 {
+        to.view = "version"
+        to.what = "$version"
+    }
+    roam.link(to)
+}
+
+fn frame(a: roam.Asked) -> roam.Answer {
+    if a.given.is_null() { return roam.Answer {} }
+    let w = roam.from<Now>(a.given) ?? return roam.Answer { html: "<p class=\"note center\">It can't be shown now</p>" }
+    let t = roam.beside<roam.Thing>(a) ?? return roam.Answer {}
+    let s = roam.from<State>(a.state) ?? State {}
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    if a.what == "happened" { return happened(a.happened, s) }
+    let newest = w.versions.len()
+    let asked = if place.view == "version" { std.num.parse_u64(place.what) ?? 0 } else { 0 }
+    let n = if asked > 0 && asked < newest { asked } else { newest }
+    let bar = ""
+    if n < newest { bar.push("<span class=\"wid-old\">Version $n</span><a class=\"button\" href=\"${to_version(place, t.id, 0)}\">Newest</a>") }
+    if newest > 1 { bar.push("<button class=\"quiet sign\" on-click=\"list\" aria-label=\"Versions\" title=\"Versions\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.HISTORY)}</button>") }
+    let with = roam.safe(roam.json(With { thing: t.id.clone(), version: n }).encode())
+    // The version is in its key, because a frame that gets another address leaves a step for Back.
+    let inside = "<iframe class=\"wid-frame\" key=\"v$n\" title=\"${roam.safe(t.name)}\" page=\"page\" with=\"$with\" gets=\"shared people\" calls=\"$CALLS\" gone=\"closed\" on-save=\"save\" look=\"$LOOK\"></iframe>"
+    let over = if s.list { versions(w, t, place, n) } else if s.frame.is_empty() { "" } else { question(s) }
+    roam.Answer { html: "<div class=\"wid\"><div class=\"wid-bar\">$bar</div>$inside</div>$over" }
+}
+
+fn happened(h: roam.Happened, move s: State) -> roam.Answer {
+    match h.name {
+        "list" => s = State { list: true }
+        "closed" => s.list = false
+        // Without a name the frame that asked is gone, and its question goes with it.
+        "save" => s = State { frame: h.fields.lookup("frame") ?? "", file: h.fields.lookup("name") ?? "", size: std.num.parse_u64(h.fields.lookup("size") ?? "") ?? 0 }
+        "yes" | "no" => {
+            if s.frame.is_empty() { return roam.Answer {} }
+            let out = roam.state(State {})
+            out.calls = [call("roam/save", roam.json(Save { frame: s.frame.clone(), yes: h.name == "yes" }), "")]
+            return out
+        }
+        _ => ()
+    }
+    roam.state(s)
+}
+
+/// "340 bytes", "12 KB" or "3.4 MB".
+fn size_of(n: u64) -> str { if n < 1000 { "$n bytes" } else if n < 1_000_000 { "${(n + 500) / 1000} KB" } else { "${n / 1_000_000}.${n % 1_000_000 / 100_000} MB" } }
+
+fn question(s: State) -> str {
+    "<dialog class=\"pop\" key=\"save\" on-close=\"no\" aria-label=\"Save this file?\"><header>Save this file?</header><p class=\"wid-file\"><bdi dir=\"ltr\">${roam.safe(s.file)}</bdi><small>${size_of(s.size)}, from this widget</small></p><button class=\"primary ends\" on-click=\"yes\">Save</button><button class=\"ends\" on-click=\"no\">Cancel</button></dialog>"
+}
+
+fn versions(w: Now, t: roam.Thing, place: roam.Place, shown: u64) -> str {
+    let rows = ""
+    let i = w.versions.len()
+    while i > 0 {
+        let v = w.versions[i - 1]
+        rows.push("<a href=\"${to_version(place, t.id, if i == w.versions.len() { 0 } else { i })}\" key=\"$i\"${if i == shown { " aria-current=\"true\"" } else { "" }}><span class=\"name\">Version $i</span><span class=\"time\"><time at=\"${v.at}\"></time></span></a>")
+        i -= 1
+    }
+    "<dialog class=\"pop\" key=\"versions\" at-press=\"end\" on-close=\"closed\" aria-label=\"Versions\"><header>Versions</header><div class=\"list wid-list\">$rows</div></dialog>"
+}
+
+/// The form for a person who has the HTML already. An agent writes it by itself.
+fn make(a: roam.Asked) -> roam.Answer {
+    let place = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+    let h = a.happened
+    if a.what == "happened" {
+        if h.name == "make" {
+            let out = roam.state(Making {})
+            out.calls = [call("widgets/make-widget", roam.json(Make { name: h.fields.lookup("name") ?? "", at: place.id.clone(), input: Begin { html: h.fields.lookup("html") ?? "" } }), "made")]
+            return out
+        }
+        if !h.ok { return roam.state(Making { problem: h.value.clone() }) }
+        return roam.Answer { calls: [call("roam/go", roam.json(Go { to: roam.link(roam.Place { at: place.id.clone(), thing: h.answer.as_str() ?? "" }) }), "")] }
+    }
+    let problem = (roam.from<Making>(a.state) ?? Making {}).problem
+    roam.Answer { html: "<form on-submit=\"make\" style=\"display: grid; gap: 8px\"><input name=\"name\" aria-label=\"Name\" placeholder=\"Name\" maxlength=\"200\" autocomplete=\"off\" required autofocus><textarea name=\"html\" aria-label=\"HTML\" placeholder=\"Paste its HTML\" rows=\"4\" spellcheck=\"false\" required></textarea><p class=\"error\" role=\"alert\">${roam.safe(problem)}</p><button class=\"primary ends\">Make</button></form><p class=\"note\">Or ask the agent in a chat for one</p>" }
+}
+
+// ---- In the chat
+
+fn in_chat(a: roam.Asked) -> roam.Answer {
+    let i = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
+    let w = roam.from<Told>(i.data) ?? return roam.Answer {}
+    let to = roam.link(roam.Place { at: i.session.clone(), thing: w.thing.clone() })
+    if a.what == "happened" { return roam.Answer { calls: [call("roam/go", roam.json(Go { to }), "")] } }
+    let name = "<a class=\"quiet-line\" href=\"$to\">${roam.icon(roam.icons.SHAPES)}<span class=\"words\">${roam.safe(w.name)}</span></a>"
+    if a.part == "shown" { return roam.Answer { html: "<div class=\"item\">$name<i hidden on-fresh=\"show\" key=\"${roam.safe("${i.conversation} ${i.id}")}\" data-at=\"${i.at}\"></i></div>" } }
+    // Nobody needs to read their own name.
+    let me = (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).id.clone()
+    let by = if i.by.id == me { "" } else { "<small class=\"by\">${roam.safe(i.by.name)}</small>" }
+    roam.Answer { html: "<style>.wid-sent > pre { margin: 0; padding: 0; background: none; box-shadow: none }</style><div class=\"item user wid-sent\">$by$name<pre>${roam.safe(w.value)}</pre><time at=\"${i.at}\"></time></div>" }
+}
+
+const STYLE: str = """
+/* The frame reaches the edges of the pane, and what is in it scrolls there. */
+.thing:has(.wid) { padding: 0; overflow: hidden }
+.thing:has(.wid) > .head { flex: none; position: static; margin: 0; padding: 12px 16px 8px }
+.thing:has(.wid) > .within { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 0 }
+.wid { display: flex; flex: 1; flex-direction: column; min-height: 0 }
+.wid-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0; color-scheme: light dark }
+/* In the row of the name, left of what can be done with any thing. */
+.wid-bar { position: relative; z-index: 3; display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 32px; margin: -40px 56px 8px auto }
+.thing:has(.wid) > .head > h1 { flex: 0 1 auto; max-width: calc(100% - 80px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.thing:has(.wid-old) > .head > h1 { max-width: calc(100% - 240px) }
+.thing:has(.wid) > .head > button { margin-left: auto }
+.wid-old { color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); white-space: nowrap }
+.wid-file { display: grid; gap: 2px; margin: 0; padding: 0 8px 12px; overflow-wrap: anywhere }
+.wid-list { max-height: 50dvh; overflow: auto }
+@media (width < 48rem) {
+  .wid-bar { height: 44px; margin: -48px 60px 4px auto }
+  .wid-bar > :is(a, button) { min-height: 44px }
+  .wid-bar > .sign { width: 44px }
+}
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a size is said in few letters" {
+    assert size_of(340) == "340 bytes" && size_of(12_400) == "12 KB" && size_of(3_449_000) == "3.4 MB"
+}

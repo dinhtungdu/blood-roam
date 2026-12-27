@@ -78,9 +78,15 @@ const UPLOAD: u32 = 50
 const UPLOADED: u32 = 51
 const ATTACHED: u32 = 52
 const TAKE: u32 = 53
+const FRAME: u32 = 54
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
-const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
+const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+/// For what a plugin runs in an `<iframe page="…">`, such as a widget, which can be anything that a model or a stranger wrote. The sandbox gives it an origin of its own, so the
+/// browser sends no sign-in with what it asks for and shows it nothing of this page. It gets what is at an https address, and Roam's own is no exception that would help it.
+/// These are the rules of Pi Roam's widgets, but for `allow-forms`: without it a browser doesn't even tell a page that its form was sent. It still goes nowhere. `eval` is for chart libraries, which make their code while they run.
+const FRAME_RULES: str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src https:; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms allow-modals; frame-ancestors 'self'"
 
 /// Where a provider sends the person back to. The browser hides the sign-in cookie on a visit from another site,
 /// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
@@ -367,10 +373,11 @@ priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.
     }
 }
 
-/// Takes in what each plugin says of itself, whenever another one is live.
+/// Takes in what each plugin says of itself, whenever another one is live or down.
 priv fn learn_kinds(setup: Setup, mut known: str) needs { world.World, std.sys.Fs } {
     let now = ""
-    for w in plugin.wanted(setup.data, setup.home) ?? [] { now.push("${w.label()}\n") }
+    // One that just crashed is left out until it runs again.
+    for w in plugin.wanted(setup.data, setup.home) ?? [] { now.push("${w.label()} ${std.sys.Fs.exists("${setup.data}/run/${w.name}.failed") ?? false}\n") }
     if now == known { return }
     let all = plugin.additions(setup.data, setup.home) ?? return
     world.change<()>({ mut t => .Ok(t.learn(all)) }) ?? return
@@ -510,6 +517,7 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
         b.add(.Get, "/signed-in", RETURNED)?
         b.add(.Post, "/api/people/{what}", PEOPLE)?
+        b.add(.Get, "/frame", FRAME)?
         b.add(.Get, "/join", JOIN_PAGE)?
         b.add(.Get, "/join.js", JOIN_SCRIPT)?
         b.add(.Post, "/api/join", JOIN)?
@@ -526,6 +534,8 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         // People who aren't signed in yet open these. The link's secret is after the #, so it never gets into an address the server sees.
         if meta.route_id == JOIN_PAGE { return .Reply(file("${setup.home}/server/web/join.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer")) }
         if meta.route_id == JOIN_SCRIPT { return .Reply(file("${setup.home}/server/web/join.js", "text/javascript; charset=utf-8")) }
+        // Nothing of anyone is in it, so it needs no sign-in, which the browser may leave out for a frame.
+        if meta.route_id == FRAME { return .Reply(file("${setup.home}/server/web/frame.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", FRAME_RULES).with_header("Referrer-Policy", "no-referrer")) }
         if meta.route_id == JOIN {
             if !(req.header("X-Roam") is .Some(_)) { return .Reply(http.Response.status(403)) }
             let j = try { req.json<world.Joining>()? } catch { http.Answered { answer } => return .Reply(answer.clone()) }

@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 29 | 11 | 3 |
-| Their features, with the base | 170 | 52 | 156 | 7 |
+| Pi's 44 plugins | 1 | 30 | 10 | 3 |
+| Their features, with the base | 176 | 52 | 151 | 7 |
 | Studio's features | 30 | 9 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 15 differ and 3 are missing here.
@@ -271,7 +271,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
 - Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
 
-**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat.
+**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat. Version 4 has `roam/save`, for a file from a frame.
 
 ### Texts that several write at once
 
@@ -292,6 +292,31 @@ The design for `documents`, and for any other plugin with such a text. It is in 
 **Why not Pi's way.** Ids for letters are needed when there is no server that sees everything, or when a change has to find its place after a year. We have the server, and the ids cost memory for each letter, their own shape on disk and a step that makes them new. Our way is about 250 lines, works on plain text, and one test with random writers, delays and lost answers shows that all end the same.
 
 **What it costs.** A page asks for the whole text at each change, so a document has at most 500 KB. Pi has 2 MB. Finer live data (D3) would change that.
+
+### Pages with JavaScript of their own
+
+The design for `widgets`, and for any other plugin that runs HTML with a script in it. It is in `server/web/frame.html`, and in `core.js` under "Frames".
+
+**What Pi does.** The server gives out an address that works once, and serves the widget there with rules that shut it in. Its page hears what the widget asks for and passes it on, 1500 lines of TypeScript for this one plugin.
+
+**What we do.** An `<iframe page="METHOD">` in what a part draws. It loads `/frame`, which is empty and the same for everybody. The page around it asks the plugin for the HTML, as it asks for anything, and hands it over. So the frame needs no sign-in and no address of its own, and the server keeps nothing for it. A part names what the frame may ask of its plugin. That is all a plugin writes for it.
+
+**What keeps it safe.** Whoever writes a widget is a model, or someone who can write to one. So its script is taken for hostile.
+
+- The frame has an origin of its own, `null`, by the `sandbox` in the server's rules for `/frame` and again in the page. One without the other is enough. So it has no cookie, no storage, and can't read or change the page around it. The browser sends no sign-in with what it asks for, also when it walks to one of Roam's addresses by itself.
+- Its rules let it load from https and nowhere else, so not from Roam at an http address, nor from other programs on this computer. Where Roam has an https address, it is a stranger there like any other site.
+- It can't open windows, leave for another page, or take the whole page elsewhere. A form in it goes nowhere.
+- It can only ask the page. The page looks from which frame that comes, takes only the methods that the part names, only those of the part's own plugin, and writes over what the frame says of the widget, the version and the frame's name. So a widget can't speak for another one. The server then checks the person's role, as with every call.
+- A file is saved only when the person said yes, under a plain name and as bytes, so nothing in it runs as Roam.
+- What it sends goes only to the chat that it is in. In a project it goes nowhere. Else whoever can write a widget there could speak as someone else in a chat of theirs.
+- What it reports is told to the agent as data, on one line each, with who reported it.
+- Roam's own page is in no frame of anyone (`frame-ancestors`).
+
+`test/widgets.sh` has a widget that tries all of it, some forty ways.
+
+**What it can do, as in Pi.** It can send what it knows to any https address: its state, and the names of who has it open. It can send to the agent without a press. A script that never ends can hold up its frame, and in some browsers the page.
+
+**The state.** One JSON object on the server, which steps change ("set this key"). A frame shows its own change at once and sends it with a number. The server's value says which numbers of each frame are in it. So nothing is shown twice, a change that is sent again after a crash counts once, and the page in between needs to know nothing of it. Pi's page puts the answers and the values in order for that.
 
 ### Code mode
 
@@ -348,9 +373,12 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
 | Run a command on the page | people only | It is the person's own browser. The agent calls the methods behind it | none |
 | Change their own shortcuts | yes, for the person who asks | `commands__set`, `commands__list` | their settings |
-| Open a view on the person's page | a document | `documents__show`: it opens next to the chat on a desk, unless the person is writing, and a phone has a line to press. Other views it links to in its answer. Later, with tabs | `open` |
+| Open a view on the person's page | a document or a widget | `documents__show` and `widgets__show`: it opens next to the chat on a desk, unless the person is writing, and a phone has a line to press. Other views it links to in its answer. Later, with tabs | `open` |
 | Write in a document, comment on it, answer, bring an earlier text back | yes | `documents__edit`, `write`, `comment`, `reply`, `resolve`, `restore` | tools of the kind |
 | Send comments on a document to the agent | people only | It tells the agent what a person said | `send` |
+| Use a widget, look at its versions, see who has it open | yes | `widgets__state`, `change_state`, `read`, `frames`, `run` | tools of the kind |
+| Paste HTML as a new widget | yes | `widgets__make_widget`, `write`, `edit` | `make` |
+| Send from a widget to the agent, save a file from one | people only | The one tells the agent what a person did. The other is about the person's own computer | `send` |
 | Make a project | with a role | `chats__make_project` | `pi.coding` |
 | Give roles, invite, make groups, make private | with a role: admin there | `things__share`, `things__invite`, `things__private`, `things__group` and others | Share tools |
 | Take a person out of Roam, sign out a browser, make a link for another one | people only | It is about who someone is. Pi keeps it for people too | none |
@@ -567,16 +595,17 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 
 - Left out: what the Mac and Windows apps need from the page. The later iPhone app may need some of it
 
-### pi.html-widgets · missing
+### pi.html-widgets · part
 
-This is what a page with its own JavaScript is for. We had such pages, made with `plugin app`, but nobody could use one except by hand, so they are gone. A widget needs a safe frame, state that everyone and the agent share, and a place in a chat.
-
-- [ ] The agent makes a widget in a chat, with every version kept
-- [ ] State shared live by everyone and the agent
-- [ ] Who has it open
-- [ ] A widget sends a value to the agent, as the person's message
-- [ ] It saves a file, after a question
-- [ ] The agent reads its errors and runs code in it
+- [x] The agent makes a widget in a chat or a place, with every version kept, and shows it next to the chat. Also in New…, in lists, with `@` and on Home
+- [x] State shared live by everyone and the agent
+- [x] Who has it open, with a live value of each
+- [x] A widget sends a value to the agent, as the person's message
+- [x] It saves a file, after a question
+- [x] The agent reads its errors and runs code in it
+- [ ] A switch for each tool, in each place
+- Differs: `onsubmit` works in a form, which Pi's frame never tells a widget of. The agent sees a value at its next step, where Pi waits until its work is done. An error names the line from the `<script>` on, because the HTML is written into the frame. "Pages with JavaScript of their own" in part 2 has the frame
+- More here: plain HTML looks like Roam, light and dark, and a widget has the look's colors. A person can look at the older versions
 
 ### pi.layout · missing
 
@@ -940,7 +969,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 - [x] The message box on top, and New chat with its aurora
 - [x] Needs you, Working, Next, Earlier. What is empty isn't there
-- [~] Everything in one list, at most three of a kind. Missing: boards and widgets, which aren't here
+- [~] Everything in one list, at most three of a kind. Missing: boards, which aren't here
 - [x] Rows from plugins, such as what comes up today
 - [x] The list holds still while you point at it
 - [x] Cmd+J goes there and back
@@ -1014,7 +1043,7 @@ These touch the same few files, so one worker does them one after another: `host
 
 **4. More than coding.**
 1. Documents, first alone and then with several writing at once
-2. Widgets
+2. Widgets. Done
 3. MCP servers
 4. Boards
 5. Agents that write to each other

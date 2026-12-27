@@ -38,6 +38,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | an app with a lot of data, or one to search in | tables on the server side |
 | something that takes long, with its progress on the page | a job on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
+| a chart, a form, a checklist, a game or a small tool, now | nothing: make a widget with your `widgets` tools |
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
 | helpers that work next to you | nothing: use your `subagents` tools |
@@ -115,6 +116,7 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `on-write` | on a textarea in which others write too: tells every change, with the text it has now in `a.happened.value` and the one before in `a.happened.fields` as `was`. When its `value` changes from elsewhere, the cursor and the selection stay at their words. See "A text that several write" |
 | `on-select` | words in it were selected, which `a.happened.value` has, or none are any more. Give what is in it `data-from` and `data-to`, such as where a paragraph stands in its text: `a.happened.fields` has the `from` of the first one, the `to` of the last one, and as `before` what stands before the words in the first one |
 | `on-fresh` | with a `key` and `data-at`, a time in milliseconds: told once when it came on the page within ten seconds after that time, to open something that an agent just made. Never on a phone, nor while the person is writing |
+| `page` | on an `<iframe>`: the method of your plugin that gives HTML with a script of its own. See "HTML with a script of its own" |
 | `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
 | `picks` | on a list of buttons in a form: the arrow keys go through them while the person types in the form's field, Enter or Tab presses the marked one, and Escape hides the list until it is drawn again |
 | `on-leave` | the person is done with the element: the `focus` went elsewhere, a `press` or a `scroll` beside it, or a phone's `keyboard` was put down. `a.happened.value` has which |
@@ -296,6 +298,7 @@ With `again: true` the page makes it again and again while the server or the plu
 | `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
 | `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, `name` with a `roam.Mention` for the word at the cursor, `back` with a message as `{text, files, mentions}`, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
 | `roam/go` | `to`: an address from `roam.link` |
+| `roam/save` | `frame` and `yes`: the person's answer to a file that something in a frame wants to save |
 | `roam/run` | `command`: does a command, by its full name such as `commands/open` |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
@@ -325,6 +328,23 @@ When people and agents write in one text at the same time, nobody's words may be
 - Send with `again: true` in the call, so that it goes on trying while the server or your plugin is down. A change that comes twice counts once.
 
 A method gets and answers the whole text, so this is for texts of some hundred KB at most. `roam.markdown_blocks(text)` draws Markdown and says where each paragraph stands in it.
+
+### HTML with a script of its own
+
+For a chart, a form or a small tool that you make for a person, make a widget with the tools `widgets`, and no plugin. This is for a plugin that has such HTML itself, for instance from elsewhere, or a drawing library that needs JavaScript.
+
+```html
+<iframe key="v3" title="Map" page="html" with='{"thing":"7"}' gets="places" calls="move" gone="closed" look="--studio-ink --studio-blue" on-save="save"></iframe>
+```
+
+It runs in a frame that can't reach Roam, the person's sign-in or the page around it, whatever is in it. All methods it names are your plugin's own, and what `with` says is in each question to them, over anything that the frame says:
+
+- `page` is asked for the HTML, and answers `{"html": "…"}`. `key` has to change when another HTML should run.
+- `gets` are methods whose answers the frame has, now and whenever they change. `calls` are the ones it may ask, and each gets `frame` too, a name for this opening of it. A call can arrive twice, so give it a number and count it once. `gone` is told when the frame closes.
+- `look` names CSS variables of the look that it gets.
+- `on-save` hears that it wants to save a file. `a.happened.fields` has the `frame`, a `name` and the `size`. Ask the person, and answer with `roam/save`. When `frame` is empty, the frame that asked is gone.
+
+In the frame, `roam.watch("places", (value) => …)`, `await roam.call("move", { … })` and `await roam.save(blob, name)` do that. `plugins/widgets` shows all of it.
 
 ## The server side
 
@@ -599,6 +619,7 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
 
 A plugin can also put something of its own in a chat: `host.add(c.conversation, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
 To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets a `roam.Item` with your `data`.
+When it is what a person did in your plugin, say `by: c.by.clone()`, and it is theirs. Check with `host.may` first that they may write there.
 
 So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times at once, in one script or in several of one reply, the helpers work at the same time.
 A helper has the same tools, so it could start helpers too. To forbid that, give the method `main: true`.

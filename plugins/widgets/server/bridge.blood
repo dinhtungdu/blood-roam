@@ -1,0 +1,257 @@
+/// What stands in front of a widget's own HTML in its frame: the look, and `pi`, which is all that its script can do besides what any page can.
+/// It runs on what `server/web/frame.html` gives every frame, `roam`, and takes that away from the widget. Nothing here is trusted by anyone: the server checks each call.
+namespace widgets.server
+
+/// The look's values by short names, as colors that a chart can read too, and how plain HTML looks. `:where` counts less than any style of the widget itself.
+const LOOK: str = r#"<style>
+@property --ink { syntax: "<color>"; inherits: true; initial-value: black }
+@property --soft { syntax: "<color>"; inherits: true; initial-value: gray }
+@property --pane { syntax: "<color>"; inherits: true; initial-value: white }
+@property --card { syntax: "<color>"; inherits: true; initial-value: white }
+@property --line { syntax: "<color>"; inherits: true; initial-value: silver }
+@property --blue { syntax: "<color>"; inherits: true; initial-value: blue }
+@property --mint { syntax: "<color>"; inherits: true; initial-value: green }
+@property --amber { syntax: "<color>"; inherits: true; initial-value: orange }
+@property --coral { syntax: "<color>"; inherits: true; initial-value: tomato }
+@property --violet { syntax: "<color>"; inherits: true; initial-value: purple }
+@property --sky { syntax: "<color>"; inherits: true; initial-value: skyblue }
+:root {
+  --ink: var(--studio-ink); --soft: var(--semantic-color-text-secondary); --pane: var(--studio-pane); --card: var(--semantic-color-background-surface); --line: var(--semantic-color-border-secondary);
+  --blue: var(--studio-blue); --mint: var(--studio-mint); --amber: var(--studio-amber); --coral: var(--studio-coral); --violet: var(--studio-violet); --sky: var(--studio-sky);
+}
+:where(*, ::before, ::after) { box-sizing: border-box }
+:where(html) { color: var(--ink); font: 400 15px/1.6 var(--semantic-font-family-ui); letter-spacing: -0.006em; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; overflow-wrap: break-word }
+:where(body) { margin: 4px 16px 24px }
+:where(h1) { margin: 0 0 16px; font-size: 20px; font-weight: 600; line-height: 1.25; letter-spacing: -0.018em }
+:where(h2) { margin: 24px 0 8px; font-size: 17px; font-weight: 600; line-height: 1.333 }
+:where(h3) { margin: 24px 0 8px; font-size: 15px; font-weight: 600; line-height: 1.333 }
+:where(small) { color: var(--soft); font-size: 13px }
+:where(a) { color: var(--semantic-color-text-link) }
+:where(:focus-visible) { outline: 2px solid var(--semantic-color-focus-ring); outline-offset: -2px }
+:where(button) { min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--semantic-color-background-fill-secondary); color: var(--ink); font: 500 13px/20px var(--semantic-font-family-ui); cursor: pointer }
+:where(button:hover) { background: var(--semantic-color-background-fill-secondary-hover) }
+:where(button.primary, button[type=submit]) { background: var(--semantic-color-background-fill-primary); color: var(--semantic-color-text-on-primary-fill) }
+:where(button.primary:hover, button[type=submit]:hover) { background: var(--semantic-color-background-fill-primary-hover) }
+:where(button:disabled) { opacity: 0.4; cursor: default }
+:where(input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea, select) { max-width: 100%; min-height: 32px; padding: 6px 12px; border: 0; border-radius: 8px; background-color: var(--semantic-color-background-fill-secondary); color: inherit; font: 400 15px/20px var(--semantic-font-family-ui) }
+:where(input[type=checkbox], input[type=radio]) { width: 16px; height: 16px; margin: 0 8px 0 0; vertical-align: -2px; accent-color: var(--semantic-color-background-fill-selected) }
+:where(input[type=range], progress) { accent-color: var(--semantic-color-background-fill-selected) }
+:where(table) { width: 100%; border-collapse: collapse }
+:where(th, td) { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); text-align: start }
+:where(th) { color: var(--soft); font-size: 13px; font-weight: 500 }
+:where(pre, code) { font-family: var(--semantic-font-family-code); font-size: 13px }
+:where(pre) { white-space: pre-wrap }
+:where(img, svg, canvas, video) { max-width: 100% }
+:where(hr) { border: 0; border-top: 1px solid var(--line) }
+@media (width < 48rem) {
+  :where(button) { min-height: 44px; font-size: 15px }
+  :where(input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea, select) { min-height: 44px; font-size: 16px }
+}
+</style>"#
+
+const BRIDGE: str = r#"<script>
+(() => {
+  const { name: me, call, watch, save } = roam
+  delete globalThis.roam
+  const later = (promise) => promise.catch(() => {})
+
+  // ---- What goes wrong, for the agent: each text once, 20 at most, some at a time.
+  const MOST_ERRORS = 20
+  const here = String(location.href)
+  const words = (values) => values.map((value) => {
+    try { return typeof value === "string" ? value : value instanceof Error ? String(value.stack || value) : JSON.stringify(value) ?? String(value) } catch { return String(value) }
+  }).join(" ").split(here).join("widget").replaceAll("<anonymous>:", "script:").slice(0, 2000)
+  const told = new Set()
+  let news = []
+  const problem = (kind, ...values) => {
+    const text = words(values)
+    if (!text || told.has(text) || told.size >= MOST_ERRORS) return
+    told.add(text)
+    news.push({ kind, text })
+    if (news.length === 1) setTimeout(() => { later(call("report", { errors: news })); news = [] }, 1000)
+  }
+  const plain = console.error
+  console.error = (...values) => { problem("console", ...values); plain.apply(console, values) }
+  addEventListener("error", (event) => {
+    const from = event.target?.src || event.target?.href
+    if (from) return problem("blocked", `Could not load ${from}`)
+    // A stack has the place already, but not for what can't even be read. Lines count from the start of the `<script>`.
+    const said = String(event.error?.stack || event.message)
+    problem("uncaught", /:\d+:\d+/.test(said) ? said : `${said} (script:${event.lineno}:${event.colno})`)
+  }, true)
+  addEventListener("unhandledrejection", (event) => problem("uncaught", event.reason ?? "A promise failed"))
+  addEventListener("securitypolicyviolation", (event) => problem("blocked", `A widget can't use ${event.blockedURI || "this"} (${event.violatedDirective})`))
+
+  // ---- pi.state: the server's value with what was changed here and isn't in it yet on top.
+  // Each change has a number, and the value says up to which one of this frame it has them. So nothing is shown twice, and one that is sent again counts once.
+  let server, shown
+  let changes = [] // { number, steps, ok, no }
+  let last = 0
+  let sending = false
+  const watchers = new Set()
+  const loaded = []
+  const copy = (value) => JSON.parse(JSON.stringify(value))
+  const frozen = (value) => { if (value && typeof value === "object") { Object.values(value).forEach(frozen); Object.freeze(value) } return value }
+  const isBox = (value) => value !== null && typeof value === "object"
+  function make(state, [verb, path, ...rest]) {
+    let at = state
+    for (const step of verb === "p" ? path : path.slice(0, -1)) at = at[step]
+    const end = path.at(-1)
+    if (verb === "p") at.splice(rest[0], rest[1], ...rest[2])
+    else if (verb === "s") at[end] = copy(rest[0])
+    else if (Array.isArray(at)) at.splice(end, 1)
+    else delete at[end]
+  }
+  // The steps from one value to another.
+  function steps(old, now, path = []) {
+    if (JSON.stringify(old) === JSON.stringify(now)) return []
+    if (!isBox(old) || !isBox(now) || Array.isArray(old) !== Array.isArray(now)) return [["s", path, now]]
+    if (!Array.isArray(old)) return [
+      ...Object.keys(old).filter((key) => !Object.hasOwn(now, key)).map((key) => ["d", [...path, key]]),
+      ...Object.keys(now).flatMap((key) => (Object.hasOwn(old, key) ? steps(old[key], now[key], [...path, key]) : [["s", [...path, key], now[key]]])),
+    ]
+    if (old.length === now.length) return old.flatMap((one, i) => steps(one, now[i], [...path, i]))
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+    let start = 0
+    while (start < Math.min(old.length, now.length) && same(old[start], now[start])) start++
+    let end = 0
+    while (end < Math.min(old.length, now.length) - start && same(old.at(-1 - end), now.at(-1 - end))) end++
+    return [["p", path, start, old.length - start - end, now.slice(start, now.length - end)]]
+  }
+  function show() {
+    let value = copy(server.value)
+    for (const one of changes) {
+      const next = copy(value)
+      // One that doesn't fit over what others did meanwhile isn't drawn. The server decides about it.
+      try { for (const step of one.steps) make(next, step); value = next } catch {}
+    }
+    shown = frozen(value)
+    const now = shown
+    for (const watcher of [...watchers]) {
+      if (now !== shown) return // a watcher changed it, and all of them were told of that
+      try { watcher(shown, { pending: changes.length }) } catch (error) { console.error(error) }
+    }
+  }
+  watch("shared", (value) => {
+    if (server && value.revision < server.revision) return
+    server = value
+    const has = value.took.find((one) => one.frame === me)?.number ?? 0
+    for (const one of changes) if (one.number <= has) one.ok()
+    changes = changes.filter((one) => one.number > has)
+    show()
+    loaded.splice(0).forEach((done) => done())
+  })
+  async function send() {
+    if (sending) return
+    sending = true
+    while (changes.some((one) => !one.sent)) {
+      const now = changes.filter((one) => !one.sent)
+      for (const one of now) one.sent = true
+      const refused = await call("change", { changes: now.map(({ number, steps }) => ({ number, steps })) }).then(({ refused }) => refused, (error) => now.map(({ number }) => ({ number, why: error.message })))
+      for (const { number, why } of refused) {
+        const one = changes.find((other) => other.number === number)
+        if (!one) continue
+        changes = changes.filter((other) => other !== one)
+        one.no(new Error(why))
+      }
+      if (refused.length) show()
+      // The others stay on top until the value has them, but whoever waits knows now.
+      for (const one of now) one.ok()
+    }
+    sending = false
+  }
+  const get = async () => { if (!server) await new Promise((done) => loaded.push(done)); return shown }
+  const state = Object.freeze({
+    get value() { return shown },
+    get pending() { return changes.length },
+    get,
+    watch(watcher) {
+      watchers.add(watcher)
+      if (server) watcher(shown, { pending: changes.length })
+      return () => watchers.delete(watcher)
+    },
+    change(edit) {
+      // Before the state is there it waits. After that it is drawn before this returns.
+      if (!server) return get().then(() => state.change(edit))
+      return new Promise((ok, no) => {
+        const draft = copy(shown)
+        if (edit(draft) instanceof Promise) throw new Error("pi.state.change: the function has to be done when it returns, so it can't be async")
+        const made = steps(shown, copy(draft))
+        if (!made.length) return ok()
+        changes.push({ number: ++last, steps: made, ok, no })
+        show()
+        send()
+      })
+    },
+  })
+
+  // ---- pi.presence, and what the server knows of this frame: its size, whether it is seen, and that it is still there.
+  let people
+  const others = new Set()
+  let mine = null
+  let seen = false
+  let at = 0
+  let timer
+  const present = () => { timer = undefined; at = Date.now(); later(call("present", { width: innerWidth, height: innerHeight, visible: seen && document.visibilityState === "visible", value: mine })) }
+  const soon = () => { timer ??= setTimeout(present, Math.max(0, at + 100 - Date.now())) }
+  addEventListener("resize", soon)
+  document.addEventListener("visibilitychange", soon)
+  new IntersectionObserver(([one]) => { seen = one.isIntersecting; soon() }).observe(document.documentElement)
+  setInterval(present, 20_000)
+  soon()
+  const presence = Object.freeze({
+    get people() { return people ?? [] },
+    get me() { return people?.find((one) => one.me) },
+    watch(watcher) {
+      others.add(watcher)
+      if (people) watcher(people)
+      return () => others.delete(watcher)
+    },
+    set(value) {
+      const text = JSON.stringify(value ?? null)
+      if (text === undefined || text.length > 4096) throw new Error("pi.presence.set: it takes JSON of at most 4 KB")
+      mine = JSON.parse(text)
+      soon()
+    },
+  })
+  const ran = new Set()
+  const AsyncFunction = (async () => {}).constructor
+  async function run({ id, code }) {
+    if (ran.has(id)) return
+    ran.add(id)
+    let done
+    try {
+      const value = await new AsyncFunction(code)()
+      const text = JSON.stringify(value ?? null) ?? "null"
+      if (text.length > 1048576) throw new Error("The value is larger than 1 MB")
+      done = { ok: true, value: JSON.parse(text) }
+    } catch (error) { done = { ok: false, error: words([error]) } }
+    later(call("ran", { id, ...done }))
+  }
+  watch("people", ({ rows, asked }) => {
+    if (asked.some((one) => one.frame === me)) call("asked", {}).then((all) => all.forEach(run), () => {})
+    const now = rows.map(({ frame, name, person, since, visible, value }) => ({ frame, name, person, me: frame === me, since, visible, value }))
+    if (JSON.stringify(now) === JSON.stringify(people)) return
+    people = frozen(now)
+    for (const watcher of [...others]) try { watcher(people) } catch (error) { console.error(error) }
+  })
+
+  let sent = 0
+  const pi = {
+    state,
+    presence,
+    // To the agent of the chat that the widget is in, as this person's message.
+    async send(value) {
+      const text = JSON.stringify(value)
+      if (text === undefined || text.length > 65536) throw new Error("pi.send: it takes JSON of at most 64 KB")
+      await call("send", { number: ++sent, value: JSON.parse(text) })
+    },
+    // Asks the person whether they want the file. Answers whether they do.
+    download: (file, name) => save(file, name),
+  }
+  Object.defineProperty(globalThis, "pi", { value: Object.freeze(pi) })
+})()
+</script>"#
+
+/// The widget's HTML as its frame gets it.
+fn framed(html: str) -> str { "$LOOK$BRIDGE\n$html" }

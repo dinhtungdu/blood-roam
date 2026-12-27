@@ -172,6 +172,19 @@ Use what works on both, and don't ask which system it is.
 - On a Mac `mod` is Cmd alone, as in Pi. Ctrl+J does nothing there, and a test needs the modifier of its system.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
+- **A flex item keeps its `z-index` also when it isn't positioned.** So a row that was `sticky` and is made `static` still lies over what is moved onto it.
+- A press that a test sends into a frame is found by what was drawn last. After it scrolled there, it waits a second. On a phone's page it has to be a finger, because a mouse sometimes misses there.
+
+## A frame with foreign HTML
+
+- **Without `allow-forms` a browser doesn't tell a page that its form was sent,** so `onsubmit` never runs, and nothing says why but a line on the console. With it, `form-action 'none'` still lets no form go anywhere.
+- An `<iframe>` with `srcdoc` or a `blob:` address has the rules of the page around it, and no script of its own runs there. So it needs an address with rules of its own.
+- `document.open()` takes every listener off the window, also the one that called it. What the script put on `globalThis` stays.
+- Chrome counts the lines of a script that was written in with `document.write` from its `<script>`, and calls the file `<anonymous>`.
+- A canvas can't read `light-dark()`. A variable that is registered as a color with `@property` gives the color itself.
+- **Data that says "there is something to do" needs to say what.** Two in a row look the same when nobody looked between them, and the second was never done. The same goes for a number that begins anew after a restart: the frame took new code for code it had run. So such ids come from the clock.
+- A plugin that is killed just before the server is was left out of the kinds of things until something else changed. `learn_kinds` in `server/main.blood` now looks at that too. Only killing both in one test found it.
+
 ## A text that several write
 
 - **Test it with random writers before there is a page.** Pages, an agent, late and lost answers and answers that come twice, all in one unit test with a mark of its own for each thing that was put in. It takes a second for 60 games, and it fails when one rule for the order is turned around.

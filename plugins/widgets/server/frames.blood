@@ -1,0 +1,204 @@
+/// Who has a widget open now, and code that runs in one of its frames. All of it is only in memory: a frame says again and again that it is there, so after a restart
+/// it is known again. The page made up a frame's name, so the first person who says one has it, and nobody else can speak for it.
+namespace widgets.server
+
+/// A frame that is open. `visible` says whether it is in sight, and `value` is what its page set for the others to see.
+@derive(std.Json, roam.Shape)
+struct Row {
+    /// The open frame, as `run` takes it.
+    pub frame: str
+    /// Who has it open.
+    pub person: str
+    pub name: str
+    pub version: u64
+    pub width: u64
+    pub height: u64
+    pub visible: bool
+    /// Since when, in milliseconds.
+    pub since: i64
+    pub value: std.json.Value
+}
+
+@derive(std.Json, roam.Shape)
+struct Frames { pub frames: Vec<Row> }
+
+/// That a frame has code to run. With its number, because one can be done and the next one be there before anybody looks.
+@derive(std.Json, roam.Shape)
+struct Waits { pub frame: str, pub id: u64 }
+
+/// What the frames themselves get.
+@derive(std.Json, roam.Shape)
+struct People { pub rows: Vec<Row>, pub asked: Vec<Waits> }
+
+@derive(std.Json, roam.Shape)
+struct Present { pub thing: str, pub version: u64, pub frame: str, pub width: u64, pub height: u64, pub visible: bool, pub value: std.json.Value }
+
+@derive(std.Json, roam.Shape)
+struct OfFrame { pub thing: str, pub frame: str }
+
+@derive(std.Json, roam.Shape)
+struct Run {
+    /// The widget's id.
+    pub thing: str
+    /// One of the open frames, from widgets__frames.
+    pub frame: str
+    /// The body of an async function. What it returns, as JSON, is the answer.
+    pub code: str
+    /// How long to wait for the answer, in milliseconds, at most 60000.
+    pub wait_ms: i64 = 10_000
+}
+
+@derive(std.Json, roam.Shape)
+struct Ran { pub ok: bool, pub value: std.json.Value = std.json.Value.Null, pub error: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct RanIn { pub thing: str, pub frame: str, pub id: u64, pub ok: bool, pub value: std.json.Value = std.json.Value.Null, pub error: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Ask { pub id: u64, pub code: str }
+
+struct Asking { priv ask: Ask, priv answer: Option<Ran> = Option.None }
+
+struct Open { priv thing: str, priv row: Row, priv heard: i64, priv asks: Vec<Asking> = [] }
+
+/// `gone` are the names of those that closed last, because what one said before that can still be on its way.
+struct Known { priv open: Vec<Open> = [], priv gone: Vec<str> = [], priv last: u64 = 0 }
+
+/// A frame says every 20 seconds that it is there, but a browser lets a page in the background speak only once a minute.
+const GONE_MS: i64 = 150_000
+const MOST_CODE: u64 = 262_144
+const NAME: u64 = 64
+
+fn nobody() -> std.sync.Mutex<Known> { std.sync.Mutex.new(Known {}) }
+
+/// Takes out who wasn't heard of for long. Answers whether there was one.
+fn Known.tidy(mut k: Known, now: i64) -> bool {
+    let n = k.open.len()
+    k.open.retain { o => now - o.heard < GONE_MS }
+    k.open.len() != n
+}
+
+fn Known.close(mut k: Known, frame: str) {
+    k.open.retain { o => o.row.frame != frame }
+    k.gone.push(frame.clone())
+    if k.gone.len() > 200 { k.gone = k.gone.slice(100, k.gone.len()) }
+}
+
+/// The frame of a name, for the person who has it open. None for everybody else.
+fn Known.at(k: Known, thing: str, frame: str, person: str) -> Option<u64> {
+    for i in 0..k.open.len() { if k.open[i].row.frame == frame && k.open[i].thing == thing && k.open[i].row.person == person { return .Some(i) } }
+    .None
+}
+
+/// Answers whether anyone sees something new.
+fn Known.hear(mut k: Known, p: Present, by: roam.Who, now: i64) -> bool fails { host.Refused } {
+    if p.frame.is_empty() || p.frame.len() > NAME || p.value.encode().len() > 4 * 4096 { fail no("that is no frame") }
+    if k.gone.contains(p.frame) { return false }
+    let row = Row { frame: p.frame.clone(), person: by.id.clone(), name: by.name.clone(), version: p.version, width: p.width, height: p.height, visible: p.visible, since: now, value: p.value.clone() }
+    if k.at(p.thing, p.frame, by.id) is .Some(i) {
+        row.since = k.open[i].row.since
+        k.open[i].heard = now
+        if std.json.encode(row) == std.json.encode(k.open[i].row) { return false }
+        k.open[i].row = row
+        return true
+    }
+    for o in k.open { if o.row.frame == p.frame { fail no("that frame is someone else's") } }
+    k.open.push(Open { thing: p.thing.clone(), row, heard: now })
+    true
+}
+
+fn Known.rows(k: Known, thing: str) -> People {
+    let out = People { rows: [], asked: [] }
+    for o in k.open { if o.thing == thing {
+        out.rows.push(o.row.clone())
+        for a in o.asks { if a.answer.is_none() { out.asked.push(Waits { frame: o.row.frame.clone(), id: a.ask.id }) } }
+    } }
+    out
+}
+
+fn present(open: std.sync.Mutex<Known>, p: Present, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    let new = open.with { mut k => k.hear(p, by, now)? }
+    if new { host.tell() }
+}
+
+fn closed(open: std.sync.Mutex<Known>, f: OfFrame, by: roam.Who) needs { std.sys.Fs } {
+    let there = open.with { mut k =>
+        let there = k.at(f.thing, f.frame, by.id).is_some()
+        if there { k.close(f.frame) }
+        there
+    }
+    if there { host.tell() }
+}
+
+/// The code that waits in a frame, for the person who has it open.
+fn asked(open: std.sync.Mutex<Known>, f: OfFrame, by: roam.Who) -> Vec<Ask> {
+    open.with { mut k =>
+        let out: Vec<Ask> = []
+        if k.at(f.thing, f.frame, by.id) is .Some(i) { for a in k.open[i].asks { if a.answer.is_none() { out.push(a.ask.clone()) } } }
+        out
+    }
+}
+
+fn ran(open: std.sync.Mutex<Known>, r: RanIn, by: roam.Who) {
+    open.with { mut k => if k.at(r.thing, r.frame, by.id) is .Some(i) {
+        for a in mut k.open[i].asks { if a.ask.id == r.id && a.answer.is_none() { a.answer = .Some(Ran { ok: r.ok, value: r.value.clone(), error: short(r.error, 2000) }) } }
+    } }
+}
+
+/// Answers 0 when there is no such frame. The id is a time, so that after a restart none comes again: a frame that ran one does nothing for the same id.
+fn Known.ask(mut k: Known, thing: str, frame: str, code: str, now: i64) -> u64 {
+    let id = std.num.max(k.last + 1, now.to_u64())
+    for o in mut k.open { if o.row.frame == frame && o.thing == thing {
+        o.asks.push(Asking { ask: Ask { id, code: code.clone() } })
+        k.last = id
+        return id
+    } }
+    0
+}
+
+/// Has code run in one frame, on the screen of whoever has it open, and waits for what came of it.
+fn run(open: std.sync.Mutex<Known>, r: Run) -> Ran needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    if r.code.is_empty() || r.code.len() > MOST_CODE { fail no("give code of at most 256 KB") }
+    let now = time()
+    let id = open.with { mut k => k.ask(r.thing, r.frame, r.code, now) }
+    if id == 0 { return Ran { ok: false, error: "There is no open frame ${r.frame} of this widget. widgets__frames lists them." } }
+    host.tell()
+    let until = time() + std.num.clamp(r.wait_ms, 100, 60_000)
+    loop {
+        let late = time() > until
+        let done = open.with { mut k => k.settled(r.frame, id, late) }
+        if done is .Some(out) { return out.clone() }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// What came of code, or that nothing will. It is forgotten then.
+fn Known.settled(mut k: Known, frame: str, id: u64, late: bool) -> Option<Ran> {
+    let i: u64 = 0
+    while i < k.open.len() && k.open[i].row.frame != frame { i += 1 }
+    if i == k.open.len() { return .Some(Ran { ok: false, error: "The frame was closed." }) }
+    let out: Option<Ran> = .None
+    let left: Vec<Asking> = []
+    for a in k.open[i].asks { if a.ask.id == id { out = a.answer.clone() } else { left.push(a.clone()) } }
+    if out.is_none() && late { out = .Some(Ran { ok: false, error: "The frame did not answer in time. One that isn't in sight may be asleep." }) }
+    if out.is_some() { k.open[i].asks = left }
+    out
+}
+
+test "a frame is of who opened it, and goes when it isn't heard of" {
+    let k = Known {}
+    let kim = roam.Who { kind: "person", id: "1", name: "Kim" }
+    let ana = roam.Who { kind: "person", id: "2", name: "Ana" }
+    let p = Present { thing: "5", version: 1, frame: "a", width: 390, height: 700, visible: true, value: .Null }
+    assert k.hear(p, kim, 1000)? && !k.hear(p, kim, 2000)?
+    let other: Option<bool> = (try k.hear(p, ana, 2000)).ok()
+    assert other.is_none() && k.at("5", "a", "2").is_none() && k.at("6", "a", "1").is_none() && k.rows("5").rows.len() == 1 && k.rows("6").rows.is_empty()
+    assert k.rows("5").rows[0].since == 1000
+    p.value = roam.json(3u64)
+    assert k.hear(p, kim, 3000)? && !k.tidy(4000) && k.tidy(3000 + GONE_MS) && k.rows("5").rows.is_empty()
+    // What it said before it closed can come after that.
+    assert k.hear(p, kim, 4000)?
+    k.close("a")
+    assert !k.hear(p, kim, 4001)? && k.rows("5").rows.is_empty() && k.settled("a", 1, false).is_some()
+}

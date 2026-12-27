@@ -14,6 +14,10 @@ pub struct Check { pub plugin: str, pub call: Call }
 @derive(std.Json, roam.Shape)
 pub struct RoleOf { pub by: roam.Who, pub at: str }
 
+/// What a page's frame wants to save, as the part was told of it, and whether the person said yes.
+@derive(std.Json, roam.Shape)
+struct ToSave { pub frame: str, pub yes: bool = false }
+
 /// A plugin can pass on what an agent wrote: that of another session, or another conversation of the same one. Everything else is the plugin's own.
 fn sent_by(c: Call, by: roam.Who) -> roam.Who { if by.kind == "agent" || by.kind == "conversation" { by.clone() } else { c.by.clone() } }
 
@@ -182,6 +186,7 @@ pub fn core() -> roam.About {
         asks("page/roam/undo", none.clone(), none.clone())
         asks("page/roam/part", roam.shape<ToPart>(), none.clone())
         asks("page/roam/go", std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"}},\"required\":[\"to\"]}") ?? none.clone(), none.clone())
+        asks("page/roam/save", roam.shape<ToSave>(), none.clone())
         asks("page/roam/copy", roam.shape<Typed>(), none.clone())
         asks("page/roam/paste", none.clone(), text.clone())
         asks("given/chat", none.clone(), roam.shape<roam.Item>())
