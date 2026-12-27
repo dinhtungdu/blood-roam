@@ -145,8 +145,9 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `page` | the whole page | `frame/frame` |
 | `over` | on top of the page | `frame/problem`, `frame/done`, `chats/menu`, `people/share` |
 | `bar.title` | the start of the bar over the page | `frame/title` (100), `frame/beside` (200) |
-| `bar.end` | its end | `frame/waiting` (100), `frame/apps` (200), `frame/person` (900) |
+| `bar.end` | its end | `frame/waiting` (100), `frame/apps` (200), `inbox/sign` (300), `frame/person` (900) |
 | `dock` | a phone's bar at the foot | `frame/dock` |
+| `dock.end` | the end of that bar, for what is on every page | `inbox/dock` |
 | `person.menu` | the end of the menu under the person's name | |
 | `home` | Home, at the empty address | `home/home` |
 | `home.rows` | rows for Home, given and not drawn | |
@@ -186,7 +187,7 @@ A part without an `order` has 100. One with `kept: true` keeps its state in this
 
 ### Apps
 
-Every part in a slot `view.NAME` is an app: it stands by its `title` at the top right, and by its `icon` (one of `roam.icons`) in a phone's bar at the foot. A press goes back to where the person left it. A view that is seldom needed isn't an app but one of the settings, under the person's name: give its part `settings` with the lowest role in all of Roam that sees it there, or "none" for everybody.
+Every part in a slot `view.NAME` is an app: it stands by its `title` at the top right, and by its `icon` (one of `roam.icons`) in a phone's bar at the foot. A press goes back to where the person left it. A view that is seldom needed isn't an app but one of the settings, under the person's name: give its part `settings` with the lowest role in all of Roam that sees it there, or "none" for everybody. With `settings: "hidden"` it is in neither, and your plugin has a way there of its own.
 
 ### Home
 
@@ -236,7 +237,7 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
 `archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
-`minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
 
@@ -255,7 +256,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
 | `roam/say` | `conversation`, `text`: sends a message |
 | `roam/stop` | `conversation` |
-| `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. The usual card does this |
+| `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. For what a plugin asks on its own `conversation` is empty and `call` the request's `id`. The usual card does this |
 | `roam/new` | `text` (the first message), `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/done` | `said`, and `undo`: another call, as `{ to, args }`. Says for seven seconds in the bar what a press did, with Undo |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
@@ -276,6 +277,7 @@ Each method of a server side says the lowest role it needs, for people and for a
 Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.by.id`.
 
 The agents of a session are editors of that session and nothing anywhere else, until a person gives them a role in a project or in all of Roam under Share. Their session is private then.
+An agent asks for more itself, with `things__ask_admin`: a person who manages that chat or a place around it makes it admin there for an hour, a day, or until they take it back.
 
 In Blood's own names a dash is `_`: the plugin `acme.reading-list` has the namespaces `acme.reading_list.page` and `acme.reading_list.server`. `plugin new` writes them so.
 
@@ -499,11 +501,23 @@ Agents can't press it, because an agent would then approve its own work. For ano
 - `c.wake` is empty the first time, then `signal`, `time` (the `until` of the wait is there, in milliseconds) or `message` (the person wrote something, which you read once every tool has answered).
   Handle each: on `message`, answer what there is so far, or wait on.
 - `c.conversation` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.conversation` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
-- `person: true` in the wait, and `ask` too, says that a person has to do something first. The list then shows that this session needs them.
+- `c.answerer` is the person who answered, when the signal is an answer to `ask`.
+- `person: true` in the wait, and `ask` too, says that a person has to do something first. The list then shows that this session needs them, and it is in their inbox.
+- More for a `roam.Question`: `write: true` lets them write an answer, which is the signal as a text. `decline: true` adds Decline, and the signal is then `null`. `at` and `least` say which role in which place may answer, as admin of a project,
+  and `to` has the ids of the only people who may. With `made: .Some(roam.Made { kind: "keys/key", at: "roam" })` the call goes on by itself once a person made such a thing there, with `{"thing": ID}`. An answer with `to`, an address, leads to where they do that.
+- To let a question end when nobody answers, give the wait an `until`, such as now and `host.WEEK_MS`, and handle `time`.
 - A tool waits in a script as it does outside of one. The script waits with it, without a program too, and its other calls go on.
 - `host.signal(conversation, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
 - `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
 - The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs, also with `ask`. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
+
+### Asking people on its own
+
+A plugin that asks something outside of a chat, as in `work`, calls `host.ask_people(question, key, lasts)?`. It is a `roam.Question` as above, with the role `least` in the place `at`, or participant in all of Roam. It is only in the inbox, on Home and in the bar of those who may answer.
+A second one with the same `key` is the first one. It ends after `lasts` milliseconds, or a week with 0, and `host.withdraw(id)?` takes it back. Once it is over, `call` gets the method `answered` with a `roam.Request`: its `key`, its `state` (answered, declined or expired), the `value`, and who gave it in `answerer`.
+That comes also after days and a restart, and again until it worked, so doing it twice must do no harm. `answered` isn't in `about()`.
+
+`host.requests(c, past)?` lists what waits for whoever asks, and the page's data `requests` and `requests/past` have the same for the person.
 
 ### Conversations of its own
 

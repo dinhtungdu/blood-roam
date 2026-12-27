@@ -19,7 +19,7 @@ struct Step { pub step: str = "" }
 
 /// `step` is `new` while a kind is picked. `kind` is the one that gets its name.
 @derive(std.Json)
-struct Look { pub step: str = "", pub kind: str = "", pub problem: str = "" }
+struct Look { pub step: str = "", pub kind: str = "", pub name: str = "", pub asked: bool = false, pub problem: str = "" }
 
 @derive(std.Json)
 struct Which { pub thing: str }
@@ -51,7 +51,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tab", slot: "side.tabs", order: 900, reads: ["place"] },
         roam.Part { name: "beside", slot: "side.place", reads: ["place"] },
         roam.Part { name: "all", slot: "view.place", title: "All of Roam", icon: roam.icons.SETTINGS, settings: "viewer" },
-        roam.Part { name: "place", slot: "things.place", reads: ["me"] },
+        roam.Part { name: "place", slot: "things.place", reads: ["me", "place"] },
         roam.Part { name: "thing", slot: "thing", reads: ["place"] },
         roam.Part { name: "around", slot: "things.around" },
         roam.Part { name: "missing", slot: "thing-missing" },
@@ -68,6 +68,10 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "place" => {
             let p = roam.from<Place>(a.given) ?? return roam.Answer { html: if a.given.is_null() { "" } else { "<p class=\"note center\">There is nothing here that you can see</p>" } }
             let look = roam.from<Look>(a.state) ?? Look {}
+            // An agent that asks for a thing sends the person here with "new/PLUGIN/KIND/NAME".
+            let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+            let words = place.what.split("/")
+            if look.step.is_empty() && words.len() >= 3 && words[0] == "new" && place.view == "place" { look = Look { step: "name", kind: "${words[1]}/${words[2]}", name: words.get_cloned(3) ?? "", asked: true } }
             if a.what == "happened" { return in_place(a.happened, p, look) }
             roam.Answer { html: drawn(p, me, look) }
         }
@@ -117,12 +121,12 @@ fn in_place(h: roam.Happened, p: Place, look: Look) -> roam.Answer {
         "new" => roam.state(Look { step: "new" })
         "kind" => roam.state(Look { step: "name", kind: h.value.clone() })
         "make" => {
-            let out = roam.state(Look { step: look.step.clone(), kind: look.kind.clone() })
+            let out = roam.state(Look { problem: "", ..look.clone() })
             out.calls = [roam.Call { to: "things/make", args: roam.json(Make { kind: look.kind.clone(), name: h.fields.lookup("name") ?? "", at }), then: "made" }]
             out
         }
         "made" => {
-            if !h.ok { return roam.state(Look { step: look.step.clone(), kind: look.kind.clone(), problem: h.value.clone() }) }
+            if !h.ok { return roam.state(Look { problem: h.value.clone(), ..look.clone() }) }
             let out = roam.state(Look {})
             let id = h.answer.as_str() ?? ""
             let place = false
@@ -133,7 +137,8 @@ fn in_place(h: roam.Happened, p: Place, look: Look) -> roam.Answer {
         "menu" => roam.Answer { calls: [tell("things/menu", "open", "${h.value} $at")] }
         "show" => roam.Answer { calls: [roam.Call { to: "things/show", args: roam.json(Hide { thing: h.value.clone(), at }), then: "shown" }] }
         "shown" => if h.ok { roam.Answer {} } else { roam.Answer { calls: [said(h.value)] } }
-        _ => roam.state(Look {})
+        // The address still says what was asked for, so closing leaves it.
+        _ => if look.asked { roam.Answer { calls: [go(roam.link(if at == "roam" { roam.Place { view: "place" } } else { roam.Place { at, view: "place" } }))] } } else { roam.state(Look {}) }
     }
 }
 
@@ -214,7 +219,7 @@ fn dialog(p: Place, look: Look) -> str {
         asks = k.asks
     } }
     // A plugin whose kind asks for more than a name draws that itself.
-    let form = if asks { roam.slot("make.${look.kind} make-missing", p.here.id, roam.json(p.here).encode()) } else { "<form on-submit=\"make\"><input name=\"name\" aria-label=\"Name\" placeholder=\"Name\" maxlength=\"200\" autocomplete=\"off\" required autofocus><p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p><button class=\"primary ends\">Make</button></form>" }
+    let form = if asks { roam.slot("make.${look.kind} make-missing", p.here.id, roam.json(p.here).encode()) } else { "<form on-submit=\"make\"><input name=\"name\" aria-label=\"Name\" placeholder=\"Name\" value=\"${roam.safe(look.name)}\" maxlength=\"200\" autocomplete=\"off\" required autofocus><p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p><button class=\"primary ends\">Make</button></form>" }
     "<dialog class=\"pop\" on-close=\"close\" aria-label=\"New ${roam.safe(title)}\"><header>New ${roam.safe(title)}</header>$form</dialog>"
 }
 

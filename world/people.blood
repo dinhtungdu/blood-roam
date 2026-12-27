@@ -74,6 +74,13 @@ fn shared(t: Table, a: Asker, at: str, now: i64) -> roam.Access fails { No } {
             out.people.push(roam.Has { who: r.who.clone(), name, role: r.role.clone(), from: place.clone() })
         }
     }
+    for place in t.path(at) {
+        for l in t.lent_at(place) {
+            let name = called(t, l.who) ?? ""
+            if t.role(a.key(), l.who["agent/".len()..l.who.len()]) == NONE { name = "a chat you can't see" }
+            out.people.push(roam.Has { who: l.who.clone(), name, role: "admin", from: place.clone(), lent: true, until: l.until, by: t.book.person(l.by).map({ move p => p.name }) ?? "" })
+        }
+    }
     if role < ADMIN { return out }
     for i in t.book.invites {
         if i.at != at { continue }
@@ -143,6 +150,11 @@ fn change_people(mut t: Table, a: Asker, what: str, d: Act, secret: str, now: i6
             let _ = called(t, d.who)?
             t.set_role(at, d.who, d.role)?
             if d.who.starts_with("agent/") { close_in(mut t, d.who["agent/".len()..d.who.len()].clone(), a) }
+            "null"
+        }
+        "take-back" => {
+            if !d.who.starts_with("agent/") { fail no("There is nobody like that.") }
+            t.take_back(a.who, at, d.who["agent/".len()..d.who.len()])?
             "null"
         }
         "private" => {

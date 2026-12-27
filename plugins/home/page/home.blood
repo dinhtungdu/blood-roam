@@ -31,7 +31,7 @@ struct Computers { pub computers: Vec<Computer> = [] }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
-        roam.Part { name: "home", slot: "home", reads: ["sessions", "me", "minute", "offset", "parts/home.rows"] },
+        roam.Part { name: "home", slot: "home", reads: ["requests", "sessions", "me", "minute", "offset", "parts/home.rows"] },
         roam.Part { name: "start", slot: "start", reads: ["me", "sessions", "computers@1/list"] },
         // What a chat is at. Each is asked for by itself, so a row changes its words and nothing around it.
         roam.Part { name: "working", slot: "home.working" },
@@ -44,7 +44,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "home" => {
             if a.what == "happened" { return roam.state(Look { all: true }) }
             let sessions = roam.data<Vec<roam.Session>>(a, "sessions") ?? return roam.Answer {}
-            roam.Answer { html: home(sessions, roam.data<Vec<Row>>(a, "parts/home.rows") ?? [], me.projects, roam.data<i64>(a, "minute") ?? 0, roam.data<i64>(a, "offset") ?? 0, (roam.from<Look>(a.state) ?? Look {}).all) }
+            roam.Answer { html: home(sessions, roam.data<Vec<roam.Request>>(a, "requests") ?? [], roam.data<Vec<Row>>(a, "parts/home.rows") ?? [], me.projects, roam.data<i64>(a, "minute") ?? 0, roam.data<i64>(a, "offset") ?? 0, (roam.from<Look>(a.state) ?? Look {}).all) }
         }
         "start" => {
             let w = roam.from<Where>(a.state) ?? Where {}
@@ -82,7 +82,7 @@ fn entry(key: str, to: str, session: bool, sign: str, name: str, line: str, plac
     "<li key=\"$k\"><a href=\"${roam.safe(to)}\">$sign<span class=\"words\"><span class=\"name\"${if session { " flies=\"$k/name\"" } else { "" }}>${roam.safe(name)}</span>${if line.is_empty() { "" } else { "<span class=\"at\">$line</span>" }}</span><span class=\"meta\">${if place.is_empty() || place == name { "" } else { "<span class=\"where\">${roam.safe(place)}</span>" }}<span class=\"time\">$time</span></span></a></li>"
 }
 
-fn home(sessions: [roam.Session], given: [Row], projects: [roam.Project], now: i64, offset: i64, all: bool) -> str {
+fn home(sessions: [roam.Session], asked: [roam.Request], given: [Row], projects: [roam.Project], now: i64, offset: i64, all: bool) -> str {
     let needs: Vec<Entry> = []
     let working: Vec<Entry> = []
     let next: Vec<Entry> = []
@@ -97,11 +97,19 @@ fn home(sessions: [roam.Session], given: [Row], projects: [roam.Project], now: i
         let line = ""
         if mood != "asleep" && saying < SAYING {
             saying += 1
-            line = roam.slot_from(if mood == "working" { "home.working" } else { "home.needs" }, s.id, "doing/${s.id}")
+            // What it asks says more than that it waits.
+            for r in asked { if r.by.id == s.id { if r.ask.clone() is .Some(q) { line = roam.safe(q.question) } } }
+            if line.is_empty() || mood != "wants" { line = roam.slot_from(if mood == "working" { "home.working" } else { "home.needs" }, s.id, "doing/${s.id}") }
         }
         let sign = roam.creature(s.id, mood, 24).replace("<span class=\"tile\"", "<span class=\"tile\" flies=\"${roam.safe(s.id)}\"")
         let one = Entry { key: s.id.clone(), kind: "chat", at: s.touched, html: entry(s.id, roam.link(roam.Place { at: s.id.clone() }), true, sign, s.title, line, place, roam.ago(s.touched, now)) }
         if mood == "working" { working.push(one) } else if mood == "asleep" { last.push(one) } else { needs.push(one) }
+    }
+    // What a plugin asks on its own has no chat, only the inbox.
+    for r in asked {
+        if !r.conversation.is_empty() { continue }
+        let sign = "<span class=\"tile sign-tile\">${roam.icon(roam.icons.INBOX)}</span>"
+        needs.push(Entry { key: r.id.clone(), kind: "ask", at: r.raised, html: entry(r.id, roam.link(roam.Place { view: "inbox" }), false, sign, r.ask.clone().map({ move q => q.question }) ?? "", roam.safe(roam.title_of(r.by.name)), "", roam.ago(r.raised, now)) })
     }
     for r in given {
         let sign = "<span class=\"tile sign-tile\">${roam.icon(if r.icon.is_empty() { roam.icons.APPS } else { r.icon })}</span>"

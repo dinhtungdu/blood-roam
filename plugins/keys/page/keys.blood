@@ -12,16 +12,34 @@ struct Key { pub provider: str, pub at: str = "roam" }
 struct Which { pub thing: str }
 
 @derive(std.Json)
+struct Go { pub to: str }
+
+@derive(std.Json)
 struct One { pub thing: str, pub provider: str, pub name: str, pub at: str, pub account: bool = false }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "view.keys", title: "Keys", icon: roam.icons.KEY, settings: "admin", reads: ["providers", "sign-in", "me", "keys/list"] }, roam.Part { name: "make", slot: "make.keys/key" }] } }
-    if a.part == "make" { return roam.Answer { html: "<p class=\"note\">A key is added under Keys.</p><a class=\"button primary ends\" href=\"${roam.link(roam.Place { view: "keys" })}\">Keys</a>" } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "view.keys", title: "Keys", icon: roam.icons.KEY, settings: "admin", reads: ["providers", "sign-in", "me", "keys/list"] }, roam.Part { name: "make", slot: "make.keys/key", reads: ["providers"] }] } }
     let k = roam.from<Keys>(a.state) ?? Keys {}
+    if a.part == "make" { return make(a, k) }
     if a.what == "happened" { return happened(a.happened, k) }
     if (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).role != "admin" { return roam.Answer { html: "<p class=\"note center\">Only someone who manages all of Roam can change keys</p>" } }
     let sign_in = roam.data<roam.SignIn>(a, "sign-in") ?? roam.SignIn {}
     roam.Answer { html: page(roam.data<Vec<roam.Provider>>(a, "providers") ?? [], roam.data<Vec<One>>(a, "keys/list") ?? [], (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects, sign_in, k) }
+}
+
+/// The short form, for one key in the place that it is asked for.
+fn make(a: roam.Asked, k: Keys) -> roam.Answer {
+    let place = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+    let around = roam.link(if place.id == "roam" { roam.Place { view: "place" } } else { roam.Place { at: place.id.clone(), view: "place" } })
+    if a.what == "happened" {
+        if a.happened.name != "save" { return if a.happened.ok { roam.Answer { calls: [roam.Call { to: "roam/go", args: roam.json(Go { to: around }) }] } } else { roam.state(Keys { problem: a.happened.value.clone() }) } }
+        let out = roam.state(Keys {})
+        out.calls = [roam.Call { to: "keys/save", args: roam.json(a.happened.fields), then: "saved" }]
+        return out
+    }
+    let options = "<option value=\"\">Provider</option>"
+    for p in roam.data<Vec<roam.Provider>>(a, "providers") ?? [] { options.push("<option>${roam.safe(p.id)}</option>") }
+    roam.Answer { html: "<form on-submit=\"save\" style=\"display: grid; gap: 8px\"><input type=\"hidden\" name=\"at\" value=\"${roam.safe(place.id)}\"><select name=\"provider\" aria-label=\"Provider\" required>$options</select><input name=\"key\" type=\"password\" aria-label=\"Key\" placeholder=\"Key\" autocomplete=\"off\" required>${if k.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(k.problem)}</p>" }}<button class=\"primary ends\">Save key</button></form><p class=\"note\">Or <a href=\"${roam.link(roam.Place { view: "keys" })}\">sign in with an account</a></p>" }
 }
 
 fn with_call(k: Keys, to: str, move args: std.json.Value) -> roam.Answer {

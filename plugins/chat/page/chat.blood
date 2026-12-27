@@ -37,7 +37,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tool", slot: "chat.tool" },
         roam.Part { name: "only", slot: "chat.only" },
         roam.Part { name: "result", slot: "chat.result", reads: ["sessions"] },
-        roam.Part { name: "ask", slot: "chat.ask", reads: ["session", "me"] },
+        roam.Part { name: "ask", slot: "chat.ask", reads: ["session", "me", "requests"] },
         roam.Part { name: "working", slot: "chat.working" },
         roam.Part { name: "clock", slot: "chat.clock", reads: ["now"] },
         roam.Part { name: "summary", slot: "chat.summary" },
@@ -76,7 +76,12 @@ fn answer(a: roam.Asked) -> roam.Answer {
         // The only step of a run, under the run's own line.
         "only" => if item.kind == "tool" { step(item, now, true) } else { "<div class=\"said${if item.kind == "reply" { " reply\">${roam.markdown(item.text)}" } else { "\">$text" }}</div>" }
         "result" => result(item, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], now)
-        "ask" => ask(item, roam.data<roam.Session>(a, "session") ?? return roam.Answer {}, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, now)
+        "ask" => {
+            // The inbox shows it without a chat around it, and only to those who may answer.
+            let may = !a.given.is_null()
+            if roam.data<roam.Session>(a, "session") is .Some(s) { may = is_for(item, s, roam.data<Vec<roam.Request>>(a, "requests") ?? []) }
+            ask(item, may, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, now)
+        }
         "working" => {
             let (words, what) = doing(item)
             "<span class=\"words\">$words <span${if item.tool == "bash" { " class=\"command\"" } else { "" }}>${roam.safe(what)}</span></span>"
@@ -102,9 +107,11 @@ fn happened(h: roam.Happened, item: roam.Item, move now: Item) -> roam.Answer {
             now.problem = if h.ok { "" } else { "Not copied" }
         }
         "quote" => return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(ToPart { part: "composer/composer", name: "quote", value: item.text.clone() }) }] }
-        "answer" => {
+        "answer" | "write" | "decline" => {
             let q = item.ask ?? return roam.Answer {}
-            let value = (q.answers.get_cloned(std.num.parse_u64(h.value) ?? 0) ?? return roam.Answer {}).signal()
+            let text = (h.fields.lookup("text") ?? "").trim().clone()
+            if h.name == "write" && text.is_empty() { return roam.Answer {} }
+            let value = if h.name == "write" { roam.json(text) } else if h.name == "decline" { std.json.Value.Null } else { (q.answers.get_cloned(std.num.parse_u64(h.value) ?? 0) ?? return roam.Answer {}).signal() }
             let out = roam.state(Item { sent: true })
             out.calls = [roam.Call { to: "roam/answer", args: roam.json(Answer { conversation: item.conversation.clone(), call: item.call.clone(), value }), then: "answered" }]
             return out
@@ -332,7 +339,7 @@ fn pictures(item: roam.Item, now: Item) -> str {
 fn address(item: roam.Item, name: str) -> str { roam.safe("/api/sessions/${item.session}/images/$name") }
 
 /// What waits for a person. With a question it is a card with the answers, the recommended one first, and one quiet line once it is over.
-fn ask(item: roam.Item, s: roam.Session, me: str, now: Item) -> str {
+fn ask(item: roam.Item, may: bool, me: str, now: Item) -> str {
     let q = item.ask ?? return if item.waits.is_empty() { tool(item, now) } else { "<div class=\"item ask\" role=\"status\"><strong>Waiting ${roam.safe(item.waits)}</strong></div>" }
     if !item.person {
         let how = if item.answered.is_empty() { "Not answered" } else { cut(item.answered, 80) }
@@ -341,23 +348,35 @@ fn ask(item: roam.Item, s: roam.Session, me: str, now: Item) -> str {
     }
     let out = "<div class=\"item ask\" role=\"group\" aria-label=\"Question\"><strong>${roam.safe(q.question)}</strong>"
     if !q.about.trim().is_empty() { out.push("<p>${roam.safe(q.about)}</p>") }
-    if !roam.may(s.role, "participant") { return "$out</div>" }
+    if !may { return "$out</div>" }
     let off = if now.sent { " disabled" } else { "" }
     // Reasons for more than the first one need a line each.
     let reasons: u64 = 0
     for r in q.answers { if !r.why.is_empty() { reasons += 1 } }
     let first = q.answers.get_cloned(0).map({ move r => r.why }) ?? ""
     let each = reasons > 1 || reasons == 1 && first.is_empty()
+    if q.write { out.push("<form class=\"line\" on-submit=\"write\"><input name=\"text\" aria-label=\"Your answer\" maxlength=\"4000\" autocomplete=\"off\"><button class=\"primary\"$off>Send</button></form>") }
     out.push("<div class=\"answers${if each { " each" } else { "" }}\">")
     let i: u64 = 0
     for r in q.answers {
-        out.push("<button${if i == 0 { " class=\"primary\"" } else { "" }} on-click=\"answer\" data-value=\"$i\"$off>${roam.safe(r.label)}</button>${if each { "<small>${roam.safe(r.why)}</small>" } else { "" }}")
+        let look = if i == 0 && !q.write { " class=\"button primary\"" } else { " class=\"button\"" }
+        out.push(if r.to.is_empty() { "<button$look on-click=\"answer\" data-value=\"$i\"$off>${roam.safe(r.label)}</button>" } else { "<a$look href=\"${roam.safe(r.to)}\">${roam.safe(r.label)}</a>" })
+        if each { out.push("<small>${roam.safe(r.why)}</small>") }
         i += 1
     }
+    if q.decline { out.push("<button class=\"quiet\" on-click=\"decline\"$off>Decline</button>") }
     out.push("</div>")
     if !each && !first.is_empty() { out.push("<small>${roam.safe(first)}</small>") }
     if !now.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\">${roam.safe(now.problem)}</p>") }
     "$out</div>"
+}
+
+/// Whether the person may answer. What is for only some is in their inbox, or it isn't for them.
+fn is_for(item: roam.Item, s: roam.Session, all: [roam.Request]) -> bool {
+    let q = item.ask ?? return true
+    if q.at.is_empty() && q.least.is_empty() && q.to.is_empty() && q.made.is_none() { return roam.may(s.role, "participant") }
+    for r in all { if r.call == item.call && r.conversation == item.conversation { return true } }
+    false
 }
 
 // ---- How much shows
@@ -393,11 +412,15 @@ test "a card has the recommended answer first, and only for those who may write"
     let q = roam.Question { question: "Send?", answers: [roam.Reply { label: "Send", why: "All are checked" }, roam.Reply { label: "Not now" }] }
     let item = roam.Item { key: "1", kind: "tool", person: true, waits: "for an answer", ask: .Some(q) }
     let s = roam.Session { id: "1", title: "", role: "participant" }
-    let html = ask(item, s, "1", Item {})
-    assert html.contains("<button class=\"primary\" on-click=\"answer\" data-value=\"0\">Send</button>") && html.contains("<small>All are checked</small>")
+    let html = ask(item, is_for(item, s, []), "1", Item {})
+    assert html.contains("<button class=\"button primary\" on-click=\"answer\" data-value=\"0\">Send</button>") && html.contains("<small>All are checked</small>") && !html.contains("Decline")
     s.role = "viewer"
-    assert !ask(item, s, "1", Item {}).contains("<button")
+    assert !is_for(item, s, []) && !ask(item, false, "1", Item {}).contains("<button")
+    // What needs more than writing in the chat is only for those who have it in their inbox.
+    let admin = roam.Item { ask: .Some(roam.Question { question: "Admin?", least: "admin" }), call: "c", conversation: "1.1", ..item.clone() }
+    s.role = "participant"
+    assert !is_for(admin, s, []) && is_for(admin, s, [roam.Request { id: "x", conversation: "1.1", call: "c" }])
     item.person = false
     item.answered = "Send"
-    assert ask(item, s, "1", Item {}).contains("<span class=\"how\">Send</span>")
+    assert ask(item, true, "1", Item {}).contains("<span class=\"how\">Send</span>")
 }

@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 145 | 51 | 178 | 7 |
+| Their features, with the base | 149 | 52 | 173 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
-Of 44 design decisions, 23 are the same, 17 differ and 4 are missing here.
+Of 44 design decisions, 24 are the same, 17 differ and 3 are missing here.
 
 The marks, as in the lists below:
 
@@ -84,7 +84,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - Each chat has a small file with it, the list carries it, and what each person has seen is kept for them. `host/sessions.blood` (`Facts`, `read_by`), `roam.mood`.
 - Left: marks for other things and other marks such as pinned, once there are things (1).
 
-**Can wait, but costs more later:** finer live data and long lists (D3), requests and the inbox (A10), commands, preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
+**Can wait, but costs more later:** finer live data and long lists (D3), commands, preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
 
 ### Every decision
 
@@ -101,9 +101,9 @@ These get costlier with every plugin, because each plugin would build on what is
 | A5 | Many kinds behind one shape | missing | follow, later |
 | A6 | Rights for each action | same | keep |
 | A7 | Who is asking | same | keep |
-| A8 | Roles beyond places | differs | follow |
+| A8 | Roles beyond places | differs | follow the rest |
 | A9 | Lists, facts and marks | differs | follow |
-| A10 | Requests and the inbox | missing | follow |
+| A10 | Requests and the inbox | same | keep |
 | A11 | Which role wins | same | keep |
 
 - **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: the same. `chats` has the kind project. `world/table.blood`.
@@ -113,9 +113,9 @@ These get costlier with every plugin, because each plugin would build on what is
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
 - **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `world/rights.blood`.
 - **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: the same, as `Call.by`. `host/host.blood`.
-- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places and on things, one owner. `world/{table,roles,rights}.blood`.
+- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places and on things, admin for a while for a session's agents, one owner. `world/{table,roles,rights,requests}.blood`.
 - **A9.** Pi: each row has its last activity, whether it works or needs someone, a summary, and marks for each person such as read and pinned. Lists come in pages. `src/things/{row-facts,marks,selection-list}.ts`. We: the host keeps `facts.json` for each chat: last activity, newest answer, failed, needs a person. `read.json` has what each person has seen. The list carries both, all chats each time. `pins.json` has who pinned it. Only for chats, with no marks of plugins and no pages. `host/sessions.blood` (`Facts`), `server/main.blood` (`Seen`).
-- **A10.** Pi: an agent, plugin or person asks someone. The question shows in the chat and in the inbox, and the answer wakes who asked. `src/things/request-*.ts`. We: a tool or hook waits with a question, the chat shows it as a card, and the answer wakes it. Missing: the inbox, and asking someone in particular. `roam/part.blood` (`Question`), `host/sessions.blood` (`answer_in`), `agent/waits.blood`.
+- **A10.** Pi: an agent, plugin or person asks someone. The question shows in the chat and in the inbox, and the answer wakes who asked. `src/things/request-*.ts`. We: the same, in two places that make one list. What a chat waits with is in its log, and `host/asks.blood` reads it from there, so the card and the inbox can't differ. What a plugin asks on its own is in `roam.db`, and a step tells it the answer until that worked. A question says who may answer: a role in a place, some people, or whoever can make the thing that is asked for. It ends after a week, as in Pi. Where we differ: the agent waits for its answer instead of getting a message later. One answer ends a question, without Pi's votes (quorum, majority, everyone). A person can't ask, which Pi has without a screen for it. The agent isn't told when its admin ran out, because that would start it again. It is refused then, and the refusal says what to ask for. `world/requests.blood`, `roam/part.blood` (`Question`), `plugins/inbox`.
 - **A11.** The same rules. Pi's table of cases is our test. Pi: `src/things/role-at.ts`. We: `world/roles.blood`.
 
 **B. The agent (Durable)**
@@ -214,7 +214,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 
 **One table.** A thing has an id, a kind, a name and the place it is in. A place is a thing that can hold others: all of Roam (`roam`), a project, a session. So one set of rules and one set of actions fits all of them. An id is a number that is never used twice, and it says nothing about the kind.
 
-- `roam.db` in the data folder has `things`, `roles`, `switches` (what is hidden where), `steps` (what plugins still have to do) and `book` (people, sign-ins, groups, invites).
+- `roam.db` in the data folder has `things`, `roles`, `lent` (admin for a while), `hides` (what is hidden where), `steps` (what plugins still have to do), `asks` (what plugins ask people) and `book` (people, sign-ins, groups, invites).
 - Only the server opens it, with the package `world`. A plugin and an agent ask over `run/roam.sock`. So an agent that was started before an update goes on working with the new server, and no plugin has SQL built in because of this.
 - What a session is besides that stays in its folder: its computer, its working folder, its logs. What a thing is besides that is its plugin's.
 
@@ -264,8 +264,8 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 
 **Left out for now**
 
-- A plugin's own roles, admin for a while, and several owners (rest of A8). Nothing we have needs them yet.
-- Kinds behind one shape (A5), requests (A10), marks of plugins (rest of A9).
+- A plugin's own roles, and several owners (rest of A8). Nothing we have needs them yet.
+- Kinds behind one shape (A5), marks of plugins (rest of A9).
 - A place that shuts out everything from above at once ("Inherit things").
 - A report of what a move takes away. The dialog says who gets it.
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
@@ -312,7 +312,7 @@ The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and
 
 The rule: yes, by the same methods, within the role of its chat's agents. "People only" needs a reason. In a plugin, the reason is in `people_only` of the method, and `plugin apply` warns when there is none.
 
-A chat's agents are editors of that chat, and nothing elsewhere until a person gives them a role under Share. So "with a role" below means that a person gave one first.
+A chat's agents are editors of that chat, and nothing elsewhere until a person gives them a role. The agent can ask for that. So "with a role" below means that a person gave one first.
 
 | A person can | The agent | How, or why not | In Pi |
 | --- | --- | --- | --- |
@@ -330,7 +330,10 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Make a project | with a role | `chats__make_project` | `pi.coding` |
 | Give roles, invite, make groups, make private | with a role: admin there | `things__share`, `things__invite`, `things__private`, `things__group` and others | Share tools |
 | Take a person out of Roam, sign out a browser, make a link for another one | people only | It is about who someone is. Pi keeps it for people too | none |
-| Save a key, or sign in to a provider | people only | An agent never holds a key. Later it can ask for one (A10) | `request` |
+| Save a key, or sign in to a provider | people only | An agent never holds a key. It asks for one with `things__request`, and goes on once it is there | `request` |
+| Be admin | asks | `things__ask_admin` and `things__drop_admin`. A person says yes, and for how long | `ask-elevation` |
+| Read what waits in the inbox | yes, of the chats it can see | `inbox__list` | `requests` |
+| Answer a question | people only | An agent would approve its own work | people only |
 | See the computers | yes | `computers__list`, without addresses | `things` |
 | Let agents work on a computer, remove one | with a role | `computers__agents`, `things__delete` | roles, `remove` |
 | Add, try and trust a computer | people only | A person signs in there and compares its key | people only |
@@ -418,7 +421,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] The archive, with Restore
 - [ ] A place's things in the sidebar
 - [~] Hide the sidebar. Missing: change its width
-- [ ] The inbox
+- [x] The inbox: what waits, with the same card as in the chat, and the history. It has no Previous and Next, because every card is on the page
 - [x] Settings of all of Roam, a project and a chat
 - [x] The agent makes a project
 - [~] Places for plugins: sidebar sections, a chat's menu, what is next to it, the bar. Missing: a row of the sidebar, more in a project's menu
@@ -515,14 +518,14 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A busy provider is tried again
 - [x] A conversation that gets too long is shortened
 - [x] Who wrote a message, also when an agent or a plugin did
-- [~] The agent asks a person: a plugin can build it. Missing: a tool, a card and the inbox
+- [x] The agent asks a person: answers to press, or words of their own, in the chat and the inbox, also only some people
 - [~] Code mode. Missing: its switch and length of output in a place. See "Code mode" in part 2
 - [~] Tools at the same time. Those of one script do. Missing: several calls of one reply
 - [ ] The output of a tool while it runs
 - [~] The agent finds, renames, moves, archives and deletes chats. Missing: opens them for the person, and the same for things and places
-- [ ] The agent gives roles, invites people and makes groups, where it is admin
-- [ ] The agent asks to be admin for a while, and gives it back
-- [ ] The agent asks a person to make something, such as a sign-in
+- [x] The agent gives roles, invites people and makes groups, where it is admin
+- [x] The agent asks to be admin for a while, and gives it back
+- [~] The agent asks a person to make something, such as a key. Missing: suggestions for the form besides the name, and a new key for a provider that has one there
 - [ ] A switch for each tool, in each place
 
 ### pi.home · part
@@ -769,14 +772,14 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] A role on one thing
 - [x] A role for a chat's agents
 - [ ] Roles of a plugin's own
-- [ ] Admin for a while
+- [~] Admin for a while, for a chat's agents. Missing: for people, a narrower place than was asked for, and a sign in the chat while it lasts
 - [ ] More than one owner
 - [ ] An invite that joins a group
 - [x] New: what can be made here, with its form
 - [x] Settings of a place: its things and what comes from above
 - [x] Override here, disable here
 - [~] Move, for a chat, a project or a thing. Missing: what it would take away
-- [~] Forms for an agent's questions. It asks with up to a few answers to press, by `chat__ask`. Missing: forms
+- [~] Forms for an agent's questions. It asks with answers to press or a line to write. Missing: several fields
 
 ### pi.tools · part
 
@@ -912,7 +915,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 ### Around
 
 - [x] The apps by name at the top right, each where you left it
-- [~] People, Keys, Computers and Preferences are under the person's name. Missing: the Inbox, which needs requests (A10), and Settings after the apps
+- [~] People, Keys, Computers and Preferences are under the person's name, and the Inbox after the apps. Missing: Settings after the apps
 - [x] Needs you in the bar, with a key: to the one that waits longest
 - [x] The chat's name on top, whatever is open below
 - [x] What can be done with a chat, from its name
@@ -932,7 +935,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 ### On a phone
 
-- [~] The bar at the foot: Home and the apps. Missing: the Inbox with a count
+- [~] The bar at the foot: Home, the apps, and the Inbox with a count. Missing: Studio's characters
 - [~] A chat ends in one row: replies, a small pill, Stop. Missing: suggested replies and the microphone, which nothing here has yet
 - [x] The pill opens the message box, and it goes when left empty
 - [x] The way to the chat's end, with a dot for a new answer

@@ -47,6 +47,9 @@ pub struct Table {
     pub book: Book = new_book()
     /// What each place doesn't take from the places above, by the ids of the things.
     priv hides: Map<str, Vec<str>> = Map.new()
+    /// Admin that somebody has for a while, by the place, and what plugins ask people.
+    priv lent: Map<str, Vec<Lent>> = Map.new()
+    priv asks: std.OrderedMap<str, roam.Request> = std.OrderedMap.new()
     /// By their numbers, the oldest first.
     priv steps: std.OrderedMap<i64, ToDo> = std.OrderedMap.new()
     priv last_step: i64 = 0
@@ -61,6 +64,8 @@ pub struct Table {
     pub dirty_book: bool = false
     priv dirty_steps: Map<i64, bool> = Map.new()
     priv dirty_hides: Map<str, bool> = Map.new()
+    priv dirty_lent: Map<str, bool> = Map.new()
+    priv dirty_asks: Map<str, bool> = Map.new()
     /// Whether a change was refused half way. What is in memory is then read again.
     priv refused: bool = false
 }
@@ -345,6 +350,7 @@ pub fn Table.role(t: Table, who: str, at: str) -> u64 {
             if r.who == who { said = true }
             rows.push(r.clone())
         }
+        for l in t.lent_at(id) { if l.who == who { rows.push(Row { at: id.clone(), who: who.clone(), role: "admin" }) } }
         if id == own && !said { rows.push(Row { at: own.clone(), who: who.clone(), role: "editor" }) }
     }
     role_at(path, rows, who, if own.is_empty() { t.book.groups_of(who.replace("person/", "")) } else { [] })
@@ -373,9 +379,9 @@ pub fn Table.need(t: Table, by: roam.Who, at: str, least: str) fails { No } {
 
 fn lacks(by: roam.Who, has: str, at: str, least: str) -> No {
     let agent = by.kind == "agent"
-    if has == "none" && !(agent && at == ROOT) { return No { code: "none", message: if agent { "There is nothing there that the agents of this chat can see. A person can give them a role there under Share." } else { "There is nothing here that you can see." } } }
+    if has == "none" && !(agent && at == ROOT) { return No { code: "none", message: if agent { "There is nothing there that the agents of this chat can see. A place around this chat can be asked for with things__ask_admin. For another one a person has to give them a role under Share." } else { "There is nothing here that you can see." } } }
     let place = if at == ROOT { "in all of Roam" } else { "there" }
-    No { code: "role", message: if agent { "The agents of this chat need the role $least $place for that. A person can give it to them under Share." } else { "Your role ${if at == ROOT { place } else { "here" }} doesn't allow that." } }
+    No { code: "role", message: if agent { "The agents of this chat need the role $least $place for that. If it is this chat or a place around it, ask a person for it with things__ask_admin, and go on once they said yes." } else { "Your role ${if at == ROOT { place } else { "here" }} doesn't allow that." } }
 }
 
 /// Gives a role in a place or on a thing, or takes someone out with "none". An empty role goes back to what they have from further up.
@@ -395,11 +401,13 @@ fn Table.put_role(mut t: Table, at: str, who: str, role: str) {
 /// Takes all roles away from people, a group or agents that are gone.
 fn Table.forget(mut t: Table, who: str) {
     for at in t.roles.keys() { for r in t.roles_at(at) { if r.who == who { t.put_role(at, who, "") } } }
+    for at in t.lent.keys() { for l in t.lent_at(at) { if l.who == who { t.put_lent(at, t.lent_at(at).filter { x => x.who != who }) } } }
 }
 
 /// Whether the agents of a session have a role outside it. It has to be private then, or whoever writes to them could use that role.
 pub fn Table.reaches_out(t: Table, session: str) -> bool {
     for all in t.roles.values_view() { for r in all { if r.who == "agent/$session" && r.at != session && r.role != "none" { return true } } }
+    for all in t.lent.values_view() { for l in all { if l.who == "agent/$session" && l.at != session { return true } } }
     false
 }
 
@@ -577,6 +585,11 @@ fn Table.sweep(mut t: Table, id: str) -> Vec<Thing> {
         t.drop(x)
         if t.roles.remove(x).is_some() { t.dirty_roles.insert(x.clone(), true) }
         if t.hides.contains(x) { t.put_hides(x, []) }
+        if t.lent.contains(x) { t.put_lent(x, []) }
+        for r in t.asks.values() { if (r.ask.clone().map({ move q => q.at }) ?? "") == x {
+            let _ = t.asks.remove(r.id)
+            t.dirty_asks.insert(r.id.clone(), true)
+        } }
         for at in t.hides.keys() {
             let off = t.hides.lookup(at) ?? []
             if off.contains(x) { t.put_hides(at, off.filter { y => y != x }) }

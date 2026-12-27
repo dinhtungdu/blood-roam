@@ -160,7 +160,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   }
 
   // Another plugin can be a newer version by now, so whoever uses it says which one it was made for: "notes@1/list".
-  const OWN_DATA = ["roam", "item", "access", "parts", "doing"]
+  const OWN_DATA = ["roam", "item", "access", "parts", "doing", "requests"]
   function unversioned(plugin, name) {
     const [who, method] = name.split("/")
     return method && who !== plugin && !who.includes("@") && !OWN_DATA.includes(who) ? `${plugin} has to say which version of ${who} it was made for, as in "${who}@1/${method}"` : ""

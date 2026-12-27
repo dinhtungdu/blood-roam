@@ -18,9 +18,9 @@ struct Shown { at: i64 }
 @derive(std.Json)
 struct Say { text: str, key: str = "" }
 
-/// A person's answer to what a tool call asks.
+/// A person's answer to what a tool call asks, or with an `id` and no call to what a plugin asks.
 @derive(std.Json)
-struct Pressed { call: str, value: std.json.Value }
+struct Pressed { call: str = "", id: str = "", value: std.json.Value }
 
 /// Something that went wrong in a plugin's page code, as the page saw it.
 @derive(std.Json)
@@ -63,6 +63,9 @@ const DOING: u32 = 37
 const LAST_CHOICE: u32 = 38
 const CHOOSE_NEXT: u32 = 39
 const PRESSED: u32 = 40
+const REQUESTS: u32 = 41
+const PAST_REQUESTS: u32 = 42
+const ANSWERED: u32 = 43
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -125,6 +128,9 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
 priv fn asked_at(req: http.Request) -> str { req.header("X-Roam-At") ?? world.ROOT.clone() }
 
+/// A chat that waits for someone else is only at work for this person.
+priv fn for_them(state: str, asked: Vec<str>, conversation: str) -> str { if state == "needs-you" && !asked.contains(conversation) { "working" } else { state.clone() } }
+
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
 priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
@@ -175,16 +181,19 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     }
     if req.route_id == SESSIONS {
         let out: Vec<Seen> = []
+        // Only who may answer is told that a chat needs them.
+        let asked: Vec<str> = []
+        for r in world.requests_for(setup.data, a.who, false)? { asked.push(r.conversation.clone()) }
         for one in world.sessions_for(setup.data, a.who)? {
             let s = one.0.clone()
             let on = world.computer_name(s.on)
             let f = host.facts_in(setup.data, s.id)
-            let state = host.state_in(setup.data, s.id, f)
+            let state = for_them(host.state_in(setup.data, s.id, f), asked, host.conversation_id(s.id))
             let others: Vec<roam.Conversation> = []
             for c in host.conversations_in(setup.data, s.id) {
                 if c.parent.is_empty() { continue }
                 let its = host.facts_in(setup.data, c.id)
-                let one = host.state_in(setup.data, c.id, its)
+                let one = for_them(host.state_in(setup.data, c.id, its), asked, c.id)
                 // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
                 if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
                 others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one, name: c.name.clone(), touched: if its.touched > 0 { its.touched } else { c.created }, since: its.since, why: its.why.clone(), model: its.model.clone(), cwd: c.cwd.clone(), on: world.computer_name(c.on), forked: c.forked, archived: c.archived })
@@ -209,6 +218,12 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         let last = last_choice(setup.data)
         let made = world.begin(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), at: asked.at.clone(), by: a.who.id.clone(), on: asked.on.clone(), from: a.who.clone() }, a.who)?
         return http.Response.json(201, world.session(setup.data, made.id)?)
+    }
+    if req.route_id == REQUESTS || req.route_id == PAST_REQUESTS { return http.Response.json(200, world.requests_for(setup.data, a.who, req.route_id == PAST_REQUESTS)?).with_header("Cache-Control", "no-store") }
+    if req.route_id == ANSWERED {
+        let p = req.json<Pressed>()?
+        world.answer_plugin(p.id, p.value, a.who)?
+        return http.Response.no_content()
     }
     // What a new chat starts with. Whoever can change it in a chat can change it here.
     if req.route_id == LAST_CHOICE { return http.Response.json(200, last_choice(setup.data)) }
@@ -240,7 +255,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     }
     if req.route_id == PRESSED {
         let p = req.json<Pressed>()?
-        try { host.answer_in(setup.data, id, p.call, p.value, a.who.clone())? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") }
+        try { world.answer_chat(setup.data, id, p.call, p.value, a.who)? } catch { world.No { code, message } => return http.Response.text(if code == "role" { 403 } else { 409 }, message.clone()), host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") }
         start_agent(setup, s, id)?
         return http.Response.no_content()
     }
@@ -260,7 +275,8 @@ priv fn revive(setup: Setup) needs { world.World, std.sys.Clock, std.sys.Fs, std
         let id = "${d.name}.${n.name}"
         if !host.is_id(id) { continue }
         let working = std.sys.Fs.read_text("${host.conversation_dir(setup.data, id)}/working") ?? continue
-        if std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, id) { continue }
+        let made = !working.is_empty() && host.facts_in(setup.data, id).needs_you && world.settle_made_in(setup.data, id)
+        if !made && std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, id) { continue }
         // One that was put away goes on once it is back.
         if (try world.session(setup.data, id)).ok() is .Some(s) { if s.archived == 0 { start_agent(setup, s, id)? } }
     } }
@@ -407,6 +423,9 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Post, "/api/sessions/{id}/answer", PRESSED)?
+        b.add(.Get, "/api/requests", REQUESTS)?
+        b.add(.Get, "/api/requests/past", PAST_REQUESTS)?
+        b.add(.Post, "/api/requests/answer", ANSWERED)?
         b.add(.Post, "/api/sessions/{id}/read", READ)?
         b.add(.Get, "/api/sessions/{id}/doing", DOING)?
         b.add(.Get, "/api/choice", LAST_CHOICE)?

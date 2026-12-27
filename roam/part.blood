@@ -17,7 +17,7 @@ pub struct Part {
     /// The page draws the part again when that data changes.
     @std.Json(omit_empty: true) pub reads: Vec<str> = []
     /// For a part in `view.NAME`: what the app is called in the bar, and its icon, such as `roam.icons.APPS`. Without a title it is its name.
-    /// With `settings` it isn't an app but one of the settings, for whoever has at least that role in all of Roam.
+    /// With `settings` it isn't an app but one of the settings, for whoever has at least that role in all of Roam. With "hidden" its plugin has a way there of its own.
     @std.Json(omit_empty: true) pub title: str = ""
     @std.Json(omit_empty: true) pub icon: str = ""
     @std.Json(omit_empty: true) pub settings: str = ""
@@ -139,19 +139,43 @@ pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Va
 
 /// What a person is asked. `about` is a sentence or two under the question. The first of the `answers` is the recommended one, and the card's main button.
 /// Who writes a message instead wakes the call too, with `message`.
+/// With `write` they can also write an answer of their own, which is the signal as a text. With `decline` the card has Decline too, and the signal is then `null`.
+/// `least` is the lowest role that may answer, in the place `at`. Without them it is participant where it is asked. `to` are the ids of the only people who may, when it isn't everyone.
+/// With `made` it also ends by itself once a person made a thing of that kind, and the signal is `{"thing": ID}`. Then only who can make one there may answer.
 @derive(std.Json, Shape)
-pub struct Question { pub question: str, @std.Json(omit_empty: true) pub about: str = "", pub answers: Vec<Reply> = [] }
+pub struct Question {
+    pub question: str
+    @std.Json(omit_empty: true) pub about: str = ""
+    pub answers: Vec<Reply> = []
+    pub write: bool = false
+    pub decline: bool = false
+    @std.Json(omit_empty: true) pub at: str = ""
+    @std.Json(omit_empty: true) pub least: str = ""
+    @std.Json(omit_empty: true) pub to: Vec<str> = []
+    @std.Json(omit_empty: true) pub made: Option<Made> = Option.None
+}
+
+/// A thing that a person is asked to make: "PLUGIN/KIND", in the place `at` or in one inside it.
+@derive(std.Json, Shape)
+pub struct Made { pub kind: str, pub at: str }
 
 /// One answer to press: the words on the button, half a line of why, and what the signal is. Without a `value` the signal is the words.
+/// One with `to`, an address from `roam.link`, answers nothing: it leads to where the person does what is asked.
 @derive(std.Json, Shape)
-pub struct Reply { pub label: str, @std.Json(omit_empty: true) pub why: str = "", pub value: std.json.Value = std.json.Value.Null }
+pub struct Reply { pub label: str, @std.Json(omit_empty: true) pub why: str = "", pub value: std.json.Value = std.json.Value.Null, @std.Json(omit_empty: true) pub to: str = "" }
 
 /// What the signal is when this answer was pressed.
 pub fn Reply.signal(r: Reply) -> std.json.Value { if r.value.is_null() { json(r.label) } else { r.value.clone() } }
 
-/// The words of the answer that a signal stands for. None when it is none of them.
+/// The longest answer that someone can write.
+const LONGEST_WORDS: u64 = 4000
+
+/// The words of the answer that a signal stands for. None when it is no answer to this.
 pub fn Question.words_for(q: Question, value: std.json.Value) -> Option<str> {
-    for r in q.answers { if r.signal().encode() == value.encode() { return .Some(r.label.clone()) } }
+    if value.is_null() { return if q.decline { .Some("Declined") } else { .None } }
+    for r in q.answers { if r.to.is_empty() && r.signal().encode() == value.encode() { return .Some(r.label.clone()) } }
+    if q.write { if value.as_str() is .Some(text) { if !text.trim().is_empty() && text.len() <= LONGEST_WORDS { return .Some(text.clone()) } } }
+    if q.made.is_some() && !((value.get("thing") ?? .Null).as_str() ?? "").is_empty() { return .Some("Added") }
     .None
 }
 

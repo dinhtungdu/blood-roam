@@ -56,6 +56,18 @@ pub struct Pin { pub by: roam.Who, pub session: str, pub on: bool }
 @derive(std.Json, roam.Shape)
 pub struct AboutPeople { pub by: roam.Who, pub what: str, pub act: std.json.Value }
 
+/// Which requests someone gets: those that wait, or with `past` the latest that are over.
+@derive(std.Json, roam.Shape)
+pub struct Asked { pub by: roam.Who, pub past: bool = false }
+
+/// A question of a plugin that belongs to no chat. A second one with the same `key` is the first one. It ends by itself after `lasts` milliseconds.
+@derive(std.Json, roam.Shape)
+pub struct AskPeople { pub ask: roam.Question, pub key: str = "", pub lasts: i64 = 0 }
+
+/// Makes the agents of a session admin of a place around it, or of itself, for `ms` milliseconds or, with 0, until someone takes it back. `by` is the person who gives it.
+@derive(std.Json, roam.Shape)
+pub struct Lend { pub by: roam.Who, pub at: str, pub session: str, pub ms: i64 = 0 }
+
 /// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
 @derive(std.Json, roam.Shape)
 pub struct Choice { pub model: str = "", pub level: str = "" }
@@ -113,6 +125,11 @@ pub fn core() -> roam.About {
         asks("change", roam.shape<Change>(), none.clone())
         asks("pin", roam.shape<Pin>(), none.clone())
         asks("people", roam.shape<AboutPeople>(), none.clone())
+        asks("requests", roam.shape<Asked>(), roam.shape<Vec<roam.Request>>())
+        asks("ask-people", roam.shape<AskPeople>(), text.clone())
+        asks("withdraw", text.clone(), none.clone())
+        asks("lend", roam.shape<Lend>(), none.clone())
+        asks("take-back", roam.shape<Lend>(), none.clone())
         asks("adjust", roam.shape<Adjust>(), none.clone())
         asks("tool-sets", text.clone(), roam.shape<Vec<ToolSet>>())
         asks("say", roam.shape<Say>(), none.clone())
@@ -136,6 +153,8 @@ pub fn core() -> roam.About {
         asks("page/me", none.clone(), roam.shape<roam.Me>())
         asks("page/access", text.clone(), roam.shape<roam.Access>())
         asks("page/providers", none.clone(), roam.shape<Vec<roam.Provider>>())
+        asks("page/requests", none.clone(), roam.shape<Vec<roam.Request>>())
+        asks("page/requests/past", none.clone(), roam.shape<Vec<roam.Request>>())
         asks("page/sign-in", none.clone(), roam.shape<roam.SignIn>())
         asks("page/problem", none.clone(), text.clone())
         asks("page/now", none.clone(), roam.shape<roam.Now>())
@@ -165,6 +184,7 @@ pub fn core() -> roam.About {
         asks("program/step", roam.shape<Step>(), none.clone())
         asks("program/news", roam.shape<News>(), none.clone())
         asks("program/wait", none.clone(), roam.shape<roam.Wait>())
+        asks("program/answered", none.clone(), roam.shape<roam.Request>())
         asks("program/answer", none.clone(), roam.shape<roam.ToolAnswer>())
     ] }
     out
@@ -297,6 +317,27 @@ pub fn pin(c: Call, session: str, on: bool) needs { Reach } fails { Refused } { 
 pub fn people(c: Call, what: str, act: str) -> str needs { Reach } fails { Refused } {
     of_roam("people", std.json.encode(AboutPeople { by: c.by.clone(), what: what.clone(), act: std.json.Value.parse(act) ?? std.json.Value.Null }))?
 }
+
+/// How long a question waits for an answer when nothing else is said, and the longest it can.
+pub const WEEK_MS: i64 = 7 * 86_400_000
+pub const LONGEST_ASK_MS: i64 = 90 * 86_400_000
+
+/// Asks people something that belongs to no chat, and answers its id. It is in the inbox of everyone who may answer: with the role `least` in the place `at`,
+/// which are participant and all of Roam without them. Once it is over, `call` gets the method `answered` with the `roam.Request`, also after days and a restart. It is tried again until that worked.
+/// A question that a tool or a hook waits with is in the inbox by itself, so this is only for what a plugin asks on its own.
+pub fn ask_people(q: roam.Question, key: str, lasts: i64) -> str needs { Reach } fails { Refused } { asked<str>("ask-people", std.json.encode(AskPeople { ask: q.clone(), key: key.clone(), lasts }))? }
+
+/// Takes back a question of this plugin that nobody answered yet. `answered` isn't called then.
+pub fn withdraw(id: str) needs { Reach } fails { Refused } { let _ = of_roam("withdraw", std.json.encode(id))? }
+
+/// What waits for whoever made this call, or for an agent, what waits for anyone in the chats it can see. With `past`, the latest that are over.
+pub fn requests(c: Call, past: bool) -> Vec<roam.Request> needs { Reach } fails { Refused } { asked<Vec<roam.Request>>("requests", std.json.encode(Asked { by: c.by.clone(), past }))? }
+
+/// Makes the agents of a session admin for a while, in the name of the person `by`, who has to be admin there.
+pub fn lend(by: roam.Who, at: str, session: str, ms: i64) needs { Reach } fails { Refused } { let _ = of_roam("lend", std.json.encode(Lend { by: by.clone(), at: at.clone(), session: session.clone(), ms }))? }
+
+/// Ends that, in the name of whoever made this call.
+pub fn take_back(c: Call, at: str, session: str) needs { Reach } fails { Refused } { let _ = of_roam("take-back", std.json.encode(Lend { by: c.by.clone(), at: at.clone(), session: session.clone() }))? }
 
 /// Changes a conversation that something started: whether it is put away, its folder, its tools, or stops it.
 pub fn adjust(a: Adjust) needs { Reach } fails { Refused } { let _ = of_roam("adjust", std.json.encode(a))? }

@@ -1,0 +1,120 @@
+/// The inbox: everything that waits for the person, wherever it was asked, and what is over. A question is the same card as in its chat, so an answer in one place counts in both.
+namespace inbox.page
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "view", slot: "view.inbox", title: "Inbox", icon: roam.icons.INBOX, settings: "hidden", reads: ["place"] },
+        roam.Part { name: "waiting", slot: "inbox.waiting", reads: ["requests", "minute"] },
+        roam.Part { name: "past", slot: "inbox.past", reads: ["requests/past", "minute", "me"] },
+        roam.Part { name: "sign", slot: "bar.end", order: 300, reads: ["requests", "place"] },
+        roam.Part { name: "dock", slot: "dock.end", reads: ["requests", "place"] },
+    ] } }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let now = roam.data<i64>(a, "minute") ?? 0
+    let html = match a.part {
+        "view" => view(place.what == "history")
+        "waiting" => waiting(roam.data<Vec<roam.Request>>(a, "requests") ?? return roam.Answer {}, now)
+        "past" => past(roam.data<Vec<roam.Request>>(a, "requests/past") ?? return roam.Answer {}, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, now)
+        _ => sign((roam.data<Vec<roam.Request>>(a, "requests") ?? []).len(), place.kind == "view" && place.view == "inbox", a.part == "dock")
+    }
+    roam.Answer { html }
+}
+
+const MANY: u64 = 99
+
+/// The way there, the same on every page. The bar has a dot, and a phone's foot says how many.
+fn sign(count: u64, here: bool, dock: bool) -> str {
+    let words = if count == 0 { "Inbox" } else if count == 1 { "Inbox, 1 request waiting" } else { "Inbox, $count requests waiting" }
+    let mark = if count == 0 { "" } else if dock { "<span class=\"inbox-count\" aria-hidden=\"true\">${if count > MANY { "$MANY+" } else { "$count" }}</span>" } else { "<span class=\"inbox-dot\"></span>" }
+    "<style>$STYLE</style><a class=\"${if dock { "" } else { "button quiet sign wide-only " }}inbox-sign\" href=\"${roam.link(roam.Place { view: "inbox" })}\" aria-label=\"$words\" title=\"Inbox\"${roam.current(here)}>${roam.icon(roam.icons.INBOX)}$mark</a>"
+}
+
+fn view(history: bool) -> str {
+    let tabs = "<nav class=\"inbox-tabs\"><a href=\"${roam.link(roam.Place { view: "inbox" })}\"${roam.current(!history)}>Waiting for me</a><a href=\"${roam.link(roam.Place { view: "inbox", what: "history" })}\"${roam.current(history)}>History</a></nav>"
+    roam.page("Inbox", "$tabs${roam.slot(if history { "inbox.past" } else { "inbox.waiting" }, "", "null")}")
+}
+
+/// Who asks: the chat by its creature, or the plugin.
+fn asker(r: roam.Request, mood: str) -> str {
+    let name = roam.safe(if r.by.kind == "plugin" { roam.title_of(r.by.name) } else { r.by.name })
+    if r.by.kind == "plugin" { return "<span class=\"from\">${roam.icon(roam.icons.SHAPES)}<span class=\"name\">$name</span></span>" }
+    "<a class=\"from\" href=\"${roam.link(roam.Place { at: r.conversation.clone() })}\">${roam.creature(r.by.id, mood, 16)}<span class=\"name\">$name</span></a>"
+}
+
+/// What the card of the chat gets.
+fn item(r: roam.Request) -> roam.Item {
+    roam.Item { key: r.id.clone(), kind: "tool", conversation: r.conversation.clone(), call: if r.conversation.is_empty() { r.id.clone() } else { r.call.clone() }, ask: r.ask.clone(), person: true, waits: r.waits.clone() }
+}
+
+fn waiting(all: [roam.Request], now: i64) -> str {
+    if all.is_empty() { return "<p class=\"note inbox-none\">${roam.icon(roam.icons.TASK_ALT)}All caught up</p>" }
+    let out = ""
+    for r in all {
+        out.push("<li key=\"${roam.safe(r.id)}\"><div class=\"head\">${asker(r, "wants")}<span class=\"time\">${roam.ago(r.raised, now)}</span></div>${roam.slot("chat.ask", r.id, roam.json(item(r)).encode())}</li>")
+    }
+    "<ul class=\"inbox-list\">$out</ul>"
+}
+
+/// How one ended, and by whom.
+fn ended(r: roam.Request, me: str) -> str {
+    let own = r.answerer.id == me
+    let who = if own { "You" } else { r.answerer.name.clone() }
+    match r.state {
+        "answered" => if r.answerer.id.is_empty() { "Answered" } else { "$who answered: ${r.answered}" }
+        "declined" => "$who declined"
+        "expired" => "Expired"
+        _ => "Withdrawn"
+    }
+}
+
+fn past(all: [roam.Request], me: str, now: i64) -> str {
+    if all.is_empty() { return "<p class=\"note\">Nothing was asked yet</p>" }
+    let out = ""
+    for r in all {
+        let what = r.ask.clone().map({ move q => q.question }) ?? "Waiting ${r.waits}"
+        out.push("<li key=\"${roam.safe(r.id)}\"><div class=\"head\">${asker(r, "asleep")}<span class=\"time\">${roam.ago(r.ended, now)}</span></div><p>${roam.safe("$what · ${ended(r, me)}")}</p></li>")
+    }
+    "<ul class=\"inbox-list past\">$out</ul>"
+}
+
+const STYLE: str = """
+.inbox-sign { position: relative }
+.bar .inbox-sign:not(dialog *) { width: 32px; height: 28px; color: var(--semantic-color-icon-secondary) }
+.bar .inbox-sign:is(:hover, [aria-current]) { color: var(--studio-ink) }
+.bar .inbox-sign[aria-current] { background: light-dark(rgb(22 22 20 / 0.075), rgb(255 255 255 / 0.11)) }
+.bar .inbox-sign > .icon { width: 16px; height: 16px }
+.inbox-dot { position: absolute; top: 5px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--studio-needs); box-shadow: 0 0 0 2px var(--studio-ground) }
+.inbox-count { position: absolute; top: 6px; left: calc(50% + 4px); min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--studio-needs); box-shadow: 0 0 0 2px var(--studio-ground); color: light-dark(#fff, #161614); font: 600 11px/16px var(--semantic-font-family-ui); text-align: center }
+.inbox-tabs { display: flex; gap: 16px; margin: 12px 0 0; border-bottom: 1px solid var(--studio-hair) }
+.inbox-tabs a { padding: 8px 0; margin-bottom: -1px; border-bottom: 1px solid transparent; color: var(--semantic-color-text-secondary); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); text-decoration: none }
+.inbox-tabs a[aria-current] { border-color: var(--studio-ink); color: var(--studio-ink) }
+.view .inbox-none { display: flex; align-items: center; gap: 8px; margin: 16px 0; padding: 0; color: var(--studio-ink); font-size: var(--studio-work) }
+.inbox-none > .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.inbox-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin: 16px 0; padding: 0; list-style: none }
+.inbox-list > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px }
+.inbox-list .head { display: flex; align-items: center; gap: 12px; min-width: 0 }
+.inbox-list .from { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--studio-ink); font: 500 var(--studio-work)/22px var(--semantic-font-family-ui); text-decoration: none }
+.inbox-list .from > .icon { flex: none; width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.inbox-list .from > .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.inbox-list a.from:hover > .name { text-decoration: underline; text-decoration-color: var(--studio-hair); text-underline-offset: 3px }
+.inbox-list .time { flex: none; color: var(--semantic-color-text-secondary); font-size: var(--studio-small); font-variant-numeric: tabular-nums }
+.inbox-list.past { gap: 16px }
+.inbox-list.past > li { gap: 0 }
+.inbox-list.past p { margin: 0; padding-left: 24px; color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); overflow-wrap: anywhere }
+@media (width < 48rem) {
+  .inbox-tabs { margin-top: 0 }
+  .inbox-tabs a { padding: 12px 0 }
+  .inbox-list .from { min-height: 36px }
+}
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a request says who asked, and how it ended" {
+    let r = roam.Request { id: "1.1/c/0", by: roam.Who { kind: "agent", id: "1", name: "Till" }, conversation: "1.1", call: "c", ask: .Some(roam.Question { question: "Open <it>?" }), state: "answered", answered: "Open", answerer: roam.Who { kind: "person", id: "1", name: "Tung" } }
+    assert ended(r, "1") == "You answered: Open" && ended(r, "2") == "Tung answered: Open"
+    assert past([r.clone()], "1", 0).contains("Open &lt;it&gt;? · You answered: Open") && item(r).call == "c"
+    let own = roam.Request { id: "7", by: roam.Who { kind: "plugin", id: "till", name: "till" }, state: "expired" }
+    assert item(own).call == "7" && ended(own, "1") == "Expired" && waiting([], 0).contains("All caught up")
+}

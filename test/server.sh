@@ -273,7 +273,7 @@ comes all "[]5ok,cut off,stopped" "a job stops when asked"
 
 # Other chats: what a person can do with them, the agent can do where it has a role.
 chat='RUN {"name":"chats__make","input":{"at":"roam","text":"Say made","title":"Made by the agent"}}'
-say "$chat"; rest; want "$(results)" "need the role editor in all of Roam for that. A person can give it to them under Share" "a chat's agent has no role outside of it"
+say "$chat"; rest; want "$(results)" "need the role editor in all of Roam for that. If it is this chat or a place around it, ask a person for it with things__ask_admin" "a chat's agent has no role outside of it"
 me -X POST -d "{\"at\":\"roam\",\"who\":\"agent/$id\",\"role\":\"editor\"}" $url/api/people/role > /dev/null
 say "$chat"; rest; made=$(results | tail -1 | grep -oE '[0-9]{13}' | head -1)
 want "$(me $url/api/sessions)" "\"id\":\"$made\",\"title\":\"Made by the agent\"" "the agent makes a chat"

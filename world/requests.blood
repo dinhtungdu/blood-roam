@@ -1,0 +1,267 @@
+/// Requests: what an agent or a plugin asks people. One that a chat waits with is in its log, which `host/asks.blood` reads. One that a plugin asks on its own is here, in the table.
+/// Both are one list for whoever may answer, and only a signed-in person answers. Admin for a while, which is what an agent asks for most, is here too.
+namespace world
+
+/// Admin that a person gave the agents of a session for a while, on top of the role they have. `until` is 0 for one that somebody has to take back.
+@derive(sql.Row)
+pub struct Lent { pub at: str, pub who: str, pub until: i64, pub by: str }
+
+// ---- Admin for a while
+
+pub fn Table.lent_at(t: Table, at: str) -> Vec<Lent> { t.lent.lookup(at) ?? [] }
+
+fn Table.put_lent(mut t: Table, at: str, all: Vec<Lent>) {
+    if all.is_empty() { let _ = t.lent.remove(at) } else { t.lent.insert(at.clone(), all.clone()) }
+    t.dirty_lent.insert(at.clone(), true)
+}
+
+/// Gives it. A second one in the same place takes over from the first.
+fn Table.lend(mut t: Table, by: roam.Who, at: str, session: str, until: i64, now: i64) fails { No } {
+    if by.kind != "person" { fail No { code: "role", message: "Only a person can give that." } }
+    t.need(by, at, "admin")?
+    if !t.path(session).contains(at) { fail no("That is for the chat itself, or a place it is in.") }
+    if until != 0 && until <= now { fail no("It has to end later than now.") }
+    let who = "agent/$session"
+    let all = t.lent_at(at).filter { l => l.who != who }
+    all.push(Lent { at: at.clone(), who, until, by: by.id.clone() })
+    t.put_lent(at, all)
+    close_in(mut t, session, Asker { who: by.clone() })
+}
+
+/// Ends it. Agents can give up what they have themselves, because they are admin there.
+fn Table.take_back(mut t: Table, by: roam.Who, at: str, session: str) fails { No } {
+    t.need(by, at, "admin")?
+    t.put_lent(at, t.lent_at(at).filter { l => l.who != "agent/$session" })
+}
+
+/// Whether one of them is over.
+pub fn Table.has_late(t: Table, now: i64) -> bool {
+    for all in t.lent.values_view() { for l in all { if l.until > 0 && l.until <= now { return true } } }
+    for r in t.asks.values() { if r.state == "open" && r.until <= now { return true } }
+    false
+}
+
+/// Ends those, and the questions that nobody answered in time.
+pub fn Table.end_late(mut t: Table, now: i64) {
+    for at in t.lent.keys() {
+        let all = t.lent_at(at)
+        let left = all.filter { l => l.until == 0 || l.until > now }
+        if left.len() < all.len() { t.put_lent(at, left) }
+    }
+    for r in t.asks.values() { if r.state == "open" && r.until <= now { t.settle(r.clone(), "expired", std.json.Value.Null, "", roam.Who {}, now) } }
+}
+
+// ---- Questions of plugins
+
+fn Table.put_ask(mut t: Table, r: roam.Request) {
+    let number = std.num.parse_i64(r.id) ?? 0
+    if number > t.last { t.last = number }
+    t.asks.insert(r.id.clone(), r.clone())
+    t.dirty_asks.insert(r.id.clone(), true)
+}
+
+/// Asks something for a plugin, and answers its id.
+fn Table.ask(mut t: Table, by: roam.Who, a: host.AskPeople, now: i64) -> str fails { No } {
+    let q = a.ask.clone()
+    if !a.key.is_empty() { for r in t.asks.values() { if r.by.id == by.id && r.key == a.key { return r.id.clone() } } }
+    if q.question.trim().is_empty() || q.answers.is_empty() && !q.write && q.made.is_none() { fail no("A question needs words, and a way to answer it.") }
+    if a.lasts < 0 || a.lasts > host.LONGEST_ASK_MS { fail no("A question waits for 90 days at most.") }
+    if q.at.is_empty() { q.at = ROOT.clone() }
+    let _ = t.known(q.at)?
+    for id in q.to { if t.book.person(id).is_none() { fail no("There is no person $id.") } }
+    let one = roam.Request { id: t.new_id(now), by: by.clone(), key: a.key.clone(), ask: .Some(q), raised: now, until: now + if a.lasts == 0 { host.WEEK_MS } else { a.lasts } }
+    t.put_ask(one)
+    one.id.clone()
+}
+
+/// Ends one, and has its plugin told.
+fn Table.settle(mut t: Table, move r: roam.Request, how: str, value: std.json.Value, words: str, who: roam.Who, now: i64) {
+    r.state = how.clone()
+    r.value = value.clone()
+    r.answered = words.clone()
+    r.answerer = who.clone()
+    r.ended = now
+    t.put_ask(r)
+    if how == "withdrawn" { return }
+    t.last_step += 1
+    t.put_step(ToDo { id: t.last_step, plugin: r.by.id.clone(), what: "answered", thing: r.id.clone(), kind: "" })
+}
+
+/// Whether a person may answer something that is asked in the place `home`.
+pub fn Table.may_answer(t: Table, by: roam.Who, r: roam.Request, home: str) -> bool {
+    if by.kind != "person" { return false }
+    let q = r.ask.clone() ?? return roam.may(t.role_of(by, home), "participant")
+    if !q.to.is_empty() && !q.to.contains(by.id) { return false }
+    if q.made is .Some(m) { return (try t.need_make(by, m.kind, m.at)).is_ok() }
+    roam.may(t.role_of(by, if q.at.is_empty() { home } else { q.at }), if q.least.is_empty() { "participant" } else { q.least })
+}
+
+/// Why someone can't answer, or that it is over.
+fn may_not(r: roam.Request) -> No {
+    if r.state != "open" { return no("That was answered already, or nobody waits for it any more.") }
+    No { code: "role", message: "You can't answer that one. It is for someone else." }
+}
+
+/// What someone gave as the answer, as it is kept. That a thing was made is for Roam to see, and nobody can only say so.
+fn words_of(r: roam.Request, value: std.json.Value) -> str fails { No } {
+    let q = r.ask.clone() ?? fail no("That can only be answered in its chat.")
+    if value.get_view("thing") is .Some(_) { fail no("That isn't one of the answers.") }
+    q.words_for(value) ?? fail no("That isn't one of the answers.")
+}
+
+/// A thing that a person made since it was asked for, where it was asked for.
+fn Table.made_for(t: Table, r: roam.Request) -> Option<Thing> {
+    let q = r.ask.clone() ?? return .None
+    let m = q.made ?? return .None
+    for one in t.of_kind(m.kind) { if one.made >= r.raised && !one.by.is_empty() && one.archived == 0 && t.path(one.id).contains(m.at) { return .Some(one.clone()) } }
+    .None
+}
+
+/// The same, with who made it.
+fn Table.made_by(t: Table, r: roam.Request) -> Option<(str, roam.Who)> {
+    let one = t.made_for(r) ?? return .None
+    .Some((one.id.clone(), t.maker_of(one)))
+}
+
+fn thing_value(id: str) -> std.json.Value { std.json.Value.parse("{\"thing\":${std.json.encode(id)}}") ?? .Null }
+
+/// Who made a thing, as the one who answered.
+fn Table.maker_of(t: Table, one: Thing) -> roam.Who { roam.Who { kind: "person", id: one.by.clone(), name: t.book.person(one.by).map({ move p => p.name }) ?? "" } }
+
+/// Ends the questions of plugins for a thing that is there now.
+fn Table.settle_made(mut t: Table, now: i64) {
+    for r in t.asks.values() {
+        if r.state != "open" { continue }
+        if t.made_for(r) is .Some(one) { t.settle(r.clone(), "answered", thing_value(one.id), "Added", t.maker_of(one), now) }
+    }
+}
+
+/// The same for what a chat waits with. The server calls it once a second for each that waits for a person.
+pub fn settle_made_in(root: str, id: str) -> bool needs { World, std.sys.Clock, std.sys.Fs } {
+    let out = false
+    for r in host.asks_in(root, id) {
+        if r.state != "open" || !(r.ask.clone().map({ move q => q.made.is_some() }) ?? false) { continue }
+        let got = look({ t => t.made_by(r) }) ?? .None
+        let (thing, by) = got ?? continue
+        host.answer_in(root, id, r.call, thing_value(thing), by) catch { _ => continue }
+        out = true
+    }
+    out
+}
+
+fn Table.wants_things(t: Table) -> bool {
+    for r in t.asks.values() { if r.state == "open" && t.made_for(r).is_some() { return true } }
+    false
+}
+
+// ---- What people see and do
+
+/// As many of those that are over.
+const MOST_PAST: u64 = 100
+
+/// What waits for someone, the newest first, or what is over. An agent sees what is asked in the chats that it can see.
+pub fn requests_for(root: str, by: roam.Who, past: bool) -> Vec<roam.Request> needs { World, std.sys.Fs } fails { No } {
+    let all: Vec<(roam.Request, str)> = []
+    for x in sessions_for(root, by)? {
+        let s = x.0.clone()
+        if s.archived > 0 && !past { continue }
+        for c in host.conversations_in(root, s.id) {
+            if !past && !host.facts_in(root, c.id).needs_you { continue }
+            for asked in host.asks_in(root, c.id) {
+                if (asked.state == "open") == past { continue }
+                let r = asked.clone()
+                r.by = roam.Who { kind: "agent", id: s.id.clone(), name: s.title.clone() }
+                all.push((r.clone(), s.id.clone()))
+            }
+        }
+    }
+    let out = look({ t =>
+        let seen: Vec<roam.Request> = []
+        for x in all { if by.kind == "agent" || x.0.answerer.id == by.id || t.may_answer(by, x.0, x.1) { seen.push(x.0.clone()) } }
+        for r in t.asks.values() { if (r.state == "open") != past && (r.answerer.id == by.id && by.kind == "person" || t.may_answer(by, r, ROOT)) { seen.push(r.clone()) } }
+        seen
+    })?
+    if past { out.sort_by({ a, b => b.ended.cmp(a.ended) }) } else { out.sort_by({ a, b => b.raised.cmp(a.raised) }) }
+    if out.len() > MOST_PAST { out.truncate(MOST_PAST) }
+    out
+}
+
+/// A person's answer to what a chat waits with. Only the first one counts.
+pub fn answer_chat(root: str, id: str, call: str, value: std.json.Value, by: roam.Who) needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
+    let last = roam.Request { id: "", state: "over" }
+    for r in host.asks_in(root, id) { if r.call == call { last = r.clone() } }
+    if last.state != "open" { fail may_not(last) }
+    let home = host.session_of(id)
+    if !(look({ t => t.may_answer(by, last, home) })?) { fail may_not(last) }
+    let _ = words_of(last, value)?
+    host.answer_in(root, id, call, value, by)?
+}
+
+/// A person's answer to what a plugin asks.
+pub fn answer_plugin(id: str, value: std.json.Value, by: roam.Who) needs { World, std.sys.Clock } fails { No } {
+    let time = now()
+    change<()>({ mut t => try {
+        let r = t.asks.get(id) ?? fail no("There is no such question.")
+        if r.state != "open" || !t.may_answer(by, r, ROOT) { fail may_not(r) }
+        let words = words_of(r, value)?
+        t.settle(r, if value.is_null() { "declined" } else { "answered" }, value, words, by, time)
+    } })?
+}
+
+// ---- Tests
+
+fn asked(q: roam.Question) -> host.AskPeople { host.AskPeople { ask: q.clone(), key: "k" } }
+
+test "admin for a while holds where it was given and below, closes the chat, and ends" {
+    let t = example()?
+    let me = person(OWNER)
+    t.book.people.push(Person { id: "5", name: "Kim" })
+    t.set_role("10", "person/5", "editor")?
+    assert refused(try t.lend(person("5"), "10", "30", 0, 100)) && refused(try t.lend(agents("30"), "30", "30", 0, 100)) && refused(try t.lend(me, "40", "30", 0, 100)) && refused(try t.lend(me, "10", "30", 90, 100))
+    t.lend(me, "20", "30", 200, 100)?
+    assert t.role("agent/30", "30") == ADMIN && t.role("agent/30", "20") == ADMIN && t.role("agent/30", "10") == NONE && t.known("30")?.private
+    t.lend(me, "30", "30", 0, 100)?
+    assert !t.has_late(199) && t.has_late(200)
+    t.end_late(200)
+    assert t.role("agent/30", "20") == NONE && t.role("agent/30", "30") == ADMIN
+    // They can give it up, and are editors of their chat again.
+    t.take_back(agents("30"), "30", "30")?
+    assert t.role("agent/30", "30") == EDITOR && refused(try t.take_back(agents("30"), "30", "30")) && t.lent.len() == 0
+    t.lend(me, "20", "30", 0, 100)?
+    let _ = t.delete(me, "20")?
+    assert t.lent.len() == 0
+}
+
+test "a plugin's question is answered once, by someone who may" {
+    let t = example()?
+    let me = person(OWNER)
+    let kim = person("5")
+    let tills = roam.Who { kind: "plugin", id: "tills", name: "tills" }
+    t.book.people.push(Person { id: "5", name: "Kim" })
+    t.set_role("10", "person/5", "participant")?
+    let q = roam.Question { question: "Open the till?", answers: [roam.Reply { label: "Open" }], decline: true, at: "10" }
+    let id = t.ask(tills, asked(q), 100)?
+    assert t.ask(tills, asked(q), 101)? == id && t.asks.len() == 1 && refused(try t.ask(tills, host.AskPeople { ask: roam.Question { question: "x" } }, 1))
+    let one = t.asks.get(id)?
+    assert t.may_answer(kim, one, ROOT) && !t.may_answer(person("6"), one, ROOT) && !t.may_answer(agents("30"), one, ROOT) && !t.may_answer(tills, one, ROOT)
+    one.ask = .Some(roam.Question { least: "admin", ..q.clone() })
+    assert !t.may_answer(kim, one, ROOT) && t.may_answer(me, one, ROOT)
+    one.ask = .Some(roam.Question { to: ["5"], ..q.clone() })
+    assert t.may_answer(kim, one, ROOT) && !t.may_answer(me, one, ROOT)
+    assert refused(try words_of(one, thing_value("7"))) && words_of(one, std.json.Value.Null)? == "Declined"
+    // It waits for a week when nothing else is said, and then its plugin is told.
+    assert !t.has_late(100 + host.WEEK_MS - 1)
+    t.end_late(100 + host.WEEK_MS)
+    assert t.asks.get(id)?.state == "expired" && t.next_steps()[0].what == "answered" && t.next_steps()[0].plugin == "tills"
+}
+
+test "a thing that was asked for ends the question once a person made it there" {
+    let t = example()?
+    let r = roam.Request { id: "1", raised: 60, ask: .Some(roam.Question { question: "x", made: .Some(roam.Made { kind: "notes/page", at: "10" }) }) }
+    let _ = t.add("notes/page", "Before", "10", person(OWNER), 50, "")?
+    let _ = t.add("notes/page", "By an agent", "10", agents("30"), 70, "")?
+    let _ = t.add("notes/page", "Elsewhere", ROOT, person(OWNER), 71, "")?
+    assert t.made_for(r).is_none() && t.may_answer(person(OWNER), r, "30") && !t.may_answer(person("5"), r, "30")
+    let _ = t.add("notes/page", "Here", "20", person(OWNER), 72, "")?
+    assert t.made_for(r).map({ move x => x.name }) == .Some("Here")
+}

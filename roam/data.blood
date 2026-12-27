@@ -136,6 +136,30 @@ pub struct Item {
     pub given: str = ""
 }
 
+/// "requests" is a list of these, the newest first: what waits for the person, wherever it was asked. "requests/past" are the latest that are over.
+/// `state` is open, answered, declined, withdrawn or expired. `by` is who asks: the agents of a chat, whose `name` is the chat's, or a plugin.
+/// One of a chat has its `conversation` and `call`, and one of a plugin only the `id`, with the `key` that the plugin gave it.
+/// Without an `ask` the call waits for the person in a way of its own, which `waits` says, and the chat has what to do.
+@derive(std.Json, Shape)
+pub struct Request {
+    pub id: str
+    pub by: Who = Who {}
+    pub key: str = ""
+    pub conversation: str = ""
+    pub call: str = ""
+    pub ask: Option<Question> = Option.None
+    pub waits: str = ""
+    pub raised: i64 = 0
+    /// When it ends by itself, 0 for never.
+    pub until: i64 = 0
+    pub state: str = "open"
+    /// The signal, its words, who gave it, and when it was over.
+    pub value: std.json.Value = std.json.Value.Null
+    pub answered: str = ""
+    pub answerer: Who = Who {}
+    pub ended: i64 = 0
+}
+
 /// `input` and `output` are dollars per million tokens.
 @derive(std.Json, Shape)
 pub struct Model { pub id: str, pub name: str, pub levels: Vec<str>, pub input: f64, pub output: f64 }
@@ -200,8 +224,9 @@ pub struct Me {
 }
 
 /// Someone with a role in a place. `who` is "person/ID" or "group/ID", and `from` is the place that gives the role.
+/// One that is `lent` is admin for a while on top of what they have: until `until`, or until someone takes it back when that is 0. `by` is who gave it.
 @derive(std.Json, Shape)
-pub struct Has { pub who: str, pub name: str, pub role: str, pub from: str }
+pub struct Has { pub who: str, pub name: str, pub role: str, pub from: str, pub lent: bool = false, pub until: i64 = 0, pub by: str = "" }
 
 /// An invite. `left` is how often it can still be used, -1 for any number, and `came` names the people it brought.
 @derive(std.Json, Shape)

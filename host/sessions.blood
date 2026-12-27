@@ -136,6 +136,7 @@ struct Line {
     @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
     @std.Json(omit_empty: true) pub waits: Option<roam.Wait> = Option.None
     @std.Json(omit_empty: true) pub tool: str = ""
+    @std.Json(omit_empty: true) pub wake: str = ""
     pub failed: bool = false
     pub seen: u64 = 0
     @std.Json(omit_empty: true) pub back: Option<Back> = Option.None
@@ -633,6 +634,8 @@ pub fn answer_in(root: str, conversation: str, call: str, value: std.json.Value,
         log_line(root, conversation, Line { kind: "signal", call_id: call.clone(), text: value.encode(), by: who(by) })?
     }?
     wake(root, conversation)?
+    // Every list hears of it at once.
+    waits_in(root, conversation, false)?
 }
 
 /// A conversation, or why there is none.

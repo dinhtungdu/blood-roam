@@ -165,7 +165,7 @@ function take(s, e, changed) {
     const item = s.calls.get(e.call_id)
     if (!item?.ask || !e.by) return
     const same = item.ask.answers.find((one) => JSON.stringify(one.value ?? one.label) === e.text)
-    changed[`item/${item.key}`] = Object.assign(item, { answered: same?.label ?? String(JSON.parse(e.text)), answerer: e.by, person: false })
+    changed[`item/${item.key}`] = Object.assign(item, { answered: same?.label ?? (e.text === "null" ? "Declined" : typeof JSON.parse(e.text) === "object" ? "Added" : String(JSON.parse(e.text))), answerer: e.by, person: false })
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return
@@ -350,6 +350,7 @@ async function load(name) {
   if (name === "done") return
   if (name.startsWith("doing/")) return loadDoing(name)
   if (name === "providers") return loadProviders()
+  if (name === "requests" || name === "requests/past") return loadRequests()
   if (name === "me") return loadMe()
   if (name.startsWith("access/")) {
     const got = await ask("/api/people/shared", { at: name.slice(7) })
@@ -410,6 +411,11 @@ async function loadProviders() {
   return { ok: true, answer: null }
 }
 
+// What waits for the person, wherever it was asked, and what is over.
+async function loadRequests() {
+  for (const name of page.names("requests")) page.setData({ [name]: await get(`/api/${name}`, []) })
+}
+
 async function loadMe() {
   const res = await post("/api/people/me").catch(() => null)
   if (res?.status === 401) return location.reload() // signed out, here or from another browser
@@ -429,6 +435,7 @@ async function refresh() {
     archived = all.filter((s) => s.archived)
   }
   show()
+  loadRequests()
 }
 
 // ---- What parts can ask for, as "roam/NAME"
@@ -473,7 +480,12 @@ const ACTIONS = {
     }
   },
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
-  answer: ({ conversation, call, value }) => ask(`/api/sessions/${conversation}/answer`, { call, value }),
+  // What a plugin asks on its own belongs to no chat, and its id is the call.
+  async answer({ conversation, call, value }) {
+    const done = await (conversation ? ask(`/api/sessions/${conversation}/answer`, { call, value: value ?? null }) : ask("/api/requests/answer", { id: call, value: value ?? null }))
+    loadRequests()
+    return done
+  },
   stop: ({ conversation }) => ask(`/api/sessions/${conversation}/stop`),
   // Without a conversation it is what the next chat starts with.
   async choose({ conversation, model, level }) {

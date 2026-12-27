@@ -34,6 +34,8 @@ struct Open {
     /// Why it was woken last, with the signal.
     wake: str = ""
     value: str = "null"
+    /// The person whose answer that is.
+    answerer: roam.Who = roam.Who {}
     /// The signals that came for it, and how many of them it got.
     signals: Vec<str> = []
     used: u64 = 0
@@ -69,6 +71,7 @@ priv fn open_calls(events: [Event]) -> Vec<Open> {
 priv fn heard(mut o: Open, e: Event, i: u64) {
     if e.kind == "signal" {
         o.signals.push(e.text.clone())
+        o.answerer = e.by.clone() ?? roam.Who {}
         return
     }
     o.running = e.kind == "call"

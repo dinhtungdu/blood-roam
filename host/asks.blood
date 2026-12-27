@@ -1,0 +1,124 @@
+/// What the agents of a conversation asked people, worked out from its log. The log is the truth, so an answer in the chat and one in the inbox can't differ.
+///
+/// `asks.json` next to the log keeps what was found, with how far the log was read, because a list needs it of every chat. It can be deleted at any time.
+/// Only the server reads and writes it.
+namespace host
+
+@derive(std.Json)
+struct Asks { pub upto: u64 = 0, pub all: Vec<roam.Request> = [] }
+
+/// After so much more of the log it is kept how far it was read, also when nobody asked anything.
+const READ_MORE: u64 = 256_000
+
+/// The one that a call asks now.
+priv fn open_ask(all: [roam.Request], call: str) -> Option<u64> {
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if all[i].call == call && all[i].state == "open" { return .Some(i) }
+    }
+    .None
+}
+
+/// Takes in one line of the log.
+priv fn learn_ask(mut all: Vec<roam.Request>, l: Line, conversation: str) {
+    let at = l.at ?? 0
+    match l.kind {
+        "waiting" => {
+            let w = l.waits.clone() ?? return
+            let same = open_ask(all, l.call_id)
+            // One that a message woke can ask the same again. That is no second question.
+            if same.is_none() && !all.is_empty() {
+                let last = all.len() - 1
+                if all[last].call == l.call_id && all[last].state == "withdrawn" && std.json.encode(all[last].ask) == std.json.encode(w.ask) { same = .Some(last) }
+            }
+            if !w.person && w.ask.is_none() {
+                if same is .Some(i) { end(mut all[i], "withdrawn", at) }
+                return
+            }
+            let one = roam.Request { id: "$conversation/${l.call_id}/${all.len()}", conversation: conversation.clone(), call: l.call_id.clone(), raised: at }
+            if same is .Some(i) { one = all[i].clone() }
+            one.ask = w.ask.clone()
+            one.waits = l.text.clone()
+            one.until = w.until
+            one.state = "open"
+            one.ended = 0
+            if same is .Some(i) { all[i] = one } else { all.push(one) }
+        }
+        "signal" => {
+            let by = l.by.clone() ?? return
+            let i = open_ask(all, l.call_id) ?? return
+            let value = std.json.Value.parse(l.text) ?? .Null
+            end(mut all[i], if value.is_null() { "declined" } else { "answered" }, at)
+            if all[i].ask.clone() is .Some(q) { all[i].answered = q.words_for(value) ?? "" }
+            all[i].value = value
+            all[i].answerer = by
+        }
+        "call" => if !l.wake.is_empty() { if open_ask(all, l.call_id) is .Some(i) { end(mut all[i], match l.wake { "time" => "expired", "signal" => "answered", _ => "withdrawn" }, at) } }
+        // What a script asked goes with the script.
+        "result" => for one in mut all { if one.state == "open" && (one.call == l.call_id || one.call.starts_with("${l.call_id}/")) { end(mut one, "withdrawn", at) } }
+        "stopped" | "error" => for one in mut all { if one.state == "open" { end(mut one, "withdrawn", at) } }
+        _ => ()
+    }
+}
+
+priv fn end(mut one: roam.Request, how: str, at: i64) {
+    one.state = how.clone()
+    one.ended = at
+}
+
+/// All that was asked in a conversation, the oldest first.
+pub fn asks_in(root: str, id: str) -> Vec<roam.Request> needs { std.sys.Fs } {
+    let path = "${conversation_dir(root, id)}/asks.json"
+    let now = std.json.decode<Asks>(std.sys.Fs.read_text(path) ?? "") ?? Asks {}
+    let bytes = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open("${conversation_dir(root, id)}/log.jsonl", .Read) ?? return now.all.clone()
+    let size = std.sys.Fs.size(fd) ?? 0
+    // A log only grows.
+    if size < now.upto { now = Asks {} }
+    if size > now.upto { let _ = std.sys.Fs.read_at(fd, now.upto, size - now.upto, mut bytes) ?? 0 }
+    std.sys.Fs.close_quiet(move fd)
+    let got = bytes.view_of()
+    // A line that is still being written is for the next time.
+    let whole = got.len()
+    while whole > 0 && got[whole - 1] != '\n' { whole -= 1 }
+    if whole == 0 { return now.all.clone() }
+    let before = std.json.encode(now.all)
+    for line in std.text.from_utf8_lossy(got[0..whole]).lines() {
+        // Most of a log is pieces of answers.
+        if line.starts_with("{\"kind\":\"delta\"") || line.starts_with("{\"kind\":\"thinking\"") { continue }
+        if (try std.json.decode<Line>(line)).ok() is .Some(l) { learn_ask(mut now.all, l, conversation_id(id)) }
+    }
+    now.upto += whole
+    if std.json.encode(now.all) != before || whole > READ_MORE { std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(now))) ?? () }
+    now.all.clone()
+}
+
+test "a question ends in one of five ways, and is told from the log alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let id = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?.id
+        let q = roam.Question { question: "Send?", answers: [roam.Reply { label: "Send" }], decline: true }
+        let ask = Line { kind: "waiting", waits: .Some(roam.Wait { person: true, ask: .Some(q.clone()), until: 50 }) }
+        for call in ["a", "b", "c", "d", "e/c1", "f"] { log_line("/r", id, Line { call_id: call.clone(), ..ask.clone() })? }
+        assert asks_in("/r", id).len() == 6 && asks_in("/r", id)[0].until == 50
+        let kim = roam.Who { kind: "person", id: "5", name: "Kim" }
+        log_line("/r", id, Line { kind: "signal", call_id: "a", text: "\"Send\"", by: .Some(kim.clone()) })?
+        log_line("/r", id, Line { kind: "call", call_id: "a", wake: "signal" })?
+        log_line("/r", id, Line { kind: "signal", call_id: "b", text: "null", by: .Some(kim) })?
+        log_line("/r", id, Line { kind: "call", call_id: "c", wake: "time" })?
+        log_line("/r", id, Line { kind: "call", call_id: "d", wake: "message" })?
+        log_line("/r", id, Line { kind: "result", call_id: "e" })?
+        let how: Vec<str> = []
+        for r in asks_in("/r", id) { how.push(r.state.clone()) }
+        assert std.text.join(how, " ") == "answered declined expired withdrawn withdrawn open"
+        let first = asks_in("/r", id)[0].clone()
+        assert first.answered == "Send" && first.answerer.name == "Kim" && asks_in("/r", id)[1].answered == "Declined"
+        // The same one again after a message is still the same, and a stop ends all.
+        log_line("/r", id, Line { kind: "call", call_id: "f", wake: "message" })?
+        log_line("/r", id, Line { call_id: "f", ..ask.clone() })?
+        assert asks_in("/r", id).len() == 6 && asks_in("/r", id)[5].state == "open"
+        log_line("/r", id, Line { kind: "stopped" })?
+        assert asks_in("/r", id)[5].state == "withdrawn"
+    }
+}

@@ -129,9 +129,9 @@ fn beside(place: roam.Place, s: roam.Session, open: bool) -> str {
     "$add$menu${roam.slot("chat.header", s.id, "null")}"
 }
 
-/// Who needs the person, but for the chat they look at. A press goes to the one that has waited longest. Home lists them all.
+/// Who needs the person, but for the chat they look at. A press goes to the one that has waited longest. Home and the inbox list them all.
 fn waiting(place: roam.Place, all: [roam.Session]) -> str {
-    if place.kind.is_empty() { return "" }
+    if place.kind.is_empty() || place.kind == "view" && place.view == "inbox" { return "" }
     let count: u64 = 0
     let first: Option<roam.Session> = Option.None
     for s in all {
@@ -189,13 +189,13 @@ fn person(me: roam.Me, all: [roam.App], open: bool) -> str {
     let menu = ""
     if open {
         let rows = ""
-        for app in all { if !app.settings.is_empty() && roam.may(me.role, app.settings) { rows.push("<a href=\"#${roam.safe(app.at)}\" key=\"${roam.safe(app.name)}\">${sign_of(app)}<span class=\"name\">${roam.safe(named(app))}</span></a>") } }
+        for app in all { if !app.settings.is_empty() && app.settings != "hidden" && roam.may(me.role, app.settings) { rows.push("<a href=\"#${roam.safe(app.at)}\" key=\"${roam.safe(app.name)}\">${sign_of(app)}<span class=\"name\">${roam.safe(named(app))}</span></a>") } }
         menu = "<dialog class=\"pop\" at-press=\"end\" on-close=\"close\" aria-label=\"$name\"><header class=\"phone-only\"><span class=\"initial\">${roam.safe(first)}</span><span class=\"name\">$name</span></header><div class=\"list\">$rows${roam.slot("person.menu", "", "null")}</div></dialog>"
     }
     "<button class=\"quiet person\" on-click=\"open\" aria-haspopup=\"menu\" aria-label=\"$name: people and settings\"><span class=\"wide-only\">$name</span><span class=\"initial phone-only\">${roam.safe(first)}</span></button>$menu"
 }
 
-/// A phone's bar at its foot, for going quickly between what matters: Home at its end, then the apps, by their icons alone.
+/// A phone's bar at its foot, for going quickly between what matters: Home at its end, then the apps, by their icons alone, and what stands on every page.
 fn dock(place: roam.Place, all: [roam.App]) -> str {
     let list = ""
     let home = ""
@@ -209,7 +209,7 @@ fn dock(place: roam.Place, all: [roam.App]) -> str {
         let tab = if now && app.name == "chats" { "<button on-click=\"list\"$look>${sign_of(app)}</button>" } else { "<a href=\"#${roam.safe(if app.name == "home" { "" } else { app.at })}\"$look>${sign_of(app)}</a>" }
         if app.name == "home" { home = tab } else { list.push(tab) }
     }
-    "<nav class=\"dock\" aria-label=\"Go to\" style=\"--places: $count\">$home<div keep-current>$list</div></nav>"
+    "<nav class=\"dock\" aria-label=\"Go to\" style=\"--places: ${count + 1}\">$home<div keep-current>$list</div>${roam.slot("dock.end", "", "null")}</nav>"
 }
 
 /// What is open next to the chat. A plugin adds one with a link in `side.tabs` and a part in `side.NAME`.

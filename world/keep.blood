@@ -48,11 +48,18 @@ CREATE TABLE book(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         sql.Migration { version: 2, name: "steps", up: "CREATE TABLE steps(id INTEGER PRIMARY KEY, plugin TEXT NOT NULL, what TEXT NOT NULL, thing TEXT NOT NULL, kind TEXT NOT NULL)" }
         sql.Migration { version: 3, name: "hides", up: "CREATE TABLE hides(at TEXT NOT NULL, thing TEXT NOT NULL, PRIMARY KEY(at, thing))" }
         sql.Migration { version: 4, name: "fixed", up: "ALTER TABLE things ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0" }
+        sql.Migration { version: 5, name: "requests", up: """
+CREATE TABLE lent(at TEXT NOT NULL, who TEXT NOT NULL, until INTEGER NOT NULL, by TEXT NOT NULL, PRIMARY KEY(at, who));
+CREATE TABLE asks(id TEXT PRIMARY KEY, request TEXT NOT NULL);
+""" }
     ])?
 }
 
 @derive(sql.Row)
 struct Hide { pub at: str, pub thing: str }
+
+@derive(sql.Row)
+struct AskRow { pub request: str }
 
 priv fn read_all() -> Table needs { sql.Db } fails { sql.Error } {
     let t = Table {}
@@ -64,6 +71,12 @@ priv fn read_all() -> Table needs { sql.Db } fails { sql.Error } {
         all.push(h.thing.clone())
         t.put_hides(h.at, all)
     }
+    for l in sql"SELECT at, who, until, by FROM lent".query_as<Lent>()? {
+        let all = t.lent_at(l.at)
+        all.push(l.clone())
+        t.put_lent(l.at, all)
+    }
+    for text in sql"SELECT request FROM asks ORDER BY CAST(id AS INTEGER)".query_as<AskRow>()? { t.put_ask(std.json.decode<roam.Request>(text.request) catch { std.json.Bad { .. } => fail .Decode }) }
     if sql"SELECT value FROM book WHERE name = 'people'".scalar_opt<str>()? is .Some(text) { t.book = std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail .Decode } }
     t.written()
     t
@@ -74,11 +87,13 @@ priv fn Table.written(mut t: Table) {
     t.dirty_roles = Map.new()
     t.dirty_steps = Map.new()
     t.dirty_hides = Map.new()
+    t.dirty_lent = Map.new()
+    t.dirty_asks = Map.new()
     t.dirty_book = false
     t.refused = false
 }
 
-priv fn Table.is_dirty(t: Table) -> bool { t.dirty.len() > 0 || t.dirty_roles.len() > 0 || t.dirty_steps.len() > 0 || t.dirty_hides.len() > 0 || t.dirty_book }
+priv fn Table.is_dirty(t: Table) -> bool { t.dirty.len() > 0 || t.dirty_roles.len() > 0 || t.dirty_steps.len() > 0 || t.dirty_hides.len() > 0 || t.dirty_lent.len() > 0 || t.dirty_asks.len() > 0 || t.dirty_book }
 
 priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> () {
@@ -95,6 +110,16 @@ priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
         for at in t.dirty_hides.keys() {
             let _ = tx.exec(sql"DELETE FROM hides WHERE at = $at")?
             for thing in t.hides.lookup(at) ?? [] { let _ = tx.exec(sql"INSERT INTO hides(at, thing) VALUES($at, $thing)")? }
+        }
+        for at in t.dirty_lent.keys() {
+            let _ = tx.exec(sql"DELETE FROM lent WHERE at = $at")?
+            for l in t.lent_at(at) { let _ = tx.exec(sql"INSERT INTO lent(at, who, until, by) VALUES(${l.at}, ${l.who}, ${l.until}, ${l.by})")? }
+        }
+        for id in t.dirty_asks.keys() {
+            match t.asks.get_view(id) {
+                .Some(r) => { let _ = tx.exec(sql"INSERT OR REPLACE INTO asks(id, request) VALUES($id, ${std.json.encode(r)})")? }
+                .None => { let _ = tx.exec(sql"DELETE FROM asks WHERE id = $id")? }
+            }
         }
         for id in t.dirty_steps.keys() {
             match t.steps.get_view(id) {

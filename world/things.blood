@@ -136,6 +136,11 @@ pub struct Later { pub at: i64, pub fails: u64 }
 /// Does what is left to do, one step of each plugin after the other. The server calls it again and again. A plugin that isn't up keeps its steps until it is.
 pub fn do_steps(root: str, mut later: Map<str, Later>) needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
     own_steps(root)
+    let time = now()
+    if look({ t => t.has_late(time) || t.wants_things() }) ?? false { change<()>({ mut t => .Ok({
+        t.settle_made(time)
+        t.end_late(time)
+    }) }) ?? () }
     for kind in look({ t => t.unseeded() }) ?? [] {
         let plugin = kind.split("/").get_cloned(0) ?? ""
         if (later.lookup("seed $kind").map({ move l => l.at }) ?? 0) > now() || !(std.sys.Fs.exists("$root/run/$plugin.sock") ?? false) { continue }
@@ -157,7 +162,10 @@ pub fn do_steps(root: str, mut later: Map<str, Later>) needs { World, host.Reach
         if holds {
             if !(std.sys.Fs.exists("$root/run/${s.plugin}.sock") ?? false) { continue }
             let why = try {
-                tell(root, s.plugin, "thing/step", std.json.encode(host.Step { what: s.what.clone(), thing: s.thing.clone(), kind: s.kind.clone() }))?
+                if s.what == "answered" {
+                    // The question can be gone with its place.
+                    if (look({ t => t.asks.get_cloned(s.thing) }) ?? .None) is .Some(r) { tell(root, s.plugin, "answered", std.json.encode(r))? }
+                } else { tell(root, s.plugin, "thing/step", std.json.encode(host.Step { what: s.what.clone(), thing: s.thing.clone(), kind: s.kind.clone() }))? }
                 ""
             } catch { host.Refused { message } => "$message " }
             if !why.is_empty() {

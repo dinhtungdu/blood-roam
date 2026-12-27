@@ -78,6 +78,7 @@ fn happened(a: roam.Asked, look: Look) -> roam.Answer {
             if parts.len() != 2 { return roam.Answer {} }
             act(look, Act { what: "role", at, who: parts[0].clone(), role: parts[1].clone() })
         }
+        "take-back" => act(look, Act { what: "take-back", at, who: h.value.clone() })
         "private" => act(look, Act { what: "private", at, on: h.value == "on" })
         "invite" => act(look, Act { what: "invite", at, name: h.fields.lookup("name") ?? "", role: h.fields.lookup("role") ?? "", uses: std.num.parse_i64(h.fields.lookup("uses") ?? "") ?? 1, hours: std.num.parse_i64(h.fields.lookup("hours") ?? "") ?? 24 })
         "revoke" => act(look, Act { what: "revoke", at, id: h.value.clone() })
@@ -143,6 +144,12 @@ fn access(got: Option<roam.Access>, me: roam.Me, session: str, look: Look) -> st
     let admin = x.role == "admin"
     let out = "<ul class=\"rows\">"
     for p in x.people {
+        if p.lent {
+            let until = if p.until > 0 { "until <time at=\"${p.until}\"></time>" } else { "until taken back" }
+            let back = if admin && p.from == x.at { "<button on-click=\"take-back\" data-value=\"${roam.safe(p.who)}\">Take back</button>" } else { "<span>${words(p.role)}</span>" }
+            out.push("<li key=\"lent ${roam.safe(p.who)} ${roam.safe(p.from)}\"><span class=\"who\">${roam.safe(p.name)} (its agents)</span><small>can manage, $until${if p.from == x.at { "" } else { ", ${from_words(p.from)}" }}${if p.by.is_empty() { "" } else { ", given by ${roam.safe(p.by)}" }}</small>$back</li>")
+            continue
+        }
         let owner = p.who == "person/1"
         let name = "${p.name}${if p.who == "person/${me.id}" { " (you)" } else if p.who.starts_with("group/") { " (group)" } else if p.who.starts_with("agent/") { " (its agents)" } else { "" }}"
         let small = if owner { "owner" } else if p.from != x.at { from_words(p.from) } else { "" }
@@ -178,7 +185,7 @@ fn access(got: Option<roam.Access>, me: roam.Me, session: str, look: Look) -> st
 }
 
 fn listed(x: roam.Access, who: str) -> bool {
-    for p in x.people { if p.who == who { return true } }
+    for p in x.people { if p.who == who && !p.lent { return true } }
     false
 }
 

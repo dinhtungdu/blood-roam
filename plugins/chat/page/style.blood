@@ -107,6 +107,8 @@ const STYLE: str = """
 .ask small { color: var(--semantic-color-text-secondary) }
 .ask > small { margin-top: -4px }
 .answers { display: flex; flex-wrap: wrap; gap: 8px }
+.ask form { margin: 0 }
+.answers > .quiet:first-child { margin-left: -12px }
 .answers.each { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 12px }
 .failed { padding: 12px; border-radius: var(--studio-pane-radius); background: color-mix(in oklab, var(--studio-failed) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--studio-failed) 18%, transparent); color: var(--studio-failed); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); white-space: pre-wrap }
 .helper { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 4px 12px; border-radius: var(--studio-pane-radius); box-shadow: var(--studio-edge); color: inherit; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }

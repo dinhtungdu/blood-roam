@@ -25,7 +25,7 @@ priv fn myself(s: Settings) -> roam.Who { roam.Who { kind: "agent", id: s.sessio
 
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
 priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
-    let got = plugin.ask(ai.data_dir(), s.home, name, host.Call { by: myself(s), method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), conversation: s.conversation(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
+    let got = plugin.ask(ai.data_dir(), s.home, name, host.Call { by: myself(s), method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), conversation: s.conversation(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), answerer: if o.wake == "signal" { o.answerer.clone() } else { roam.Who {} }, state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
         host.Refused { message } => fail ToolFailed { message: message.clone() }
     }
     if got.ok { got.text.clone() } else { fail ToolFailed { message: got.text.clone() } }

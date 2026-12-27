@@ -92,6 +92,37 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
             let act = std.json.decode<Act>(if p.act.is_null() { "{}" } else { p.act.encode() }) catch { std.json.Bad { .. } => fail no("that does not fit") }
             about_people(Asker { who: p.by.clone() }, p.what, act, now())?
         }
+        "requests" => {
+            let o = given<host.Asked>(c)?
+            std.json.encode(requests_for(root, o.by, o.past)?)
+        }
+        "ask-people" => {
+            if c.by.kind != "plugin" { fail no("Only a plugin asks like that.") }
+            let a = given<host.AskPeople>(c)?
+            let time = now()
+            std.json.encode(change({ mut t => try t.ask(c.by, a, time) })?)
+        }
+        "withdraw" => {
+            let id = given<str>(c)?
+            let time = now()
+            change<()>({ mut t => try {
+                let r = t.asks.get(id) ?? fail no("There is no such question.")
+                if r.by.id != c.by.id { fail no("There is no such question.") }
+                if r.state == "open" { t.settle(r, "withdrawn", std.json.Value.Null, "", roam.Who {}, time) }
+            } })?
+            "null"
+        }
+        "lend" => {
+            let l = given<host.Lend>(c)?
+            let time = now()
+            change<()>({ mut t => try t.lend(l.by, l.at, host.session_of(l.session), if l.ms <= 0 { 0 } else { time + l.ms }, time) })?
+            "null"
+        }
+        "take-back" => {
+            let l = given<host.Lend>(c)?
+            change<()>({ mut t => try t.take_back(l.by, l.at, host.session_of(l.session)) })?
+            "null"
+        }
         "adjust" => {
             let a = given<host.Adjust>(c)?
             if a.by.id.is_empty() { a.by = c.by.clone() }

@@ -1,0 +1,47 @@
+/// A plugin for the tests that asks people something on its own, and hears what they said.
+namespace tills.server
+
+@derive(std.Json, roam.Shape)
+struct Ask { pub least: str = "", pub key: str = "", pub lasts: i64 = 0, pub write: bool = false }
+
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "ask", takes: roam.shape<Ask>(), people: "editor" }
+        roam.Method { name: "withdraw", takes: roam.shape<str>(), people: "editor" }
+        roam.Method { name: "heard-back", people: "viewer" }
+    ] }
+}
+
+/// What came back is in a file, one line for each, so that the test can count.
+fn keep(line: str) needs { std.sys.Fs } fails { host.Refused } {
+    let all = std.sys.Fs.read_text("back") ?? ""
+    std.sys.write_text("back", "$all$line\n") catch { std.sys.IoError { .. } => fail host.Refused { message: "it can't be kept" } }
+}
+
+fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    if c.method == "ask" {
+        let a = std.json.decode<Ask>(c.input) ?? fail host.Refused { message: "that does not fit" }
+        return std.json.encode(host.ask_people(roam.Question { question: "Open the till?", answers: [roam.Reply { label: "Open it", value: .Bool { value: true } }], write: a.write, decline: true, least: a.least.clone() }, a.key, a.lasts)?)
+    }
+    if c.method == "withdraw" {
+        host.withdraw(std.json.decode<str>(c.input) ?? "")?
+        return "null"
+    }
+    if c.method == "answered" {
+        if std.sys.Fs.exists("blocked") ?? false { fail host.Refused { message: "it is blocked" } }
+        let r = std.json.decode<roam.Request>(c.input) ?? fail host.Refused { message: "that is no request" }
+        keep("${r.key} ${r.state} ${r.value.encode()} ${r.answerer.name}")?
+        return "null"
+    }
+    std.json.encode(std.sys.Fs.read_text("back") ?? "")
+}
+
+layer Tills: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } { answer(c)? }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Tills } { host.serve()? } }? }
+}

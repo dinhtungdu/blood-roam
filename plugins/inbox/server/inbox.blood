@@ -1,0 +1,27 @@
+/// The inbox for agents: what waits for a person in the chats they can see. People see it on the page, from Roam's own data, and only they answer.
+namespace inbox.server
+
+@derive(std.Json, roam.Shape)
+struct Which {
+    /// Whether to list the latest that are over, and not those that wait.
+    pub past: bool = false
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, tools: "What waits for a person's answer, and what they answered.", methods: [
+        roam.Method { name: "list", takes: roam.shape<Which>(), answers: roam.shape<Vec<roam.Request>>(), people: "viewer", agents: "viewer", safe: true, tool: "The questions that wait for a person in the chats you can see, or with `past` the latest that are over. Only a person can answer one." }
+    ] }
+}
+
+layer Inbox: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        let d = std.json.decode<Which>(if c.input == "null" { "{}" } else { c.input }) ?? Which {}
+        std.json.encode(host.requests(c, d.past)?)
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Inbox } { host.serve()? } }? }
+}

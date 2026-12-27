@@ -28,6 +28,8 @@ pub struct Call {
     /// The signal, and the `state` it waited with. Both are JSON.
     pub value: str = "null"
     pub state: str = "null"
+    /// The person who answered, when the signal is an answer to a question.
+    pub answerer: roam.Who = roam.Who {}
     /// The version of the plugin that whoever asks was made for, 0 for today's. The plugin itself only sees the `until` of the entry they get, or 0.
     pub version: u64 = 0
     /// Who asks. Roam says it, never the one who asks. `host.may` says what they may do in a place.

@@ -103,6 +103,32 @@ struct One { pub thing: roam.Thing, pub from: str = "", pub takes: bool = false,
 @derive(std.Json, roam.Shape)
 struct Invited { pub path: str }
 
+@derive(std.Json, roam.Shape)
+struct AskAdmin {
+    /// "chat" for this chat, "project" for the project it is in, "roam" for all of Roam, or the id of a place around this chat.
+    pub at: str
+    /// What you need it for. The person reads this and decides.
+    pub why: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Drop {
+    /// As in `ask_admin`.
+    pub at: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Request {
+    /// "PLUGIN/KIND", as `things__makes` and `things__held` name them. A key for a model provider is "keys/key".
+    pub kind: str
+    /// A name for it, which they can change.
+    pub name: str = ""
+    /// As in `ask_admin`.
+    pub at: str = "roam"
+    /// What you need it for. The person reads this. Never put a secret in it.
+    pub why: str
+}
+
 /// What `/api/people` takes.
 @derive(std.Json)
 struct Act { pub at: str = "", pub who: str = "", pub role: str = "", pub id: str = "", pub name: str = "", pub on: bool = false, pub uses: i64 = 1, pub hours: i64 = 24 }
@@ -115,8 +141,89 @@ fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode
 
 fn people(c: host.Call, what: str, d: Act) -> str needs { host.Reach } fails { host.Refused } { host.people(c, what, std.json.encode(d))? }
 
+// ---- What an agent asks a person for
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+/// The place that an agent means, which has to be its chat or around it.
+fn place_at(c: host.Call, at: str) -> str needs { host.Reach } fails { host.Refused } {
+    let path = host.path_of(c.session)?
+    if path.is_empty() { fail no("this is only for the agents of a chat") }
+    if at == "chat" { return path[0].clone() }
+    if at == "roam" { return path[path.len() - 1].clone() }
+    if at == "project" { return if path.len() > 2 { path[1].clone() } else { fail no("This chat is in no project. The places around it are \"chat\" and \"roam\".") } }
+    let id = at.split(".").get_cloned(0) ?? ""
+    if !path.contains(id) { fail no("That is no place around this chat. Say \"chat\", \"project\" or \"roam\". For another place a person has to give this chat's agents a role under Share there.") }
+    id
+}
+
+/// A place as people call it.
+fn called(id: str, session: str) -> str needs { host.Reach } {
+    if id == "roam" { return "all of Roam" }
+    if id == session { return "this chat" }
+    let me = roam.Who { kind: "plugin", id: "things" }
+    let one = host.thing_of(host.Call { method: "", by: me }, id) ?? return "the project"
+    "“${one.name}”"
+}
+
+const SAID_NOTHING: str = "Nobody answered within a week."
+const WROTE: str = "They wrote a message instead of an answer. It comes next."
+
+fn week() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 + host.WEEK_MS }
+
+const HOUR_MS: i64 = 3_600_000
+
+/// Asks someone who manages a place to make this chat's agents admin there for a while.
+fn ask_admin(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    let d = args<AskAdmin>(c)?
+    let at = place_at(c, d.at)?
+    let name = called(at, c.session)
+    if c.wake == "signal" {
+        if c.value == "null" { return std.json.encode("They said no. Go on without it, or say what you can't do.") }
+        host.lend(c.answerer, at, c.session, std.num.parse_i64(c.value) ?? HOUR_MS)?
+        return std.json.encode("${c.answerer.name} said yes: you are admin of $name${if c.value == "0" { " until someone takes it back" } else { " for a while" }}. The tools that need it are there from your next step on. Go on with what you wanted, and give it back with drop_admin when you are done there.")
+    }
+    if c.wake == "time" { return std.json.encode(SAID_NOTHING) }
+    if c.wake == "message" { return std.json.encode(WROTE) }
+    if d.why.trim().is_empty() { fail no("Say what you need it for.") }
+    if host.may(c, at, "admin") { return std.json.encode("You are admin of $name already.") }
+    let private = if at == c.session { "" } else { "\nThis chat becomes private then, because whoever writes in it can use that." }
+    host.wait(roam.Wait { text: "for a yes", until: week(), person: true, ask: .Some(roam.Question {
+        question: "Let the agent manage $name?", about: "${d.why.trim()}$private", at, least: "admin", decline: true, answers: [
+            roam.Reply { label: "For an hour", value: roam.json(HOUR_MS) }
+            roam.Reply { label: "For a day", value: roam.json(24 * HOUR_MS) }
+            roam.Reply { label: "Until I take it back", value: roam.json(0i64) }
+        ] }) })
+}
+
+/// Asks someone to make a thing that an agent can't make itself, such as a key.
+fn request(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    let d = args<Request>(c)?
+    let at = place_at(c, d.at)?
+    if c.wake == "signal" { return std.json.encode(if c.value == "null" { "They said no." } else { "${c.answerer.name} made it. Its id is ${((std.json.Value.parse(c.value) ?? .Null).get("thing") ?? .Null).as_str() ?? ""}." }) }
+    if c.wake == "time" { return std.json.encode(SAID_NOTHING) }
+    if c.wake == "message" { return std.json.encode(WROTE) }
+    let title = ""
+    let names: Vec<str> = []
+    for m in host.makes(host.Call { method: "", by: roam.Who { kind: "plugin", id: "things" } }, at)? {
+        names.push(m.kind.clone())
+        if m.kind == d.kind { title = std.text.lower(m.title) }
+    }
+    if title.is_empty() { fail no("Nobody can make a ${d.kind} there. There are: ${std.text.join(names, ", ")}") }
+    let what = "new/${d.kind}/${d.name.trim().replace("/", " ")}"
+    let to = roam.link(if at == "roam" { roam.Place { view: "place", what } } else { roam.Place { at: at.clone(), view: "place", what } })
+    host.wait(roam.Wait { text: "for a $title", until: week(), person: true, ask: .Some(roam.Question {
+        question: "Add a $title for ${called(at, c.session)}?", about: d.why.trim().clone(), decline: true, made: .Some(roam.Made { kind: d.kind.clone(), at }), answers: [roam.Reply { label: "Add…", to }] }) })
+}
+
 fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
     match c.method {
+        "ask-admin" => ask_admin(c)?
+        "drop-admin" => {
+            host.take_back(c, place_at(c, args<Drop>(c)?.at)?, c.session)?
+            "\"given back\""
+        }
+        "request" => request(c)?
         "list" => {
             let at = args<Where>(c)?.at.clone()
             std.json.encode(host.things_in(c, if at.is_empty() { c.from() } else { at })?)
@@ -220,7 +327,10 @@ fn does(name: str, takes: std.json.Value, answers: std.json.Value, least: str, s
 fn about() -> roam.About {
     let text = roam.shape<str>()
     let none = std.json.Value.Null
-    roam.About { version: 1, tools: "What is in a place, such as documents, chats and projects: list, rename, move, archive, restore, delete and share it. Also people, groups and invite links.", methods: [
+    roam.About { version: 2, tools: "What is in a place, such as documents, chats and projects: list, rename, move, archive, restore, delete and share it. Also people, groups and invite links, and asking a person for the role admin, or to add something that only people can, such as a key.", prompt: ADMIN, methods: [
+        roam.Method { name: "ask-admin", takes: roam.shape<AskAdmin>(), answers: text.clone(), agents: "viewer", tool: "Ask a person to make you admin of this chat or a place around it, for as long as they choose. It waits until they answer, and then you go on. Say what for. Ask for the smallest place that will do." }
+        roam.Method { name: "drop-admin", takes: roam.shape<Drop>(), answers: text.clone(), agents: "viewer", safe: true, tool: "Give back the admin that a person gave you with ask_admin, once you are done there." }
+        roam.Method { name: "request", takes: roam.shape<Request>(), answers: text.clone(), agents: "viewer", tool: "Ask a person to add something that you can't make yourself, such as a key for a model provider. They get the form for it, and it waits until the thing is there." }
         roam.Method { name: "list", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Thing>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "What is right in a place, given as `at`: documents and other things, chats and projects, also those in the archive, whose `archived` is above 0. A thing's `kind` is \"PLUGIN/KIND\", and the tools of that plugin work with its id." }
         roam.Method { name: "place", takes: text.clone(), answers: roam.shape<Place>(), people: "viewer", people_only: "it is what the page reads of a place, and things__held and things__makes say the same" }
         roam.Method { name: "get", takes: text.clone(), answers: roam.shape<One>(), people: "viewer", people_only: "it is what the page reads of a thing, and things__list says the same" }
@@ -245,6 +355,9 @@ fn about() -> roam.About {
         roam.Method { name: "member", takes: roam.shape<Member>(), people: "admin", agents: "admin", at: "roam", safe: true, tool: "Put a person into a group, or take them out of it." }
     ] }
 }
+
+/// What a role is, for an agent that lacks one. The tools it can't use aren't listed, so it has to know that there are more.
+const ADMIN: str = "You are an editor of this chat, and nothing in the places around it. Some tools are only there for an admin: writing the instructions of this chat, a project or all of Roam, turning skills off, making and sharing things in a project, and giving people roles. When a person wants one of these, don't tell them where to click. Ask for the role with `things__ask_admin`, and go on once they said yes."
 
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Things } { host.serve()? } }? }
