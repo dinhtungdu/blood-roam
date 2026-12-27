@@ -1,0 +1,79 @@
+/// The one step from Roam before it had a table: roles, projects and people were in `people.json`, and a session's name, project and archive in its `session.json`.
+/// It runs once, when `roam.db` is new. The old files stay: `people.json.old`, each `session.json`, and `.old` next to a plugin's file that was changed.
+/// This file can go when nobody has data from before 2027.
+namespace world
+
+@derive(std.Json)
+struct OldRow { pub at: str, pub who: str, pub role: str }
+
+@derive(std.Json)
+struct OldProject { pub id: str, pub name: str }
+
+/// What the old file had besides a `Book`.
+@derive(std.Json)
+struct OldPeople { pub rows: Vec<OldRow> = [], pub projects: Vec<OldProject> = [], pub private: Vec<str> = [] }
+
+@derive(std.Json)
+struct OldSession { pub id: str, pub title: str = "", pub created: i64 = 0, pub project: str = "", pub by: str = "", pub archived: i64 = 0 }
+
+/// A project's id was `project/7` where a place was named.
+fn plain(at: str) -> str { at.replace("project/", "") }
+
+/// The table of a Roam that has none: a new one, with what the old files have. Files that can't be read stop it, because roles would be lost.
+fn first(root: str) -> Table needs { std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let t = new_table()
+    let sessions: Vec<OldSession> = []
+    if std.sys.Fs.exists("$root/sessions")? { for d in std.sys.Fs.list("$root/sessions")? {
+        if (try std.json.decode<OldSession>(std.sys.Fs.read_text("$root/sessions/${d.name}/session.json") ?? "")).ok() is .Some(s) { if s.id == d.name { sessions.push(s.clone()) } }
+    } }
+    if !std.sys.Fs.exists("$root/people.json")? {
+        for s in sessions { t.put(old_session(s, [])) }
+        return t
+    }
+    let text = std.sys.Fs.read_text("$root/people.json") ?? ""
+    let old = std.json.decode<OldPeople>(text) catch { std.json.Bad { .. } => fail .Decode }
+    t.book = std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail .Decode }
+    let known: Vec<str> = []
+    for p in old.projects {
+        known.push(p.id.clone())
+        t.put(Thing { id: p.id.clone(), kind: PROJECT.clone(), name: p.name.clone(), at: ROOT.clone() })
+    }
+    for s in sessions { t.put(old_session(s, known)) }
+    for r in old.rows { if t.get(plain(r.at)).is_some() { t.put_role(plain(r.at), r.who, r.role) } }
+    for at in old.private { t.set_private(plain(at), true) }
+    for i in mut t.book.invites { i.at = plain(i.at) }
+    for file in ["plugin-data/prompt/places.json", "plugin-data/computers/computers.json"] {
+        let had = std.sys.Fs.read_text("$root/$file") ?? continue
+        if !had.contains("\"project/") { continue }
+        std.sys.Fs.write_atomic("$root/$file.old", std.bytes.of_str(had))?
+        std.sys.Fs.write_atomic("$root/$file", std.bytes.of_str(had.replace("\"project/", "\"")))?
+    }
+    t
+}
+
+priv fn old_session(s: OldSession, projects: Vec<str>) -> Thing {
+    Thing { id: s.id.clone(), kind: SESSION.clone(), name: if s.title.is_empty() { "New chat" } else { s.title.clone() }, at: if projects.contains(s.project) { s.project.clone() } else { ROOT.clone() }, made: s.created, by: s.by.clone(), archived: s.archived }
+}
+
+/// Puts the old file aside, once the table is written.
+fn kept_old(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$root/people.json")? { std.sys.Fs.rename("$root/people.json", "$root/people.json.old")? }
+}
+
+test "what an older Roam had is all there" {
+    provide { std.sys.MemFs } {
+        for dir in ["/r/sessions/100", "/r/sessions/200", "/r/plugin-data/prompt"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("/r/people.json", "{\"next\":9,\"people\":[{\"id\":\"1\",\"name\":\"Ann\"},{\"id\":\"5\",\"name\":\"Kim\"}],\"sign_ins\":[],\"rows\":[{\"at\":\"roam\",\"who\":\"person/1\",\"role\":\"admin\"},{\"at\":\"project/7\",\"who\":\"person/5\",\"role\":\"editor\"},{\"at\":\"999\",\"who\":\"person/5\",\"role\":\"editor\"}],\"invites\":[{\"id\":\"8\",\"secret\":\"s\",\"at\":\"project/7\",\"role\":\"viewer\",\"by\":\"1\",\"until\":5}],\"links\":[],\"groups\":[],\"projects\":[{\"id\":\"7\",\"name\":\"Shop\"}],\"private\":[\"200\"]}")?
+        std.sys.write_text("/r/sessions/100/session.json", "{\"id\":\"100\",\"title\":\"Buttons\",\"cwd\":\"/w\",\"created\":100,\"project\":\"7\",\"by\":\"5\",\"archived\":0}")?
+        std.sys.write_text("/r/sessions/200/session.json", "{\"id\":\"200\",\"title\":\"Mine\",\"cwd\":\"/w\",\"created\":200,\"archived\":300}")?
+        std.sys.write_text("/r/plugin-data/prompt/places.json", "[{\"at\":\"project/7\",\"text\":\"x\"}]")?
+        let t = first("/r")?
+        kept_old("/r")?
+        assert t.path("100") == ["100", "7", "roam"] && t.role("person/5", "100") == EDITOR && t.role("person/5", "200") == NONE && t.known("200")?.archived == 300
+        assert t.book.invites[0].at == "7" && t.book.person("5").is_some() && t.roles_at("999").is_empty()
+        assert std.sys.Fs.read_text("/r/plugin-data/prompt/places.json")? == "[{\"at\":\"7\",\"text\":\"x\"}]" && std.sys.Fs.exists("/r/people.json.old")? && !std.sys.Fs.exists("/r/people.json")?
+        std.sys.write_text("/r/people.json", "{")?
+        let damaged: Option<Table> = try first("/r")
+        assert damaged.is_none()
+    }
+}

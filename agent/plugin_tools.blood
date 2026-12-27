@@ -31,20 +31,22 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
 }
 
 /// Whether the agent may use a tool at all. One whose place is in its input counts when there is any place where it may.
-priv fn may_use(m: roam.Method, by: roam.Who, places: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
-    for at in places { if (m.at == "input" || at == (if m.at == "roam" { "roam" } else { places[0] })) && roam.may(host.role_in(ai.data_dir(), by, at), m.agents) { return true } }
+priv fn may_use(m: roam.Method, places: [host.At]) -> bool {
+    // The first one is the session, and the last one all of Roam.
+    let last = places.len() - 1
+    for i in 0..places.len() { if (m.at == "input" || i == (if m.at == "roam" { last } else { 0 })) && roam.may(places[i].role, m.agents) { return true } }
     false
 }
 
 /// All tools, Roam's own first. A plugin's are called PLUGIN__METHOD.
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
-    let by = myself(s)
-    let places = host.places_in(ai.data_dir(), s.session())
+    // Without Roam's server no plugin can answer either, and then the agent has only its own tools.
+    let places = host.places_of("${ai.data_dir()}/run", s.session()) ?? return out
     for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
         for m in about.methods {
-            if m.tool.is_empty() || m.agents.is_empty() || !may_use(m, by, places) { continue }
+            if m.tool.is_empty() || m.agents.is_empty() || !may_use(m, places) { continue }
             out.tools.push(Tool { name: roam.tool_name(name, m.name), words: m.tool.clone(), takes: if m.takes.is_null() { object("", "") } else { m.takes.encode() }, answers: m.answers.clone(), safe: m.safe, plugin: name.clone(), method: m.name.clone() })
         }
         let words = about.prompt.clone()

@@ -281,8 +281,8 @@ menu rename "{\"at\":\"$made\",\"name\":\" Two  names \"}" > /dev/null; want "$(
 want "$(menu rename "{\"at\":\"$made\",\"name\":\" \"}")" "1 to 200" "a name with nothing in it"
 menu pin "{\"at\":\"$made\",\"on\":true}" > /dev/null; want "$(field .pinned)" true "and pins it"
 place=$(me -X POST -d '{"name":"Shop"}' $url/api/people/project | jq -r .)
-menu move "{\"at\":\"$made\",\"to\":\"project/$place\"}" > /dev/null; want "$(field .project)" "\"$place\"" "and moves it to a project"
-want "$(menu move "{\"at\":\"$made\",\"to\":\"project/99\"}")" "Only an editor of the place it goes to" "a project that isn't there"
+menu move "{\"at\":\"$made\",\"to\":\"$place\"}" > /dev/null; want "$(field .at)" "\"$place\"" "and moves it to a project"
+want "$(menu move "{\"at\":\"$made\",\"to\":\"99\"}")" "no such place" "a project that isn't there"
 me -X POST -d '{"text":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 84\"}}"}' $url/api/sessions/$made/say; soon 30 pgrep -f '^sleep 84'
 want "$(me $url/api/sessions/$made/doing)" '"Running sleep 84"' "a line says what an agent is at"
 menu archive "{\"at\":\"$made\"}" > /dev/null; want "$(field '.archived > 0')" true "and archives it"

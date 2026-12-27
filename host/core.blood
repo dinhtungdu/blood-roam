@@ -9,26 +9,35 @@ namespace host
 pub bundle Reach = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc }
 
 @derive(std.Json, roam.Shape)
-struct Check { pub plugin: str, pub call: Call }
+pub struct Check { pub plugin: str, pub call: Call }
 
 @derive(std.Json, roam.Shape)
-struct RoleOf { pub by: roam.Who, pub at: str }
+pub struct RoleOf { pub by: roam.Who, pub at: str }
 
 @derive(std.Json, roam.Shape)
-struct Say { pub conversation: str, pub said: Said }
+pub struct Say { pub conversation: str, pub said: Said }
 
 @derive(std.Json, roam.Shape)
 struct ToSay { pub conversation: str, pub text: str }
 
 @derive(std.Json, roam.Shape)
-struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value }
+pub struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value }
 
 /// The computer of a session. For agents it has to be one they may work on.
 @derive(std.Json, roam.Shape)
-struct ComputerOf { pub session: str, pub agent: bool }
+pub struct ComputerOf { pub session: str, pub agent: bool }
 
 @derive(std.Json, roam.Shape)
-struct ToWho { pub by: roam.Who }
+pub struct ToWho { pub by: roam.Who }
+
+/// A place that a session is in, with the role there of who asks.
+@derive(std.Json, roam.Shape)
+pub struct At { pub at: str, pub role: str }
+
+/// What someone does with a session from its menu: `rename` (to `value`), `archive`, `freeze` (which also stops its agents until it is back), `restore`,
+/// `move` (to the place with the id `value`), `pin` and `unpin`, or `delete`. Roam checks whether `by` may.
+@derive(std.Json, roam.Shape)
+pub struct Change { pub session: str, @roam.Shape(one_of: "rename,archive,freeze,restore,move,pin,unpin,delete") pub what: str, pub value: str = "", pub by: roam.Who = roam.Who {} }
 
 /// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
 @derive(std.Json, roam.Shape)
@@ -43,10 +52,10 @@ struct ToStop { pub conversation: str }
 struct ToAnswer { pub conversation: str, pub call: str, pub value: std.json.Value }
 
 @derive(std.Json, roam.Shape)
-struct ToChoose { pub conversation: str, pub model: str, pub level: str }
+pub struct ToChoose { pub conversation: str, pub model: str, pub level: str }
 
 @derive(std.Json, roam.Shape)
-struct ToMake { pub cwd: str = "", pub project: str = "", pub on: str = "", pub text: str = "" }
+struct ToMake { pub cwd: str = "", pub at: str = "roam", pub on: str = "", pub text: str = "" }
 
 /// `undo` is the call that takes back what was done.
 @derive(std.Json, roam.Shape)
@@ -69,9 +78,10 @@ pub fn core() -> roam.About {
     let none = std.json.Value.Null
     let text = roam.shape<str>()
     let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }, roam.Value { name: "deleted", shape: text.clone() }], methods: [
-        asks("check", roam.shape<Check>(), none.clone())
+        asks("check", roam.shape<Check>(), roam.shape<No>())
         asks("role", roam.shape<RoleOf>(), text.clone())
         asks("path", text.clone(), roam.shape<Vec<str>>())
+        asks("where", roam.shape<ToWho>(), roam.shape<Vec<At>>())
         asks("session", text.clone(), roam.shape<Session>())
         asks("conversations", text.clone(), roam.shape<Vec<Conversation>>())
         asks("conversation", text.clone(), roam.shape<Conversation>())
@@ -135,96 +145,22 @@ pub fn core() -> roam.About {
     out
 }
 
-fn given<T: std.Json>(c: Call) -> T fails { Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail Refused { message: "that does not fit" } } }
+// ---- What an agent and the command `plugin` ask, which aren't plugins. `run` is the folder with the sockets.
 
-/// Answers for one entry of `core()`. Plugins may ask all of it.
-fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
-    match c.method {
-        "check" => {
-            let k = given<Check>(c)?
-            let_through(root, about_of("$root/run", k.plugin), k.call) catch { No { message, .. } => fail Refused { message: message.clone() } }
-            "null"
-        }
-        "role" => {
-            let r = given<RoleOf>(c)?
-            std.json.encode(role_in(root, r.by, r.at))
-        }
-        "path" => std.json.encode(places_in(root, given<str>(c)?))
-        "session" => {
-            let id = given<str>(c)?
-            std.json.encode(session_in(root, id) ?? fail Refused { message: "there is no session $id" })
-        }
-        "conversations" => std.json.encode(conversations_in(root, given<str>(c)?))
-        "conversation" => std.json.encode(known(root, given<str>(c)?)?)
-        "conversation-now" => std.json.encode(how_in(root, known(root, given<str>(c)?)?.id))
-        "seen" => std.json.encode(reached_in(root, given<ToWho>(c)?.by)?)
-        "choice" => {
-            let (model, level) = choice_in(root, known(root, given<str>(c)?)?.id)
-            std.json.encode(Choice { model: model.clone(), level: level.clone() })
-        }
-        "choose" => {
-            let o = given<ToChoose>(c)?
-            choose_in(root, known(root, o.conversation)?.id, o.model, o.level)?
-            "null"
-        }
-        "begin" => {
-            let b = given<Begin>(c)?
-            // A plugin can pass on what an agent wrote. Otherwise it is the plugin's own.
-            if b.from.kind != "agent" { b.from = c.by.clone() }
-            std.json.encode(begin_for(root, b)?)
-        }
-        "change" => {
-            change_in(root, given<Change>(c)?)?
-            "null"
-        }
-        "say" => {
-            let s = given<Say>(c)?
-            let said = s.said.clone()
-            if said.by.kind != "agent" { said.by = c.by.clone() }
-            // A plugin's entries have its name in front, so no two mean the same one.
-            if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail Refused { message: "the message is empty" } }
-            say_in(root, awake(root, s.conversation)?.id, said)?
-            "null"
-        }
-        "signal" => {
-            let s = given<Signal>(c)?
-            let _ = known(root, s.conversation)?
-            if !signal_in(root, s.conversation, s.call, s.value.encode())? { fail Refused { message: "nobody waits for that any more" } }
-            "null"
-        }
-        "stop" => {
-            stop_in(root, known(root, given<str>(c)?)?.id)?
-            "null"
-        }
-        "computer" => {
-            let o = given<ComputerOf>(c)?
-            let on = if session_in(root, o.session) is .Some(s) { s.on.clone() } else { "" }
-            let out = computer_in(root, on)?
-            if o.agent { if out is .Some(one) { may_agents(one)? } }
-            std.json.encode(out)
-        }
-        _ => fail Refused { message: "that is only for the page" }
-    }
+priv fn of_roam_at(run: str, method: str, input: str) -> str needs { Reach } fails { Refused } {
+    ask(run, "roam", Call { method: method.clone(), input: input.clone(), version: roam.VERSION, by: roam.Who { kind: "roam" } }, 60)?
 }
 
-/// Roam's side of it, which the server runs. `root` is the data folder.
-pub layer Core(root: str): Plugin needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    fn call(c: Call) -> str fails { Refused } {
-        try { answer_core(root, c)? } catch {
-            Refused { message } => fail Refused { message }
-            std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" }
-        }
-    }
-
-    fn work() -> Option<i64> { .None }
+/// Whether someone may ask a plugin something. Empty when they may.
+pub fn refusal(run: str, name: str, c: Call) -> No needs { Reach } fails { Refused } {
+    let text = of_roam_at(run, "check", std.json.encode(Check { plugin: name.clone(), call: c.clone() }))?
+    std.json.decode<No>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
 }
 
-/// Listens for plugins until `ended`. The server calls this inside `provide { host.Core(data) }`.
-pub fn serve_core(root: str, ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    let socket = "$root/run/roam.sock"
-    if std.sys.Fs.exists(socket)? { std.sys.Fs.remove(socket)? }
-    std.sys.Fs.write_atomic("$socket.about", std.bytes.of_str(std.json.encode(core())))?
-    serve_at(socket, core(), ended)?
+/// The places that the agents of a session are in, from the session up to all of Roam, with their role in each.
+pub fn places_of(run: str, session: str) -> Vec<At> needs { Reach } fails { Refused } {
+    let text = of_roam_at(run, "where", std.json.encode(ToWho { by: roam.Who { kind: "agent", id: session.clone() } }))?
+    std.json.decode<Vec<At>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
 }
 
 // ---- What a plugin's program calls. Each asks Roam.
@@ -234,7 +170,7 @@ priv fn asked<T: std.Json>(method: str, input: str) -> T needs { Reach } fails {
     std.json.decode<T>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer to $method does not fit" } }
 }
 
-/// What who asks may do in a place, as `host.may(c, "project/7", "editor")`, for what a method can't say by itself.
+/// What who asks may do in a place, as `host.may(c, "7", "editor")`, for what a method can't say by itself.
 pub fn may(c: Call, at: str, least: str) -> bool needs { Reach } { roam.may(asked<str>("role", std.json.encode(RoleOf { by: c.by.clone(), at: at.clone() })) ?? "none", least) }
 
 /// Where a session is, from itself up to all of Roam.
@@ -246,7 +182,7 @@ pub fn computer(c: Call) -> Option<Computer> needs { Reach } fails { Refused } {
     asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: c.session.clone(), agent: c.by.kind == "agent" }))?
 }
 
-/// A session, by its id or that of one of its conversations: its title, folder and project.
+/// A session, by its id or that of one of its conversations: its title, its folder and where it is.
 pub fn session(id: str) -> Session needs { Reach } fails { Refused } { asked<Session>("session", std.json.encode(id))? }
 
 /// The places and sessions that who asks has a role in, the newest sessions first.
@@ -268,8 +204,10 @@ pub fn conversation_now(id: str) -> ConversationNow needs { Reach } fails { Refu
 /// Starts a conversation with a first message, and answers its id. The agent in it begins within a second.
 pub fn begin_conversation(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
 
-/// Renames, archives, moves, pins or deletes a session. It asks for no role, so check with `host.may` who wants it.
-pub fn change(c: Change) needs { Reach } fails { Refused } { let _ = of_roam("change", std.json.encode(c))? }
+/// Renames, archives, moves, pins or deletes a session, in the name of whoever made this call. Roam checks that they may.
+pub fn change(c: Call, what: str, session: str, value: str) needs { Reach } fails { Refused } {
+    let _ = of_roam("change", std.json.encode(Change { session: session.clone(), what: what.clone(), value: value.clone(), by: c.by.clone() }))?
+}
 
 /// Sends a message to a conversation, under this plugin's name. A busy agent reads it after the step it is on.
 pub fn say(conversation: str, text: str) needs { Reach } fails { Refused } { add(conversation, Said { text: text.clone() })? }

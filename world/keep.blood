@@ -1,0 +1,194 @@
+/// Where the table is kept: in `roam.db` of the data folder. Only the server opens it, and it holds all of it in memory.
+///
+/// Reading needs no file. A change is written down in one commit before anyone sees that it worked. When it can't be, the table is read again,
+/// so what is in memory is always what is on the disk.
+namespace world
+
+pub shareable service World {
+    /// `body` must be short, because everyone else waits for it.
+    fn read(body: (Table) -> ())
+    /// Runs `body` and writes down what it changed. Answers why that didn't work, or nothing.
+    fn edit(body: (mut Table) -> ()) -> str
+}
+
+/// Asks the table something.
+pub fn look<T>(body: (Table) -> T from {}) -> T needs { World } fails { No } {
+    let out: Option<T> = Option.None
+    World.read { t => out = .Some(body(t)) }
+    match move out {
+        .Some(v) => v
+        .None => fail no("The table could not be read.")
+    }
+}
+
+/// Changes the table, or refuses and changes nothing.
+pub fn change<T>(body: (mut Table) -> Result<T, No> from {}) -> T needs { World } fails { No } {
+    let out: Option<Result<T, No>> = Option.None
+    let why = World.edit({ mut t =>
+        let r = body(mut t)
+        if r is .Err(_) { t.refused = true }
+        out = .Some(move r)
+    })
+    if !why.is_empty() { fail no("That could not be written down: $why") }
+    match move out {
+        .Some(.Ok(v)) => v
+        .Some(.Err(e)) => fail e
+        .None => fail no("The table could not be changed.")
+    }
+}
+
+/// The tables. A change to them is a new entry at the end, because the ones before it ran already.
+priv fn tables() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "things", up: """
+CREATE TABLE things(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, at TEXT NOT NULL, made INTEGER NOT NULL, by TEXT NOT NULL, private INTEGER NOT NULL, archived INTEGER NOT NULL, state TEXT NOT NULL);
+CREATE TABLE roles(at TEXT NOT NULL, who TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(at, who));
+CREATE TABLE book(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+""" }
+    ])?
+}
+
+priv fn read_all() -> Table needs { sql.Db } fails { sql.Error } {
+    let t = Table {}
+    for one in sql"SELECT id, kind, name, at, made, by, private, archived, state FROM things".query_as<Thing>()? { t.put(one) }
+    for r in sql"SELECT at, who, role FROM roles".query_as<Row>()? { t.put_role(r.at, r.who, r.role) }
+    if sql"SELECT value FROM book WHERE name = 'people'".scalar_opt<str>()? is .Some(text) { t.book = std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail .Decode } }
+    t.written()
+    t
+}
+
+priv fn Table.written(mut t: Table) {
+    t.dirty = Map.new()
+    t.dirty_roles = Map.new()
+    t.dirty_book = false
+    t.refused = false
+}
+
+priv fn Table.is_dirty(t: Table) -> bool { t.dirty.len() > 0 || t.dirty_roles.len() > 0 || t.dirty_book }
+
+priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        for id in t.dirty.keys() {
+            match t.things.get_view(id) {
+                .Some(x) => { let _ = tx.exec(sql"INSERT OR REPLACE INTO things(id, kind, name, at, made, by, private, archived, state) VALUES(${x.id}, ${x.kind}, ${x.name}, ${x.at}, ${x.made}, ${x.by}, ${x.private}, ${x.archived}, ${x.state})")? }
+                .None => { let _ = tx.exec(sql"DELETE FROM things WHERE id = $id")? }
+            }
+        }
+        for at in t.dirty_roles.keys() {
+            let _ = tx.exec(sql"DELETE FROM roles WHERE at = $at")?
+            for r in t.roles_at(at) { let _ = tx.exec(sql"INSERT INTO roles(at, who, role) VALUES(${r.at}, ${r.who}, ${r.role})")? }
+        }
+        if t.dirty_book { let _ = tx.exec(sql"INSERT OR REPLACE INTO book(name, value) VALUES('people', ${std.json.encode(t.book)})")? }
+    })?
+}
+
+priv fn path_of(root: str) -> str { "$root/roam.db" }
+
+/// Changes when the table does.
+pub fn mark(root: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for f in ["", "-wal"] { if (try std.sys.Fs.stat("${path_of(root)}$f")).ok() is .Some(s) { out.push("${s.len} ${s.modified.ns}\n") } }
+    out
+}
+
+/// Reads the table, and makes it in a new Roam. What crashed while it was being made goes now.
+priv fn load(root: str) -> Table needs { std.sys.Clock, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    provide { sql.sqlite.Open(path_of(root), trusted: true) } {
+        tables()?
+        let t = read_all()?
+        if t.things.len() == 0 {
+            t = first(root)?
+            write_all(t)?
+            t.written()
+            kept_old(root)?
+        }
+        for one in t.things.values() { if !one.state.is_empty() { let _ = t.sweep(one.id) } }
+        if t.is_dirty() {
+            write_all(t)?
+            t.written()
+        }
+        t
+    }
+}
+
+priv fn save(root: str, mut t: Table) -> str needs { std.sys.Clock, std.sys.Fs } {
+    if !t.is_dirty() {
+        t.refused = false
+        return ""
+    }
+    let why = if t.refused { "" } else {
+        try {
+            provide { sql.sqlite.Open(path_of(root), trusted: true) } { write_all(t)? }
+            t.written()
+            return ""
+        } catch { e => "$e" }
+    }
+    // What was changed half way is taken back.
+    t = provide { sql.sqlite.Open(path_of(root), trusted: true) } { read_all()? } catch { e => return "$why $e" }
+    why
+}
+
+/// It never begins again when the file is damaged, because that would forget who was taken out.
+priv fn open_table(root: str) -> std.sync.Mutex<Table> needs { std.sys.Clock, std.sys.Fs } fails { No } {
+    let t = load(root) catch {
+        std.sys.IoError { kind, path } => fail no("$kind: $path")
+        e => fail no("${path_of(root)} or an older people.json can't be read, so nobody is let in: $e")
+    }
+    std.sync.Mutex.new(move t)
+}
+
+pub layer Kept(root: str): World needs { std.sys.Clock, std.sys.Fs } fails { No } {
+    let table: std.sync.Mutex<Table> = open_table(root)?
+
+    fn read(body: (Table) -> ()) { table.with { mut t => body(t) } }
+
+    fn edit(body: (mut Table) -> ()) -> str {
+        table.with { mut t =>
+            body(mut t)
+            save(root, mut t)
+        }
+    }
+}
+
+priv fn held(move t: Table) -> std.sync.Mutex<Table> { std.sync.Mutex.new(move t) }
+
+/// A table that nothing keeps, for tests.
+pub layer Held(move t: Table): World {
+    let table: std.sync.Mutex<Table> = held(move t)
+
+    fn read(body: (Table) -> ()) { table.with { mut t => body(t) } }
+
+    fn edit(body: (mut Table) -> ()) -> str {
+        table.with { mut t => body(mut t) }
+        ""
+    }
+}
+
+fn make_place(name: str, fails_after: bool) -> str needs { World } fails { No } {
+    change({ mut t => try {
+        let id = t.add(PROJECT, name, ROOT, person(OWNER), 5, "")?.id.clone()
+        if fails_after { fail no("half way") }
+        id
+    } })?
+}
+
+test "what was refused changes nothing, and what comes after it is kept" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("roam-world")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        provide { Kept(root) } {
+            assert refused(try change<()>({ mut t => try t.rename(person("9"), ROOT, "x") }))
+            assert make_place("One", false)? == "5"
+            assert refused(try make_place("Two", true))
+            assert look({ t => t.of_kind(PROJECT).len() })? == 1
+            assert make_place("Three", false)? == "6"
+            // As after a crash while it was being made.
+            let _ = change({ mut t => try t.add(SESSION, "half", "5", person(OWNER), 7, "making") })?
+        }
+        provide { Kept(root) } {
+            let (all, half) = look({ t => (t.of_kind(PROJECT).len(), t.things.contains("7")) })?
+            assert all == 2 && !half && look({ t => t.role("person/1", "6") })? == ADMIN
+        }
+    }
+}

@@ -204,7 +204,7 @@ pub fn main() -> u8 {
         let log = std.path.join(args[0], "log.jsonl")
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
         let files = std.path.parent(args[0]) ?? ""
-        let on = host.session_in(ai.data_dir(), std.path.file_name(files) ?? "").map({ move s => s.on }) ?? ""
+        let on = host.work_in(ai.data_dir(), std.path.file_name(files) ?? "").map({ move s => s.on }) ?? ""
         let far = if on.is_empty() { "" } else { "that was removed" }
         for c in host.computers_in(ai.data_dir()) { if c.id == on { far = c.name.clone() } }
         let s = Settings { models: ai.models(), system: system_prompt(home, args[1], far), home: home.clone(), dir: args[0].clone(), files, cwd: args[1].clone(), on }

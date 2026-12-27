@@ -90,7 +90,7 @@ fn is_new(place: roam.Place) -> bool { place.kind == "view" && place.view == "ne
 fn frame(place: roam.Place, open: bool) -> str {
     let main = match place.kind {
         "session" => if place.view.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\"><header class=\"wide-only\"><div class=\"tabs\"><a href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-current=\"page\">Chat</a></div></header>${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
-        "project" => "<div class=\"pane\">${roam.slot("place.project start", place.at, roam.json(place.at["project/".len()..place.at.len()].clone()).encode())}</div>"
+        "project" => "<div class=\"pane\">${roam.slot("place.project start", place.at, roam.json(place.at).encode())}</div>"
         "view" => if is_new(place) { "<div class=\"pane\">${roam.slot("start", "", "\"\"")}</div>" } else { roam.slot("view.${place.view} view-missing home", place.view, "null") }
         _ => roam.slot("home", "", "null")
     }
@@ -108,7 +108,7 @@ fn title(place: roam.Place, session: Option<roam.Session>, apps: [roam.App], pro
     if !has_list(place) { return "" }
     let list = "<button class=\"to-list phone-only\" on-click=\"list\" aria-label=\"Chats\"></button>"
     let begins = "New chat"
-    for p in projects { if place.at == "project/${p.id}" { begins = p.name.clone() } }
+    for p in projects { if place.at == p.id { begins = p.name.clone() } }
     let s = session ?? return "$list<strong class=\"title phone-only words\">${roam.safe(begins)}</strong>"
     // Another conversation than the first leads back to the one that started it.
     for c in s.others { if c.id == s.conversation { return "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: c.parent.clone() })}\" aria-label=\"Back to where this was started\">${roam.icon(roam.icons.ARROW_BACK)}</a><strong class=\"title\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span class=\"name\">${roam.safe(c.title)}</span></strong>" } }

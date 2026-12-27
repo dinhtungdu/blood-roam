@@ -171,7 +171,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | |
-| `composer` | the box to write in. With `{"start":{"project":"","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
+| `composer` | the box to write in. With `{"start":{"at":"roam","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
 | `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
 | `composer.controls` | next to Send | |
 | `composer.below` | under the box | `models/model` |
@@ -219,7 +219,7 @@ Never write an address yourself. `roam.link(roam.Place { ... })` makes it, for `
 | a message | `roam.link(roam.Place { at: item.conversation.clone(), message: item.id.clone() })`. The chat scrolls to it |
 | your view of all of Roam | `roam.link(roam.Place { view: "notes" })` |
 | your pane next to the chat that is open | `roam.link(place.with("notes", "what/is/open"))` |
-| a project | `roam.link(roam.Place { at: "project/7" })` |
+| a project | `roam.link(roam.Place { at: project.id })` |
 
 What is open in your view belongs in `what` and not in the state, so Back, a reload and a shared link lead there. The text is encoded, and slashes in it stay. Outside of the page, as in an invite, put `me.origin` and `/` in front.
 
@@ -249,7 +249,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `roam/say` | `conversation`, `text`: sends a message |
 | `roam/stop` | `conversation` |
 | `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. The usual card does this |
-| `roam/new` | `text` (the first message), `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
+| `roam/new` | `text` (the first message), `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/done` | `said`, and `undo`: another call, as `{ to, args }`. Says for seven seconds in the bar what a press did, with Undo |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
@@ -314,7 +314,7 @@ fn about() -> roam.About {
   Empty means none of them, and then only other plugins and Roam ask it. For what changes what agents may do or are told, use `editor` for people and `admin` for agents.
 - **Whatever people may ask, give agents too**, with a role in `agents` and words in `tool`, also for reading what the page shows. Leave it out only when a person has to do it, and say why in `people_only`: an agent that tries reads the reason.
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
-  the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
+  the field `at` of the input names: "roam", or the id of a project or a session. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. For the plugin `acme.reading-list` it is `acme__reading_list__add`, with at most 64 letters. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
@@ -460,7 +460,7 @@ Agents can't press it, because an agent would then approve its own work. For ano
 
 ### Conversations of its own
 
-A session is a chat's place, with a folder, a project, roles, files and terminals. In it are conversations, each with an agent of its own that has all the tools. People write in the first one, and a server side can start others, such as for a helper.
+A session is a chat's place, with a folder, roles, files and terminals. In it are conversations, each with an agent of its own that has all the tools. People write in the first one, and a server side can start others, such as for a helper.
 A conversation's id is "SESSION.NUMBER". The session's id alone means its first one. `c.conversation` is the one a call comes from. The layer needs `host.Reach`.
 
 - `host.begin_conversation(host.Begin { text, parent: c.conversation })?` starts one in the same session and answers its id. `text` is all its agent knows, so say everything it needs. `title`, `model` ("provider/model") and `level` can be left out. It isn't in the sidebar.

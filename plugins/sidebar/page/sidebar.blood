@@ -95,7 +95,7 @@ fn new(m: Making, me: roam.Me, place: roam.Place) -> str {
     // Someone who was let into a project only begins there.
     if !any { for p in me.projects { if !any && roam.may(p.role, "editor") {
         any = true
-        to = roam.Place { at: "project/${p.id}" }
+        to = roam.Place { at: p.id.clone() }
     } } }
     if !any { return "" }
     let more = if roam.may(me.role, "editor") { "<button class=\"quiet sign dots\" on-click=\"open\" aria-label=\"New project\" title=\"New project\">${roam.icon(roam.icons.MORE_HORIZ)}</button>" } else { "" }
@@ -131,7 +131,7 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
     let pinned = ""
     let out = ""
     // A pinned one stands only there, and those without a project that the person can see come before the projects.
-    for s in own { if s.pinned { pinned.push(line(s, open, false, now, set)) } else if !known(projects, s.project) { out.push(line(s, open, false, now, set)) } }
+    for s in own { if s.pinned { pinned.push(line(s, open, false, now, set)) } else if !known(projects, s.at) { out.push(line(s, open, false, now, set)) } }
     if !pinned.is_empty() { pinned = "<div class=\"list\"><h2>Pinned</h2>$pinned</div>" }
     let groups = ""
     for p in by_name {
@@ -142,7 +142,7 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
         let awake = ""
         let count: u64 = 0
         for s in own {
-            if s.project != p.id || s.pinned { continue }
+            if s.at != p.id || s.pinned { continue }
             let mood = roam.mood(s)
             if folded && mood != "asleep" && count < 3 {
                 awake.push(roam.creature(s.id, mood, 12))
@@ -150,8 +150,8 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
             }
             if !folded { inside.push(line(s, open, true, now, set)) }
         }
-        let here = roam.current(place.kind == "project" && place.at == "project/${p.id}")
-        groups.push("<div class=\"entry project\" key=\"project$id\"><button class=\"quiet fold\" on-click=\"fold\" data-value=\"$id\" aria-expanded=\"${!folded}\" aria-label=\"${if folded { "Unfold" } else { "Fold" }} $name\">${roam.icon(if folded { roam.icons.FOLDER } else { roam.icons.FOLDER_OPEN })}${roam.icon(if folded { roam.icons.CHEVRON_RIGHT } else { roam.icons.KEYBOARD_ARROW_DOWN })}</button><a href=\"${roam.link(roam.Place { at: "project/${p.id}" })}\" title=\"$name\"$here><span class=\"name\">$name</span><span class=\"awake\">$awake</span></a></div>$inside")
+        let here = roam.current(place.kind == "project" && place.at == p.id.clone())
+        groups.push("<div class=\"entry project\" key=\"project$id\"><button class=\"quiet fold\" on-click=\"fold\" data-value=\"$id\" aria-expanded=\"${!folded}\" aria-label=\"${if folded { "Unfold" } else { "Fold" }} $name\">${roam.icon(if folded { roam.icons.FOLDER } else { roam.icons.FOLDER_OPEN })}${roam.icon(if folded { roam.icons.CHEVRON_RIGHT } else { roam.icons.KEYBOARD_ARROW_DOWN })}</button><a href=\"${roam.link(roam.Place { at: p.id.clone() })}\" title=\"$name\"$here><span class=\"name\">$name</span><span class=\"awake\">$awake</span></a></div>$inside")
     }
     let past = ""
     if !archived.is_empty() {

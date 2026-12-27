@@ -42,11 +42,12 @@ These get costlier with every plugin, because each plugin would build on what is
 **1. Things in places.** (A1 to A4, A8, C9)
 - Now: a plugin has no way to say "this belongs to that project and holds for its chats". So `prompt` keeps its own list of places with what is off there, and `computers` keeps its own `at`. Two plugins, two ways, and neither can be moved, shared or archived.
 - Why first: of Pi's 44 plugins, 25 bring kinds of things or places: documents, boards, widgets, MCP servers, model providers, defaults, every set of tools. Each one built without this needs its data, ids, rights and screens changed later.
+- The design is under "Things in places" below.
 - Do: the core keeps places, things, roles and what is hidden where, in one table file with the server as its only writer. A plugin names its kinds in `about()`, and keeps its own data by the thing's id. Two programs can't share one commit, so making and deleting are written down first and tried again, as Pi does between its own stores.
 
 **2. Who asks, and what they may do.** (A6, A7) Done.
 - `about()` names every method of a server side, with the shape of what it takes and answers (`roam/shape.blood`, made from the struct) and the lowest role for people and for agents. Empty means only other plugins.
-- A call has `by`: a person, the agents of a session, a plugin or Roam. `host/rights.blood` in the plugin's program checks each call before the plugin's code hears of it. That one check holds for the page, agents, other plugins and commands.
+- A call has `by`: a person, the agents of a session, a plugin or Roam. `world/rights.blood` in the server checks the role for each call before the plugin hears of it, and `host/rights.blood` in the plugin's program the version and the shapes. That holds for the page, agents, other plugins and commands.
 - The role counts in the place the call comes from, in all of Roam, or in the place that the input names. A place is an id with a parent, so 1 only has to add things to it.
 - A session's agents are editors of it, and nothing elsewhere until someone gives them a role. The session is private then, as in Pi.
 - A tool is a method with words for the agent. An agent whose role is too low doesn't get it.
@@ -72,7 +73,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - Left: a set of tools as a thing with switches, after 1. Then wire in code mode, so the model gets one line for each set and looks up the rest. A set is a plugin's tools, by `Tool.plugin`. What it needs is under B8.
 
 **6. Addresses.** (D4) Done.
-- Pi's order: the place, then a thing or a message in it, then after `-/` the view with its own part. `#SESSION.2/m/14` is a message of a helper, `#SESSION/-/files/home/me/a.md` a file next to the chat, `#project/7` a project, `#-/people` a view of all of Roam.
+- Pi's order: the place, then a thing or a message in it, then after `-/` the view with its own part. `#SESSION.2/m/14` is a message of a helper, `#SESSION/-/files/home/me/a.md` a file next to the chat, `#PROJECT` a project, `#-/people` a view of all of Roam.
 - `roam.link` in `roam/address.blood` makes them, and `placeNow` in `server/web/app.js` reads them. No plugin writes one by hand.
 - `/t/THING` is there for 1. A project has an address and no page yet.
 - Left for the screens: a dialog as a step of Back, and an app around a view.
@@ -103,17 +104,17 @@ These get costlier with every plugin, because each plugin would build on what is
 | A10 | Requests and the inbox | missing | follow |
 | A11 | Which role wins | same | keep |
 
-- **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: three fixed levels, all of Roam, projects, sessions. `people/book.blood`, `host/sessions.blood` (`places_in`).
+- **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: one table, in which a project can be in another and a session in any of them. No plugin can add a kind yet, and no page puts a project into another. `world/{table,keep}.blood`.
 - **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: nothing like it. A plugin keeps files. `host/doc.blood`.
 - **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: each plugin does it by hand. `plugins/prompt/server/prompt.blood` (`Kept`, `off_at`), `host/computers.blood` (`at`).
-- **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same for sessions only, without the hooks. Projects can only be made. An archived session's agents rest where they are, as in Pi. `host/sessions.blood` (`change_in`), `plugins/chats/server`.
+- **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same rules for projects and sessions, with all that is inside. The menus have it for sessions only, and plugins have no hooks yet. An archived session's agents rest where they are, as in Pi. `world/table.blood`, `world/sessions.blood` (`change_session`), `plugins/chats/server`.
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
-- **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `host/rights.blood`.
+- **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `world/rights.blood`.
 - **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: the same, as `Call.by`. `host/host.blood`.
-- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places, one owner. `people/roles.blood`.
+- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places, one owner. `world/{table,roles}.blood`.
 - **A9.** Pi: each row has its last activity, whether it works or needs someone, a summary, and marks for each person such as read and pinned. Lists come in pages. `src/things/{row-facts,marks,selection-list}.ts`. We: the host keeps `facts.json` for each chat: last activity, newest answer, failed, needs a person. `read.json` has what each person has seen. The list carries both, all chats each time. `pins.json` has who pinned it. Only for chats, with no marks of plugins and no pages. `host/sessions.blood` (`Facts`), `server/main.blood` (`Seen`).
 - **A10.** Pi: an agent, plugin or person asks someone. The question shows in the chat and in the inbox, and the answer wakes who asked. `src/things/request-*.ts`. We: a tool or hook waits with a question, the chat shows it as a card, and the answer wakes it. Missing: the inbox, and asking someone in particular. `roam/part.blood` (`Question`), `host/sessions.blood` (`answer_in`), `agent/waits.blood`.
-- **A11.** The same rules. Pi's table of cases is our test. Pi: `src/things/role-at.ts`. We: `people/roles.blood`.
+- **A11.** The same rules. Pi's table of cases is our test. Pi: `src/things/role-at.ts`. We: `world/roles.blood`.
 
 **B. The agent (Durable)**
 
@@ -167,7 +168,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **C5.** Pi: followed state and events. We: `follows` and `hears`, about 0.1 seconds late. We: `host/news.blood`.
 - **C6.** Pi: work that a call starts and that outlives it. We: the same, with safe and unsafe ones. Pi: `chord/src/jobs`. We: `host/jobs.blood`.
 - **C7.** Pi: typed contracts, and an older reader still works after a change. `chord/docs/design.md` section 27. We: the same with less to write. `about()` is the contract, and its shapes come from the structs. Whoever uses it names the version in the name, "notes@1/list". The provider keeps an old entry with `until` and answers it in its own `call`, so there is no table of mappings. `plugin apply` keeps a copy of each version and refuses a break. Only what no longer fits needs an entry. What Roam gives plugins is the contract of a plugin called roam, which the server answers on a socket: `host/core.blood`. The page's half is in `STEPS` in `server/web/app.js`. `roam/contract.blood` has the rules.
-- **C8.** Pi: tables, documents and values with versions and steps between them. `docs/data.md`. We: JSON files whose new fields need a default, or a name with a version and a step from each to the next, SQLite with migrations, and a version for each kind of job. An older file stays, because the version before may come back. `log.jsonl`, `session.json` and `people.json` have no version. `host/doc.blood`.
+- **C8.** Pi: tables, documents and values with versions and steps between them. `docs/data.md`. We: JSON files whose new fields need a default, or a name with a version and a step from each to the next, SQLite with migrations, and a version for each kind of job. An older file stays, because the version before may come back. `roam.db` has migrations. `log.jsonl` has a version, and `session.json` none. `host/doc.blood`.
 - **C9.** Pi: when a thing, place, session or person goes, each plugin's step runs until it worked. `src/things/{lifecycle,workspace-changes}.ts`. We: a deleted session leaves nothing in the core, and plugins hear `roam/deleted`. That isn't enough, because `hears` misses what happens while a plugin is down.
 - **C10.** Pi: a manifest with a title and what it needs, switches, and names nobody else may take. `src/{plugin-manifest,plugin-selection}.ts`. We: a folder. Only a person's own plugin can be taken out. `plugin/page.blood`.
 
@@ -204,6 +205,70 @@ These get costlier with every plugin, because each plugin would build on what is
 - **E2.** Pi: a small daemon on the other computer. We: SSH commands, so nothing is put there. It needs Bash there, on Linux or macOS. Pi: `plugins/environments/keeper.ts`. We: `host/computers.blood`.
 - **E3.** Pi: an encrypted vault, a value for each thing. Only the server reads it, and a worker gets what one request needs. `plugins/secrets`. We: `keys.json`, which only the owner's account can read, and each agent reads it itself. `ai/keys.blood`.
 - **E4.** Pi: `pi.json` and others, read live, with locks an admin sets. `src/config/config-reader.ts`. We: four environment variables.
+
+### Things in places
+
+The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`, sections 3, 4, 8 and 11. "Built" at the end says how far it is.
+
+**One table.** A thing has an id, a kind, a name and the place it is in. A place is a thing that can hold others: all of Roam (`roam`), a project, a session. So one set of rules and one set of actions fits all of them. An id is a number that is never used twice, and it says nothing about the kind.
+
+- `roam.db` in the data folder has `things`, `roles`, `switches` (what is hidden where), `steps` (what plugins still have to do) and `book` (people, sign-ins, groups, invites).
+- Only the server opens it, with the package `world`. A plugin and an agent ask over `run/roam.sock`. So an agent that was started before an update goes on working with the new server, and no plugin has SQL built in because of this.
+- What a session is besides that stays in its folder: its computer, its working folder, its logs. What a thing is besides that is its plugin's.
+
+**Kinds.** A plugin names its kinds in `about()`. Only the name is needed:
+
+    kinds: [roam.Kind { name: "document" }]
+
+| Field | What it says | Without it |
+| --- | --- | --- |
+| `place` | it can hold things, and `leaf`, that it holds no places | it holds nothing |
+| `sets` | it configures its place and what is below. Agents then need admin to make, change, move or hide one | content: agents need editor |
+| `one` | a nearer one takes over from those above, and a place has one at most | all of them count, the nearest last |
+| `make` | the lowest role that may make one, or `nobody` but its plugin | editor |
+| `takes` | the shape of what is needed to make one | only a name |
+| `tool` | words for the model, which make it a tool | agents get no tool for it |
+| `seed` | there is always one in all of Roam, which can't be moved or deleted | there is none until someone makes it |
+
+- The full name of a kind is `PLUGIN/KIND`. The core has `roam/session`. The plugin `chats` has `chats/project`.
+- A method with `kind` is about one thing, which its input names as `thing`. Roam checks the role on that thing, and that it is of that kind.
+- For each kind the plugin gets the method `make-KIND` without writing it. The page and the agent use the same one.
+- The plugin keeps a thing's data in `things/ID`, with `host.open_thing`. That goes by itself when the thing is deleted. So a document is a kind, one struct and its methods.
+
+**Who may do what.** The rules for roles stay (A11). A row can now be on a thing too.
+
+- A thing that is used from a place below its own gives at most participant there, unless the role where it lives is higher. So whoever is let into one chat can use what comes down to it, and can't change it for the others.
+- To rename: editor of the thing itself. To archive, restore or delete: editor of the place around it, or a person who is admin of the thing. To move: admin of the thing, and editor where it goes. A move changes who sees it, so only who may share it can do it.
+- Whoever makes something is admin of it. Agents get no such row, as in Pi.
+
+**What comes down.** A thing holds in its place and in all places below. A place can hide one from above ("Disable here"). For a kind with `one`, that hides all of that kind from above, and a new one in the place takes over ("Override here"). The core works this out once, for the page, for agents and for the plugin (`host.things_at`).
+
+**Making and deleting.** Two programs can't share one commit, so the table has what is under way.
+
+- Make: the row is written but nobody sees it. The plugin gets `make` with the input, and can refuse. Then the thing is there. After a crash in between, the row goes and the plugin gets `gone`.
+- Archive, restore and delete take all that is inside along, in one commit. That commit also writes a step for each plugin that has to know.
+- A step is tried again until the plugin did it, also after a crash or while the plugin was down. So doing one twice must do no harm. A plugin always gets the steps for its own kinds. With `steps: ["roam/session"]` it gets them for another kind.
+- One archive has one time, and a restore brings back what has that time. What was archived before stays in the archive.
+
+**The page and the agent.** The plugin `things` has the list, rename, move, archive, restore, delete, hide and share, for both. So `chats` no longer has its own. `#ID` is a place and `#ID/t/THING` a thing in it. The slot `thing.PLUGIN/KIND` draws it.
+
+**Where we differ from Pi, and why**
+
+- One table and one set of actions, where Pi has things and workspaces apart. We need half of the code, and a document can be archived like a chat.
+- A role gives a method directly, without named ticks in between. We have that already (A6).
+- What is in the archive can still be read by whoever could before, and not changed. Pi shows nothing of it. Our chats did this already, and it lets a person look before they restore.
+- What is inside an archived place can't be restored alone. Pi then restores the places around it too.
+
+**Left out for now**
+
+- A plugin's own roles, admin for a while, and several owners (rest of A8). Nothing we have needs them yet.
+- Kinds behind one shape (A5), requests (A10), marks of plugins (rest of A9).
+- A place that shuts out everything from above at once ("Inherit things").
+- A report of what a move takes away. The dialog says who gets it.
+- `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
+- Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
+
+**Built:** the table with people, projects and sessions in it, and the rules for making, renaming, moving, archiving, restoring and deleting in it. Next: kinds, steps and the plugin `things`; what comes down, with the settings of a place; then `prompt`, `computers` and the keys as things.
 
 ### Code mode
 

@@ -2,14 +2,14 @@
 ///
 /// It says the place first, then the thing or the message in it, and after `-/` the view that is open there with that view's own part, as in Pi:
 /// "1766600000000" is a session, "1766600000000.2/m/14" a message in another conversation of it, "1766600000000/-/files/home/me/a.md" a file next to
-/// the chat, "project/7" a project, and "-/people" a view of all of Roam.
+/// the chat, "1766500000000" a project, and "-/people" a view of all of Roam.
 namespace roam
 
 /// "place": what the address asks for. `kind` is session, project, view (one of all of Roam), or empty for the start. The page writes it in.
 @derive(std.Json, Shape)
 pub struct Place {
     pub kind: str = ""
-    /// The place's id: a session's or a conversation's, or "project/ID". Empty for all of Roam.
+    /// The place's id: a session's, a conversation's or a project's. Empty for all of Roam.
     pub at: str = ""
     /// The id of a thing in it, or of a message, `Item.id`, which the chat then scrolls to.
     pub thing: str = ""
@@ -51,7 +51,7 @@ priv fn parts(text: str) -> str {
 pub fn address(text: str) -> str { parts(text) }
 
 test "an address says the place, then what is in it, then the view with its own part" {
-    assert link(Place { at: "17" }) == "#17" && link(Place { at: "17.2", message: "14" }) == "#17.2/m/14" && link(Place { at: "project/7" }) == "#project/7"
+    assert link(Place { at: "17" }) == "#17" && link(Place { at: "17.2", message: "14" }) == "#17.2/m/14"
     assert link(Place { view: "people" }) == "#-/people" && link(Place {}) == "#"
     let files = Place { at: "17", message: "3" }.with("files", "/a b/é#%&\"'<.md")
     assert link(files) == "#17/-/files//a%20b/%C3%A9%23%25%26%22%27%3C.md"

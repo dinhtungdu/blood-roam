@@ -105,7 +105,7 @@ fn problem(look: Look) -> str { "<p class=\"error\" role=\"alert\">${roam.safe(l
 fn dialog(s: roam.Session, me: roam.Me, at: str) -> str {
     let now = if at.is_empty() { s.id.clone() } else { at.clone() }
     let places = place_button(s.id, "This chat", now)
-    for p in me.projects { if p.id == s.project { places.push(place_button("project/${p.id}", p.name, now)) } }
+    for p in me.projects { if p.id == s.at { places.push(place_button(p.id, p.name, now)) } }
     if me.role != "none" { places.push(place_button("roam", "All of Roam", now)) }
     "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Share\"><header>Share<button class=\"quiet\" on-click=\"close\">Done</button></header><div class=\"row\">$places</div>${roam.slot_from("people.access", now, "access/$now")}</dialog>"
 }

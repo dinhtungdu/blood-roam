@@ -66,7 +66,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a.happened, look, got ?? return roam.Answer {}) }
     let name = "this project"
-    for p in (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects { if p.id == s.project { name = p.name.clone() } }
+    for p in (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects { if p.id == s.at { name = p.name.clone() } }
     roam.Answer { html: "<style>$STYLE</style><div class=\"told\" key=\"${roam.safe(s.id)}\">${pane(got ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, s, name, look)}</div>" }
 }
 
@@ -91,13 +91,13 @@ fn said(look: Look, at: str) -> str {
     "<p class=\"${if look.failed { "error" } else { "note" }}\" role=\"status\">${roam.safe(look.said)}</p>"
 }
 
-fn title(at: str, project: str) -> str { if at == "roam" { "All chats" } else if at.starts_with("project/") { "All chats in ${roam.safe(project)}" } else { "Only this chat" } }
+fn title(at: str, session: str, project: str) -> str { if at == "roam" { "All chats" } else if at != session { "All chats in ${roam.safe(project)}" } else { "Only this chat" } }
 
 fn pane(h: Here, s: roam.Session, project: str, look: Look) -> str {
     let out = "<h3>What the agent should always know or do</h3>"
     for spot in h.spots {
         let at = roam.safe(spot.at)
-        let name = title(spot.at, project)
+        let name = title(spot.at, s.id, project)
         if !spot.may {
             if !spot.text.is_empty() { out.push("<label>$name</label><p class=\"item user\">${roam.safe(spot.text)}</p>") }
             continue
@@ -116,7 +116,7 @@ fn section(h: Here, s: roam.Session, project: str, look: Look, kind: str, name: 
     let choices = "<option value=\"\"${if off.is_empty() { " selected" } else { "" }}>Used</option>"
     let can = false
     for spot in h.spots {
-        if spot.at == off || spot.may { choices.push("<option value=\"${roam.safe(spot.at)}\"${if spot.at == off { " selected" } else { "" }}>Off: ${std.text.lower(title(spot.at, "")[0..1])}${title(spot.at, project)[1..title(spot.at, project).len()]}</option>") }
+        if spot.at == off || spot.may { choices.push("<option value=\"${roam.safe(spot.at)}\"${if spot.at == off { " selected" } else { "" }}>Off: ${std.text.lower(title(spot.at, s.id, "")[0..1])}${title(spot.at, s.id, project)[1..title(spot.at, s.id, project).len()]}</option>") }
         if spot.may { can = true }
     }
     let list = ""

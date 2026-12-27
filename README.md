@@ -16,7 +16,7 @@ The agent can run any command as you, so keep the link private, and let only peo
 - A session is a chat's place, and in it are conversations, `sessions/SESSION/1`, `2` and so on. `host/sessions.blood` describes the files.
 - `agent/` answers one conversation in a process of its own and writes every event to that conversation's `log.jsonl`.
   An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in the session's `images/`.
-- `people/` has the rules for who may do what: people, groups, projects, invites and signed-in browsers, in `people.json`. The server checks every request with them, and each plugin's program every call.
+- `world/` has every place and thing of this Roam and the rules for who may do what in them: people, groups, projects, sessions, roles, invites and signed-in browsers. The server keeps it in `roam.db` and is the only one that opens it. Plugins and agents ask it over `run/roam.sock`.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.

@@ -1,6 +1,6 @@
 Package {
     name: "host"
-    deps: [Dep { name: "people", caps: [.Fs] }, Dep { name: "roam", caps: [] }]
+    deps: [Dep { name: "roam", caps: [] }]
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
     ffi: Ffi { symbols: ["getsid"] }
 }

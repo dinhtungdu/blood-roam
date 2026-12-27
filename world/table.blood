@@ -1,0 +1,466 @@
+/// The world: every place and thing of this Roam, and who may do what in them.
+///
+/// A thing has an id, a kind, a name and the place it is in. A place is a thing that can hold others: all of Roam, a project, a session.
+/// The server holds all of it in memory as a `Table`, and the functions here are the rules. They need no files, so a test only makes a table.
+/// `world/keep.blood` reads it from `roam.db` and writes down what changed.
+namespace world
+
+/// Says no. `code` is "role" when they may do less there, "none" when there is nothing there that they can see, "fit" and "version" as in `host.Reply`,
+/// and empty for anything else.
+@derive(Show)
+pub struct No { pub code: str = "", pub message: str }
+
+fn no(message: str) -> No { No { message: message.clone() } }
+
+/// The kinds that Roam itself has.
+pub const ROAM: str = "roam/roam"
+pub const SESSION: str = "roam/session"
+pub const PROJECT: str = "chats/project"
+
+/// `at` is the place it is in, empty only for all of Roam. A private one lets no role in from further up, except admin.
+/// `archived` is the time of the archive that took it, 0 when none did. All that one archive took has the same time, so a restore finds it again.
+/// `state` is `making` until the thing is all there. Nobody sees it before.
+@derive(sql.Row)
+pub struct Thing {
+    pub id: str
+    pub kind: str
+    pub name: str
+    pub at: str
+    pub made: i64 = 0
+    pub by: str = ""
+    pub private: bool = false
+    pub archived: i64 = 0
+    pub state: str = ""
+}
+
+pub struct Table {
+    priv things: Map<str, Thing> = Map.new()
+    /// What is right in a place, by the place.
+    priv inside: Map<str, Vec<str>> = Map.new()
+    /// The roles that are given right there, by the place or thing.
+    priv roles: Map<str, Vec<Row>> = Map.new()
+    pub book: Book = new_book()
+    /// The highest id so far, so that none comes twice.
+    priv last: i64 = 0
+    /// What has to be written down: things and places whose roles changed, by their ids, and the book.
+    priv dirty: Map<str, bool> = Map.new()
+    priv dirty_roles: Map<str, bool> = Map.new()
+    pub dirty_book: bool = false
+    /// Whether a change was refused half way. What is in memory is then read again.
+    priv refused: bool = false
+}
+
+/// A new Roam: one place, and its owner.
+pub fn new_table() -> Table {
+    let t = Table {}
+    t.put(Thing { id: ROOT.clone(), kind: ROAM.clone(), name: "Roam", at: "" })
+    t.put_role(ROOT, "person/$OWNER", "admin")
+    t.dirty_book = true
+    t
+}
+
+// ---- What is where
+
+/// Adds or replaces a thing. The other functions check first.
+fn Table.put(mut t: Table, thing: Thing) {
+    if t.things.lookup(thing.id) is .Some(old) { t.take_out(old.at, old.id) }
+    if !thing.at.is_empty() {
+        let all = t.inside.lookup(thing.at) ?? []
+        all.push(thing.id.clone())
+        t.inside.insert(thing.at.clone(), all)
+    }
+    let number = std.num.parse_i64(thing.id) ?? 0
+    if number > t.last { t.last = number }
+    t.dirty.insert(thing.id.clone(), true)
+    t.things.insert(thing.id.clone(), thing.clone())
+}
+
+priv fn Table.take_out(mut t: Table, at: str, id: str) {
+    let all = t.inside.lookup(at) ?? return
+    t.inside.insert(at.clone(), all.filter { x => x != id })
+}
+
+fn Table.drop(mut t: Table, id: str) {
+    let old = t.things.remove(id) ?? return
+    t.take_out(old.at, id)
+    let _ = t.inside.remove(id)
+    t.dirty.insert(id.clone(), true)
+}
+
+/// A new id, which is the time unless that is taken. It is never one that was used before.
+pub fn Table.new_id(mut t: Table, now: i64) -> str {
+    t.last = if now > t.last { now } else { t.last + 1 }
+    "${t.last}"
+}
+
+/// A thing or place. One that is still being made isn't there yet.
+pub fn Table.get(t: Table, id: str) -> Option<Thing> {
+    let one = t.things.lookup(id) ?? return .None
+    if one.state.is_empty() { .Some(one) } else { .None }
+}
+
+/// Where something is, from itself up to all of Roam. A conversation is where its session is. Empty when it isn't there, so nobody has a role in it.
+pub fn Table.path(t: Table, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = host.session_of(id)
+    while !at.is_empty() {
+        let one = t.things.get_view(at) ?? return []
+        if !one.state.is_empty() { return [] }
+        out.push(at)
+        at = one.at.clone()
+    }
+    out
+}
+
+/// What is right in a place.
+pub fn Table.within(t: Table, at: str) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for id in t.inside.lookup(at) ?? [] { if t.get(id) is .Some(one) { out.push(one.clone()) } }
+    out
+}
+
+/// A thing and all that is in it, also what is still being made, each after the place it is in.
+fn Table.below(t: Table, id: str) -> Vec<str> {
+    let out = [id.clone()].to_vec()
+    let i: u64 = 0
+    while i < out.len() {
+        for x in t.inside.lookup(out[i]) ?? [] { out.push(x.clone()) }
+        i += 1
+    }
+    out
+}
+
+/// All of one kind, the newest first.
+pub fn Table.of_kind(t: Table, kind: str) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for one in t.things.values_view() { if one.kind == kind && one.state.is_empty() { out.push(one.clone()) } }
+    out.sort_by({ a, b => (std.num.parse_i64(b.id) ?? 0).cmp(std.num.parse_i64(a.id) ?? 0) })
+    out
+}
+
+// ---- Who may do what
+
+pub fn Table.roles_at(t: Table, at: str) -> Vec<Row> { t.roles.lookup(at) ?? [] }
+
+/// The role of "person/ID" or "agent/SESSION" in a place or on a thing. The agents of a session are editors of it unless a row there says something else,
+/// and nothing anywhere else until someone gives them a role.
+pub fn Table.role(t: Table, who: str, at: str) -> u64 {
+    let path: Vec<Step> = []
+    let rows: Vec<Row> = []
+    let own = if who.starts_with("agent/") { who["agent/".len()..who.len()].clone() } else { "" }
+    for id in t.path(at) {
+        path.push(Step { at: id.clone(), private: t.things.lookup(id).map({ move x => x.private }) ?? false })
+        let said = false
+        for r in t.roles_at(id) {
+            if r.who == who { said = true }
+            rows.push(r.clone())
+        }
+        if id == own && !said { rows.push(Row { at: own.clone(), who: who.clone(), role: "editor" }) }
+    }
+    role_at(path, rows, who, if own.is_empty() { t.book.groups_of(who.replace("person/", "")) } else { [] })
+}
+
+/// The same for who made a call, as a word. Plugins and Roam itself may do everything.
+pub fn Table.role_of(t: Table, by: roam.Who, at: str) -> str {
+    if by.kind == "plugin" || by.kind == "roam" { return "admin" }
+    if by.kind != "person" && by.kind != "agent" || by.id.is_empty() { return "none" }
+    word(t.role("${by.kind}/${by.id}", at))
+}
+
+/// Whether someone may make a chat in any place.
+pub fn Table.may_make(t: Table, by: roam.Who) -> bool {
+    if roam.may(t.role_of(by, ROOT), "editor") { return true }
+    for p in t.of_kind(PROJECT) { if roam.may(t.role_of(by, p.id), "editor") { return true } }
+    false
+}
+
+/// Refuses who may do less than `least`. A place they can't even see looks like one that isn't there.
+pub fn Table.need(t: Table, by: roam.Who, at: str, least: str) fails { No } {
+    let has = t.role_of(by, at)
+    if roam.may(has, least) { return }
+    fail lacks(by, has, at, least)
+}
+
+fn lacks(by: roam.Who, has: str, at: str, least: str) -> No {
+    let agent = by.kind == "agent"
+    if has == "none" && !(agent && at == ROOT) { return No { code: "none", message: if agent { "There is nothing there that the agents of this chat can see. A person can give them a role there under Share." } else { "There is nothing here that you can see." } } }
+    let place = if at == ROOT { "in all of Roam" } else { "there" }
+    No { code: "role", message: if agent { "The agents of this chat need the role $least $place for that. A person can give it to them under Share." } else { "Your role ${if at == ROOT { place } else { "here" }} doesn't allow that." } }
+}
+
+/// Gives a role in a place or on a thing, or takes someone out with "none". An empty role goes back to what they have from further up.
+pub fn Table.set_role(mut t: Table, at: str, who: str, role: str) fails { No } {
+    if who == "person/$OWNER" && at == ROOT { fail no("The owner of this computer stays admin.") }
+    if !role.is_empty() && role != "none" && rank(role) == NONE { fail no("There is no role $role.") }
+    t.put_role(at, who, role)
+}
+
+fn Table.put_role(mut t: Table, at: str, who: str, role: str) {
+    let rows = t.roles_at(at).filter { r => r.who != who }
+    if !role.is_empty() { rows.push(Row { at: at.clone(), who: who.clone(), role: role.clone() }) }
+    if rows.is_empty() { let _ = t.roles.remove(at) } else { t.roles.insert(at.clone(), rows) }
+    t.dirty_roles.insert(at.clone(), true)
+}
+
+/// Takes all roles away from people, a group or agents that are gone.
+fn Table.forget(mut t: Table, who: str) {
+    for at in t.roles.keys() { for r in t.roles_at(at) { if r.who == who { t.put_role(at, who, "") } } }
+}
+
+/// Whether the agents of a session have a role outside it. It has to be private then, or whoever writes to them could use that role.
+pub fn Table.reaches_out(t: Table, session: str) -> bool {
+    for all in t.roles.values_view() { for r in all { if r.who == "agent/$session" && r.at != session && r.role != "none" { return true } } }
+    false
+}
+
+pub fn Table.set_private(mut t: Table, id: str, on: bool) {
+    let one = t.things.lookup(id) ?? return
+    one.private = on
+    t.put(one)
+}
+
+// ---- What is done with a thing or place. Each checks who wants it, and changes nothing when it refuses.
+
+const LONGEST_NAME: u64 = 200
+
+/// A name as it is kept: with single spaces.
+pub fn name_from(text: str) -> str fails { No } {
+    let name = std.text.join(std.text.split_whitespace(text), " ")
+    if name.is_empty() || name.len() > LONGEST_NAME { fail no("A name has 1 to $LONGEST_NAME letters.") }
+    name
+}
+
+fn Table.known(t: Table, id: str) -> Thing fails { No } {
+    t.get(host.session_of(id)) ?? fail No { code: "none", message: "There is nothing here that you can see." }
+}
+
+/// Adds something, or, with a `state`, what is still being made. Whoever makes it manages it. Agents get no role for that, as in Pi.
+pub fn Table.add(mut t: Table, kind: str, name: str, at: str, by: roam.Who, now: i64, state: str) -> Thing fails { No } {
+    let place = t.get(at) ?? fail no("There is no place $at.")
+    if !(place.kind == ROAM || place.kind == PROJECT) { fail no("Nothing can be made in there.") }
+    if place.archived > 0 { fail no("\"${place.name}\" is in the archive. It has to be restored first.") }
+    let one = Thing { id: t.new_id(now), kind: kind.clone(), name: name_from(name)?, at: at.clone(), made: now, by: if by.kind == "person" { by.id.clone() } else { "" }, state: state.clone() }
+    t.put(one)
+    // The owner is admin of everything already.
+    if by.kind == "person" && by.id != OWNER { t.put_role(one.id, "person/${by.id}", "admin") }
+    one
+}
+
+/// What was being made is all there now.
+pub fn Table.finish(mut t: Table, id: str) {
+    let one = t.things.lookup(id) ?? return
+    one.state = ""
+    t.put(one)
+}
+
+pub fn Table.rename(mut t: Table, by: roam.Who, id: str, name: str) fails { No } {
+    let one = t.known(id)?
+    t.need(by, one.id, "editor")?
+    one.name = name_from(name)?
+    t.put(one)
+}
+
+/// Whether someone may take a thing away from where it is: an editor of the place around it, or a person who manages the thing itself.
+/// A session's agents are editors of it, which isn't enough.
+pub fn Table.may_take(t: Table, by: roam.Who, one: Thing) -> bool {
+    !one.at.is_empty() && (roam.may(t.role_of(by, one.at), "editor") || by.kind == "person" && roam.may(t.role_of(by, one.id), "admin"))
+}
+
+fn Table.need_take(t: Table, by: roam.Who, one: Thing) fails { No } {
+    if t.may_take(by, one) { return }
+    if one.at.is_empty() { fail no("All of Roam stays where it is.") }
+    if t.role_of(by, one.id) == "none" { fail lacks(by, "none", one.id, "editor") }
+    fail lacks(by, "viewer", one.at, "editor")
+}
+
+/// Moves something with all that is in it. That changes who sees it, so only who may share it can do it.
+pub fn Table.move_to(mut t: Table, by: roam.Who, id: str, to: str) fails { No } {
+    let one = t.known(id)?
+    if one.at.is_empty() { fail no("All of Roam stays where it is.") }
+    t.need(by, one.id, "admin")?
+    let place = t.get(to) ?? fail No { code: "none", message: "There is no such place that you can see." }
+    t.need(by, place.id, "editor")?
+    if !(place.kind == ROAM || place.kind == PROJECT) { fail no("Nothing can be put in there.") }
+    if t.path(to).contains(one.id) { fail no("A place can't go into itself.") }
+    if place.archived > 0 { fail no("\"${place.name}\" is in the archive. It has to be restored first.") }
+    if one.archived > 0 { fail no("\"${one.name}\" is in the archive. It has to be restored first.") }
+    if one.at == to { return }
+    one.at = to.clone()
+    t.put(one)
+}
+
+/// Puts something away with all that is in it. Answers what it took.
+pub fn Table.archive(mut t: Table, by: roam.Who, id: str, now: i64) -> Vec<Thing> fails { No } {
+    let one = t.known(id)?
+    // The agents of a session can put it away once they are done in it.
+    if !(by.kind == "agent" && by.id == one.id) { t.need_take(by, one)? }
+    if one.at.is_empty() { fail no("All of Roam stays where it is.") }
+    let out: Vec<Thing> = []
+    if one.archived > 0 { return out }
+    // Two archives never have the same time, or a restore would mix them up.
+    let time = now
+    for x in t.things.values_view() { if x.archived >= time { time = x.archived + 1 } }
+    for x in t.below(one.id) {
+        let thing = t.get(x) ?? continue
+        if thing.archived > 0 { continue }
+        thing.archived = time
+        t.put(thing)
+        out.push(thing)
+    }
+    out
+}
+
+/// Takes it out again, with all that went away with it. What was put away before that stays.
+pub fn Table.restore(mut t: Table, by: roam.Who, id: str) -> Vec<Thing> fails { No } {
+    let one = t.known(id)?
+    t.need_take(by, one)?
+    let out: Vec<Thing> = []
+    if one.archived == 0 { return out }
+    if t.get(one.at) is .Some(around) { if around.archived > 0 { fail no("It is in \"${around.name}\", which is in the archive. Restore that first.") } }
+    let time = one.archived
+    for x in t.below(one.id) {
+        let thing = t.get(x) ?? continue
+        if thing.archived != time { continue }
+        thing.archived = 0
+        t.put(thing)
+        out.push(thing)
+    }
+    out
+}
+
+/// Whether something was put away by itself, and not only with the place it is in.
+pub fn Table.put_away(t: Table, one: Thing) -> bool { one.archived > 0 && (t.get(one.at).map({ move x => x.archived }) ?? 0) != one.archived }
+
+/// Deletes something with all that is in it, and every role in it or of its agents. Answers what is gone, the innermost first.
+pub fn Table.delete(mut t: Table, by: roam.Who, id: str) -> Vec<Thing> fails { No } {
+    let one = t.known(id)?
+    t.need_take(by, one)?
+    if by.kind == "agent" && t.path(by.id).contains(one.id) { fail no("An agent can't delete its own chat, or what that is in.") }
+    t.sweep(one.id)
+}
+
+/// The same without asking anyone, for what didn't get made.
+fn Table.sweep(mut t: Table, id: str) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let all = t.below(id)
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let x = all[i].clone()
+        if t.things.lookup(x) is .Some(thing) { out.push(thing.clone()) }
+        t.drop(x)
+        if t.roles.remove(x).is_some() { t.dirty_roles.insert(x.clone(), true) }
+        t.forget("agent/$x")
+        if t.book.invites.len() > 0 {
+            t.book.invites = t.book.invites.filter { v => v.at != x }
+            t.dirty_book = true
+        }
+    }
+    out
+}
+
+// ---- People
+
+/// Uses an invite. Someone who is signed in already gets the role as themself. Anyone else becomes a new person with this name.
+/// A higher role that they have in that very place stays.
+pub fn Table.join(mut t: Table, id: str, secret: str, signed_in: str, name: str, now: i64) -> str fails { No } {
+    let (person, invite) = t.book.join(id, secret, signed_in, name, now)?
+    t.dirty_book = true
+    let old = NONE
+    for r in t.roles_at(invite.at) { if r.who == "person/$person" { old = rank(r.role) } }
+    if rank(invite.role) > old { t.set_role(invite.at, "person/$person", invite.role)? }
+    person
+}
+
+/// Takes a person out of this Roam, with their sign-ins, roles and the links they made.
+pub fn Table.remove_person(mut t: Table, person: str) fails { No } {
+    t.book.remove(person)?
+    t.dirty_book = true
+    t.forget("person/$person")
+}
+
+// ---- Tests
+
+fn person(id: str) -> roam.Who { roam.Who { kind: "person", id: id.clone() } }
+fn agents(session: str) -> roam.Who { roam.Who { kind: "agent", id: session.clone() } }
+
+/// Whether it was refused.
+fn refused<T>(r: Result<T, No>) -> bool { r is .Err(_) }
+
+/// All of Roam with the project 10 in it, the project 20 in that, the session 30 in 20, and the session 40 on its own.
+fn example() -> Table fails { No } {
+    let t = new_table()
+    let me = person(OWNER)
+    let _ = t.add(PROJECT, "Shop", ROOT, me, 10, "")?
+    let _ = t.add(PROJECT, "Till", "10", me, 20, "")?
+    let _ = t.add(SESSION, "Buttons", "20", me, 30, "")?
+    let _ = t.add(SESSION, "Alone", ROOT, me, 40, "")?
+    t
+}
+
+test "a role holds in a place and all that is in it, and agents have one only in their own session" {
+    let t = example()?
+    t.set_role("10", "person/5", "editor")?
+    assert t.path("30.2") == ["30", "20", "10", "roam"] && t.path("77").is_empty()
+    assert t.role("person/5", "30") == EDITOR && t.role("person/5", "40") == NONE && t.role("person/5", ROOT) == NONE && t.role("person/1", "30") == ADMIN
+    assert t.role("agent/30", "30") == EDITOR && t.role("agent/30", "20") == NONE && t.role("agent/30", "40") == NONE
+    t.set_role("30", "agent/30", "viewer")?
+    t.set_role("40", "agent/30", "admin")?
+    assert t.role("agent/30", "30") == VIEWER && t.role("agent/30", "40") == ADMIN && t.reaches_out("30") && !t.reaches_out("40")
+    t.set_private("20", true)
+    assert t.role("person/5", "30") == NONE && t.role("person/5", "10") == EDITOR
+    assert refused(try t.set_role(ROOT, "person/1", "none"))
+}
+
+test "a new id is never one that was there" {
+    let t = example()?
+    assert t.new_id(35) == "41" && t.new_id(50) == "50"
+    let _ = t.delete(person(OWNER), "40")?
+    assert t.new_id(1) == "51"
+}
+
+test "moving needs admin of what moves and editor where it goes" {
+    let t = example()?
+    let kim = person("5")
+    t.set_role("20", "person/5", "editor")?
+    assert refused(try t.move_to(kim, "30", ROOT)) && refused(try t.move_to(person(OWNER), "10", "20")) && refused(try t.move_to(person(OWNER), "40", "30")) && refused(try t.move_to(person(OWNER), "40", "9"))
+    t.set_role("30", "person/5", "admin")?
+    assert refused(try t.move_to(kim, "30", ROOT))
+    t.set_role(ROOT, "person/5", "editor")?
+    t.move_to(kim, "30", ROOT)?
+    assert t.path("30") == ["30", "roam"] && t.within("20").is_empty() && t.within(ROOT).len() == 3
+}
+
+test "one archive takes all that is inside, and a restore brings back what it took" {
+    let t = example()?
+    let me = person(OWNER)
+    assert t.archive(me, "30", 100)?.len() == 1 && t.archive(me, "10", 100)?.len() == 2 && t.archive(me, "10", 100)?.is_empty()
+    assert t.put_away(t.known("30")?) && t.put_away(t.known("10")?) && !t.put_away(t.known("20")?)
+    assert refused(try t.restore(me, "20")) && refused(try t.add(SESSION, "x", "20", me, 200, "")) && refused(try t.move_to(me, "40", "10"))
+    assert t.restore(me, "10")?.len() == 2 && t.known("20")?.archived == 0 && t.known("30")?.archived == 100
+    // Whoever may write in a place can't take it away. Its agents can put their own away, and that is all.
+    t.set_role("40", "person/5", "editor")?
+    assert refused(try t.archive(person("5"), "40", 300)) && refused(try t.restore(agents("40"), "30"))
+    assert t.archive(agents("40"), "40", 300)?.len() == 1 && refused(try t.restore(agents("40"), "40"))
+}
+
+test "what is deleted leaves no role, no invite and nothing inside" {
+    let t = example()?
+    t.set_role("30", "person/5", "admin")?
+    t.set_role("40", "agent/30", "editor")?
+    t.book.invites.push(Invite { id: "9", secret: "s", at: "20", role: "viewer", by: OWNER.clone(), until: 5 })
+    assert refused(try t.delete(person("5"), "20")) && refused(try t.delete(person(OWNER), ROOT))
+    t.set_role(ROOT, "agent/30", "editor")?
+    assert refused(try t.delete(agents("30"), "30")) && refused(try t.delete(agents("30"), "10"))
+    let gone = t.delete(person(OWNER), "10")?
+    assert gone.len() == 3 && gone[0].id == "30" && gone[2].id == "10" && t.path("30").is_empty()
+    assert t.roles_at("30").is_empty() && t.roles_at("40").is_empty() && t.roles_at(ROOT).len() == 1 && t.book.invites.is_empty()
+}
+
+test "what is still being made isn't there for anyone" {
+    let t = example()?
+    let one = t.add(SESSION, "New", "10", person("5"), 60, "making")?
+    assert t.get(one.id).is_none() && t.path(one.id).is_empty() && t.role("person/5", one.id) == NONE && t.of_kind(SESSION).len() == 2
+    t.finish(one.id)
+    assert t.role("person/5", one.id) == ADMIN && t.of_kind(SESSION)[0].id == one.id && t.role("person/5", "10") == NONE
+}

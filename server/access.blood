@@ -1,27 +1,20 @@
 /// Who may use this server, and for what. It can run any command on the machine, so every request is checked.
 namespace server
 
-/// Who sent a request, with everybody's roles as they are now.
-struct Asker { id: str, name: str, sign_in: str, book: people.Book }
-
-/// The role they have in the first of these places, which go up from there to all of Roam.
-fn Asker.role(a: Asker, places: [str]) -> u64 { a.book.role("person/${a.id}", places) }
-
 fn no(status: u16, text: str) -> http.Answered { http.Answered { answer: http.Response.text(status, text.clone()) } }
 
-/// Says no to someone whose role is too low. A place they can't even see looks like one that isn't there.
-fn Asker.need(a: Asker, places: [str], role: u64) fails { http.Answered } {
-    let has = a.role(places)
-    if has == people.NONE { fail no(404, "There is nothing here that you can see.") }
-    if has < role { fail no(403, "Your role here doesn't allow that.") }
+/// What the table refused, as an answer. A place they can't even see looks like one that isn't there.
+fn answered(e: world.No) -> http.Answered { no(match e.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, e.message) }
+
+/// Says no to someone whose role in a place is too low.
+fn need(a: world.Asker, at: str, least: str) needs { world.World } fails { http.Answered } {
+    try { (world.look({ t => try t.need(a.who, at, least) })?)? } catch { world.No { code, message } => fail answered(world.No { code, message }) }
 }
 
 /// The person whose browser shows this. The token in the owner's own file counts as the owner, for programs on this computer.
-fn asker(data: str, token: str, shown: str, now: i64) -> Asker needs { std.sys.Fs } fails { http.Answered } {
-    let book = people.read_book(data) catch { people.Refused { message } => fail no(500, message) }
-    if same(shown, token) { return Asker { id: people.OWNER.clone(), name: book.person(people.OWNER).map({ move p => p.name }) ?? "", sign_in: "", book } }
-    let (person, sign_in) = book.who(shown, now) ?? fail no(401, "Open the sign-in link that the server printed when it started, or an invite link.")
-    Asker { id: person.id.clone(), name: person.name.clone(), sign_in, book }
+fn asker(token: str, shown: str, now: i64) -> world.Asker needs { world.World } fails { http.Answered } {
+    let found = try { if same(shown, token) { Option.Some(world.owner()?) } else { world.signed_in(shown, now)? } } catch { world.No { code, message } => fail answered(world.No { code, message }) }
+    found ?? fail no(401, "Open the sign-in link that the server printed when it started, or an invite link.")
 }
 
 /// The token is made once and kept in a file only the owner can read.

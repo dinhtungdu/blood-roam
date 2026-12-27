@@ -66,7 +66,7 @@ fn view(all: All, me: roam.Me, look: Look) -> str {
         let id = roam.safe(c.id)
         let where = "${if c.user.is_empty() { "" } else { "${c.user}@" }}${c.address}${if c.port == 22 { "" } else { ":${c.port}" }}"
         let place = "all of Roam"
-        for p in me.projects { if c.at == "project/${p.id}" { place = p.name.clone() } }
+        for p in me.projects { if c.at == p.id { place = p.name.clone() } }
         out.push("<section class=\"group\" key=\"$id\"><h3 style=\"margin-inline: 0\">${roam.safe(c.name)}</h3><p class=\"note\">${roam.safe(where)}, for ${roam.safe(place)}, ${if c.own { "with this computer's SSH setup" } else { "with Roam's key" }}</p>")
         if !c.seen.is_empty() {
             let warn = if c.known && c.seen != c.shown { "<p class=\"error\">It shows another key than the one you trusted, ${roam.safe(c.shown)}. That can be an attack. Only trust it when you know why it changed.</p>" } else { "" }
@@ -78,7 +78,7 @@ fn view(all: All, me: roam.Me, look: Look) -> str {
         out.push("<div class=\"row\">${if c.known { "<button on-click=\"test\" data-value=\"$id\">Try it</button>" } else { "" }}<button on-click=\"look\" data-value=\"$id\">Look at its key again</button><button on-click=\"remove\" data-value=\"$id\">Remove</button></div>${said(look, c.id)}</section>")
     }
     let places = "<option value=\"roam\">All of Roam</option>"
-    for p in me.projects { places.push("<option value=\"project/${roam.safe(p.id)}\">Only ${roam.safe(p.name)}</option>") }
+    for p in me.projects { places.push("<option value=\"${roam.safe(p.id)}\">Only ${roam.safe(p.name)}</option>") }
     let own = if me.owner { "<option value=\"own\">With this computer's SSH setup</option>" } else { "" }
     let line = "echo '${all.key}' >> ~/.ssh/authorized_keys"
     out.push("""

@@ -18,7 +18,7 @@ struct Where { pub at: str = "", pub cwd: str = "", pub on: str = "", pub step: 
 
 /// What the message box gets when there is no chat yet.
 @derive(std.Json)
-struct Start { pub project: str = "", pub cwd: str = "", pub on: str = "" }
+struct Start { pub at: str = "roam", pub cwd: str = "", pub on: str = "" }
 
 @derive(std.Json)
 struct Box { pub start: Start }
@@ -93,7 +93,7 @@ fn home(sessions: [roam.Session], given: [Row], projects: [roam.Project], now: i
     for s in sorted {
         let mood = roam.mood(s)
         let place = ""
-        for p in projects { if p.id == s.project { place = p.name.clone() } }
+        for p in projects { if p.id == s.at { place = p.name.clone() } }
         let line = ""
         if mood != "asleep" && saying < SAYING {
             saying += 1
@@ -202,7 +202,7 @@ fn start(w: Where, me: roam.Me, fixed: str, computers: [Computer], greets: bool)
         }
         _ => ""
     }
-    "<div class=\"start\"><h1${if greets { "" } else { " class=\"heard\"" }}>What do you want to do?</h1><button class=\"quiet where-to\" on-click=\"where\" aria-haspopup=\"menu\"><span>$words</span>${roam.icon(roam.icons.KEYBOARD_ARROW_DOWN)}</button>$menu${roam.slot("composer", "start", roam.json(Box { start: Start { project: at, cwd: w.cwd.clone(), on: w.on.clone() } }).encode())}</div>"
+    "<div class=\"start\"><h1${if greets { "" } else { " class=\"heard\"" }}>What do you want to do?</h1><button class=\"quiet where-to\" on-click=\"where\" aria-haspopup=\"menu\"><span>$words</span>${roam.icon(roam.icons.KEYBOARD_ARROW_DOWN)}</button>$menu${roam.slot("composer", "start", roam.json(Box { start: Start { at: if at.is_empty() { "roam" } else { at }, cwd: w.cwd.clone(), on: w.on.clone() } }).encode())}</div>"
 }
 
 fn choice(name: str, value: str, icon: str, words: str, now: bool) -> str { "<button on-click=\"$name\" data-value=\"${roam.safe(value)}\" key=\"$name${roam.safe(value)}\"${if now { " aria-current=\"true\"" } else { "" }}>${roam.icon(icon)}<span class=\"name\">${roam.safe(words)}</span>${if now { roam.icon(roam.icons.CHECK) } else { "" }}</button>" }

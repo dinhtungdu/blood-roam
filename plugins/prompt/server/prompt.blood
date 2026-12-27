@@ -2,7 +2,7 @@
 /// files, and the skills where the chat works. It also fills in a saved prompt, `/NAME` at the start of a message, and adds a skill that a message names with `@NAME`.
 namespace prompt.server
 
-/// What is kept for a place: "roam", "project/ID" or a session's id. `off` names what isn't used there and below: agents, skill or template.
+/// What is kept for a place: "roam", or the id of a project or a session. `off` names what isn't used there and below: agents, skill or template.
 @derive(std.Json)
 struct Kept { pub at: str, pub text: str = "", pub off: Vec<str> = [] }
 
@@ -16,7 +16,7 @@ struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = 
 
 @derive(std.Json, roam.Shape)
 struct Write {
-    /// "roam" for all chats, "project/ID", or a chat's id.
+    /// "roam" for all chats, or the id of a project or a chat.
     pub at: str
     /// All of the text. It replaces the one that is there.
     pub text: str = ""
@@ -26,7 +26,7 @@ struct Write {
 @derive(std.Json, roam.Shape)
 struct Use {
     @roam.Shape(one_of: "agents,skill,template") pub what: str
-    /// "roam" for all chats, "project/ID", or a chat's id.
+    /// "roam" for all chats, or the id of a project or a chat.
     pub at: str
     pub on: bool = false
 }
@@ -89,12 +89,15 @@ fn here(all: [Kept], c: host.Call) -> Here needs { host.Reach, std.sys.Process }
 
 fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
+/// The last of the places is the chat itself.
+fn name_of(at: str, places: Vec<str>) -> str { if at == "roam" { "all chats" } else if places[places.len() - 1] == at { "this chat" } else { "this project" } }
+
 /// What the agent reads before every answer. It is the same as long as nothing changed, so the model's cache keeps it.
 fn told(all: [Kept], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
     let out = ""
     for at in places {
         let text = text_of(all, at)
-        if !text.is_empty() { out.push("<instructions for=\"${if at == "roam" { "all chats" } else if at.starts_with("project/") { "this project" } else { "this chat" }}\">\n$text\n</instructions>\n") }
+        if !text.is_empty() { out.push("<instructions for=\"${name_of(at, places)}\">\n$text\n</instructions>\n") }
     }
     if !out.is_empty() { out = "The person wrote these instructions for you:\n$out\n" }
     let files = ""
@@ -112,8 +115,7 @@ fn told(all: [Kept], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
     }
     let where = ""
     for at in may {
-        let name = if at == "roam" { "all chats" } else if at.starts_with("project/") { "this project" } else { "this chat" }
-        where.push("\n- \"$at\" for $name, ${if text_of(all, at).is_empty() { "where nothing is written yet" } else { "where the instructions above are the whole text now" }}")
+        where.push("\n- \"$at\" for ${name_of(at, places)}, ${if text_of(all, at).is_empty() { "where nothing is written yet" } else { "where the instructions above are the whole text now" }}")
     }
     out.push("When the person wants something to hold from now on, keep it at once with the tool `prompt__write`. The text replaces the one in that place, so repeat what should stay. `at` is one of:$where")
     out
@@ -248,11 +250,11 @@ pub fn main() fails { std.sys.IoError } {
 }
 
 test "instructions add up from far to near, and what is off is left out" {
-    let all: Vec<Kept> = [Kept { at: "1", text: "near" }, Kept { at: "roam", text: "far" }, Kept { at: "2", text: "other", off: ["skill"] }, Kept { at: "project/3", off: ["agents"] }]
+    let all: Vec<Kept> = [Kept { at: "1", text: "near" }, Kept { at: "roam", text: "far" }, Kept { at: "2", text: "other", off: ["skill"] }, Kept { at: "3", off: ["agents"] }]
     let docs: Vec<Doc> = [Doc { kind: "agents", from: "project", path: "/w/AGENTS.md", text: "RULES" }, Doc { kind: "skill", from: "home", path: "/s/SKILL.md", name: "a", about: "x < y", text: "STEPS" }, Doc { kind: "skill", from: "home", path: "/t/SKILL.md", name: "b", about: "hidden", asked_for: true, text: "MORE" }]
     let got = told(all, ["roam", "1"], docs, [])
     assert (got.find("far") ?? 9999) < (got.find("near") ?? 0) && !got.contains("other") && got.contains("RULES") && got.contains("x &lt; y") && !got.contains("hidden") && !got.contains("STEPS")
-    assert !told(all, ["roam", "project/3", "1"], docs, []).contains("RULES") && !told(all, ["roam", "2"], docs, []).contains("available_skills")
+    assert !told(all, ["roam", "3", "1"], docs, []).contains("RULES") && !told(all, ["roam", "2"], docs, []).contains("available_skills")
     // A skill that is only used when it is named, and one at the end of a sentence.
     let said = filled(all, ["roam"], docs, "Use @b, then @a. Mail a@a.com, not @ab")
     assert said.starts_with("Use @b, then @a. Mail a@a.com, not @ab\n\n<skill name=\"b\"") && said.contains("MORE") && said.contains("STEPS")

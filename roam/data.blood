@@ -17,8 +17,8 @@ pub struct Session {
     pub level: str = ""
     /// Whether the agent is working or waits for something.
     pub busy: bool = false
-    /// The project it is in, and what the person may do here: viewer, participant, editor or admin.
-    pub project: str = ""
+    /// The place it is in, "roam" or a project's id, and what the person may do here: viewer, participant, editor or admin.
+    pub at: str = "roam"
     pub role: str = ""
     /// The name of the other computer it works on. Empty for the one Roam runs on.
     pub on: str = ""
@@ -143,7 +143,7 @@ pub struct Browser { pub id: str, pub label: str, pub used: i64, pub here: bool 
 pub struct Named { pub id: str, pub name: str }
 
 @derive(std.Json, Shape)
-pub struct Project { pub id: str, pub name: str, pub role: str }
+pub struct Project { pub id: str, pub name: str, pub at: str = "roam", pub role: str }
 
 @derive(std.Json, Shape)
 pub struct Group { pub id: str, pub name: str, pub people: Vec<str> = [] }
@@ -172,7 +172,7 @@ pub struct Has { pub who: str, pub name: str, pub role: str, pub from: str }
 @derive(std.Json, Shape)
 pub struct Link { pub id: str, pub role: str, pub note: str, pub left: i64, pub until: i64, pub path: str, pub came: Vec<str> }
 
-/// "access/PLACE": who may do what in a place, which is a session's id, "project/ID" or "roam". Only its admins get `links`.
+/// "access/PLACE": who may do what in a place, which is a session's or a project's id, or "roam". Only its admins get `links`.
 @derive(std.Json, Shape)
 pub struct Access {
     pub at: str = ""

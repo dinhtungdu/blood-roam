@@ -5,11 +5,11 @@ namespace server
 struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
-struct NewSession { cwd: str = "", project: str = "", on: str = "", text: str = "" }
+struct NewSession { cwd: str = "", at: str = "roam", on: str = "", text: str = "" }
 
 /// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
 @derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, project: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }
+struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, at: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }
 
 /// The time of the newest answer that is on the person's screen.
 @derive(std.Json)
@@ -126,13 +126,10 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 
 /// Where the page asks from: the session in the header X-Roam-At, or all of Roam. Someone who is let into one session can
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
-priv fn asked_at(data: str, a: Asker, req: http.Request) -> Vec<str> needs { std.sys.Fs } {
-    host.path_in(data, a.book, req.header("X-Roam-At") ?? people.ROOT)
-}
+priv fn asked_at(req: http.Request) -> str { req.header("X-Roam-At") ?? world.ROOT.clone() }
 
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
-priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response needs { host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno, http.Answered, people.Refused } {
-    let all = [people.ROOT.clone()]
+priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
     let safe = req.route_id == SAFE_PAGE || req.route_id == SAFE_SCRIPT || req.route_id == SAFE_CORE || req.route_id == BUILT_IN
     let home = if safe { setup.shipped.clone() } else { setup.home.clone() }
@@ -144,17 +141,17 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     if req.route_id == SCRIPT || req.route_id == SAFE_SCRIPT { return file("$home/server/web/app.js", "text/javascript; charset=utf-8") }
     if req.route_id == CORE || req.route_id == SAFE_CORE { return file("$home/server/web/core.js", "text/javascript; charset=utf-8") }
     if req.route_id == PEOPLE {
-        let out = about_people(setup.data, a, req.param(0) ?? "", req.json<Act>()?, std.sys.Clock.wall().ns / 1_000_000)?
+        let out = world.about_people(a, req.param(0) ?? "", req.json<world.Act>()?, std.sys.Clock.wall().ns / 1_000_000)?
         return http.Response.bytes(200, std.bytes.of_str(out)).with_content_type("application/json").with_header("Cache-Control", "no-store")
     }
     if req.route_id == RAW {
         // An <img> can't send a header, so the session is in the address.
-        let at = people.ROOT.clone()
+        let at = world.ROOT.clone()
         for part in (std.bytes.to_str(req.query())?).split("&") { if part.starts_with("at=") { at = part[3..part.len()].clone() } }
-        a.need(host.path_in(setup.data, a.book, at), people.EDITOR)?
+        need(a, at, "editor")?
         let path = "/"
         std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
-        let far = host.session_in(setup.data, at).map({ move s => s.on }) ?? ""
+        let far = host.work_in(setup.data, at).map({ move s => s.on }) ?? ""
         let on = try { host.computer_in(setup.data, far)? } catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
         return raw(setup.data, on, path)
     }
@@ -168,13 +165,13 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     if req.route_id == BROKE {
         // This can take a plugin back to the version before it.
-        a.need(all, people.EDITOR)?
+        need(a, world.ROOT, "editor")?
         let b = req.json<Broke>()?
         plugin.note_problem(setup.data, b.plugin, b.version, b.error)?
         return http.Response.no_content()
     }
     if req.route_id == DRAWN {
-        a.need(all, people.EDITOR)?
+        need(a, world.ROOT, "editor")?
         let d = req.json<Drawn>()?
         plugin.note_drawn(setup.data, d.plugin, d.version, d.parts)?
         return http.Response.no_content()
@@ -182,9 +179,8 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     if req.route_id == SESSIONS {
         let out: Vec<Seen> = []
         let computers = host.computers_in(setup.data)
-        for s in host.sessions_in(setup.data)? {
-            let role = a.role(host.places_in(setup.data, s.id))
-            if role == people.NONE { continue }
+        for one in world.sessions_for(setup.data, a.who)? {
+            let s = one.0.clone()
             let on = if s.on.is_empty() { "" } else { "a removed computer" }
             for c in computers { if c.id == s.on { on = c.name.clone() } }
             let f = host.facts_in(setup.data, s.id)
@@ -197,14 +193,14 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
                 if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
                 others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one })
             }
-            out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.id), pinned: host.pinned_by(setup.data, s.id, a.id), archived: s.archived, id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, project: s.project.clone(), role: people.word(role), on })
+            out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.who.id), pinned: host.pinned_by(setup.data, s.id, a.who.id), archived: s.archived, id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, at: s.at.clone(), role: one.1.clone(), on })
         }
         return http.Response.json(200, out)
     }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
-        let places = host.path_in(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" })
-        a.need(places, people.EDITOR)?
+        need(a, asked.at, "editor")?
+        let places = world.look({ t => t.path(asked.at) })?
         let on = try { host.computer_in(setup.data, asked.on)? } catch { host.Refused { message } => return http.Response.text(400, message.clone()) }
         let cwd = asked.cwd.clone()
         if on is .Some(c) {
@@ -217,30 +213,27 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
             if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
         }
         let last = last_choice(setup.data)
-        let made = host.begin_in(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), project: asked.project.clone(), by: a.id.clone(), on: asked.on.clone(), from: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } })?
-        give_to_maker(setup.data, host.session_of(made.id), a.id)?
-        return http.Response.json(201, host.session_in(setup.data, made.id) ?? return http.Response.status(500))
+        let made = world.begin(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), at: asked.at.clone(), by: a.who.id.clone(), on: asked.on.clone(), from: a.who.clone() }, a.who)?
+        return http.Response.json(201, world.session(setup.data, made.id)?)
     }
     // What a new chat starts with. Whoever can change it in a chat can change it here.
     if req.route_id == LAST_CHOICE { return http.Response.json(200, last_choice(setup.data)) }
     if req.route_id == CHOOSE_NEXT {
-        let most = a.role(all)
-        for p in a.book.projects { most = std.num.max(most, a.role(["project/${p.id}", people.ROOT.clone()])) }
-        if most < people.EDITOR { return http.Response.text(403, "Your role doesn't allow that.") }
+        if !(world.look({ t => t.may_make(a.who) })?) { return http.Response.text(403, "Your role doesn't allow that.") }
         keep_choice(setup.data, req.json<Choice>()?)?
         return http.Response.no_content()
     }
     // What follows is about a conversation. The session's own id means its first one.
     let id = req.param(0) ?? ""
-    let s = host.session_in(setup.data, id) ?? return http.Response.status(404)
+    let s = world.session(setup.data, id) catch { world.No { .. } => return http.Response.status(404) }
     if host.conversation_in(setup.data, id).is_none() { return http.Response.status(404) }
     let dir = host.conversation_dir(setup.data, id)
-    a.need(host.places_in(setup.data, id), if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ || req.route_id == DOING { people.VIEWER } else if req.route_id == CHOOSE { people.EDITOR } else { people.PARTICIPANT })?
+    need(a, s.id, if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
     if req.route_id == PICTURE { return picture(host.session_dir(setup.data, s.id), req.param(1) ?? "") }
     if req.route_id == DOING { return http.Response.json(200, host.doing_in(setup.data, id)) }
     if req.route_id == READ {
-        host.mark_read(setup.data, id, a.id, req.json<Shown>()?.at)?
+        host.mark_read(setup.data, id, a.who.id, req.json<Shown>()?.at)?
         return http.Response.no_content()
     }
     if req.route_id == STOP {
@@ -253,27 +246,27 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     if req.route_id == PRESSED {
         let p = req.json<Pressed>()?
-        try { host.answer_in(setup.data, id, p.call, p.value, roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() })? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") }
+        try { host.answer_in(setup.data, id, p.call, p.value, a.who.clone())? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") }
         start_agent(setup, s, id)?
         return http.Response.no_content()
     }
     let say = req.json<Say>()?
     if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
     if s.archived > 0 { return http.Response.text(400, "This chat is in the archive. Restore it first.") }
-    host.say_in(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } })?
+    world.say(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: a.who.clone() })?
     start_agent(setup, s, id)?
     http.Response.no_content()
 }
 
 /// Starts an agent wherever one was cut off, also when this computer went down, and wherever it is time or something came in for one that waits.
-priv fn revive(setup: Setup) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn revive(setup: Setup) needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     for d in std.sys.Fs.list("${setup.data}/sessions")? { for n in std.sys.Fs.list("${setup.data}/sessions/${d.name}") ?? [] {
         let id = "${d.name}.${n.name}"
         if !host.is_id(id) { continue }
         let working = std.sys.Fs.read_text("${host.conversation_dir(setup.data, id)}/working") ?? continue
         if std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, id) { continue }
         // One that was put away goes on once it is back.
-        if host.session_in(setup.data, id) is .Some(s) { if s.archived == 0 { start_agent(setup, s, id)? } }
+        if (try world.session(setup.data, id)).ok() is .Some(s) { if s.archived == 0 { start_agent(setup, s, id)? } }
     } }
 }
 
@@ -283,7 +276,7 @@ priv fn listen_for_end(handle: http.ServerHandle) needs { std.sys.Stdio } {
     handle.shutdown()
 }
 
-priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     while !closing.load(.Acquire) {
         revive(setup) ?? ()
         std.sys.Clock.sleep(std.time.seconds(1))
@@ -291,16 +284,16 @@ priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sy
 }
 
 /// Answers what plugins ask of Roam itself.
-priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
-    provide { host.Core(data) } {
-        host.serve_core(data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
+priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { world.World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
+    provide { world.Core(data) } {
+        world.serve_core(data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
     }
 }
 
 /// Who sends a request. Fails with what to say when that is nobody known, or not our own page.
 /// Another site can't add the X-Roam header, so it can't make the signed-in browser act for it.
-priv fn who(req: http.Request, data: str, token: str) -> Asker needs { std.sys.Clock, std.sys.Fs } fails { http.Answered } {
-    let a = asker(data, token, http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? "", std.sys.Clock.wall().ns / 1_000_000)?
+priv fn who(req: http.Request, token: str) -> world.Asker needs { world.World, std.sys.Clock, std.sys.Fs } fails { http.Answered } {
+    let a = asker(token, http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? "", std.sys.Clock.wall().ns / 1_000_000)?
     if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { fail http.Answered { answer: http.Response.status(403) } }
     a
 }
@@ -308,55 +301,59 @@ priv fn who(req: http.Request, data: str, token: str) -> Asker needs { std.sys.C
 priv fn cookie_of(shown: str) -> str { "roam=$shown; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000" }
 
 /// Lets in whoever has an invite or a device link, or the owner's link. `j` is none for the owner's.
-priv fn let_in(setup: Setup, req: http.Request, j: Option<Joining>) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+priv fn let_in(setup: Setup, req: http.Request, j: Option<world.Joining>) -> http.Response needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let now = std.sys.Clock.wall().ns / 1_000_000
-    let label = label_of(req.header("User-Agent") ?? "")
+    let label = world.label_of(req.header("User-Agent") ?? "")
     try {
-        let one = j ?? return http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", cookie_of(sign_in_owner(setup.data, label, now)?))
+        let one = j ?? return http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", cookie_of(world.sign_in_owner(label, now)?))
         // Someone who is signed in gets the role as themself.
-        let signed_in = (try who(req, setup.data, setup.token)).ok().map({ move a => a.id.clone() }) ?? ""
-        let shown = join(setup.data, one, signed_in, label, now)?
+        let signed_in = (try who(req, setup.token)).ok().map({ move a => a.who.id.clone() }) ?? ""
+        let shown = world.join(one, signed_in, label, now)?
         if shown.is_empty() { http.Response.no_content() } else { http.Response.no_content().with_header("Set-Cookie", cookie_of(shown)) }
     } catch {
-        people.Refused { message } => http.Response.text(400, message.clone())
-        std.sys.IoError { kind, path } => http.Response.text(500, "$kind: $path")
-        std.os.Errno { .. } => http.Response.text(500, "This computer gave no random numbers.")
+        world.No { message, .. } => http.Response.text(400, message.clone())
     }
 }
 
 /// The answer, or what went wrong.
-priv fn reply(setup: Setup, a: Asker, mut req: http.Request) -> http.Outcome needs { host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+priv fn reply(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Outcome needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     try { .Reply(answer(setup, a, mut req)?) } catch {
         std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
         std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
         http.Answered { answer } => .Reply(answer.clone())
-        people.Refused { message } => .Reply(http.Response.text(400, message.clone()))
-        std.os.Errno { .. } => .Reply(http.Response.text(500, "This computer gave no random numbers."))
+        world.No { code, message } => .Reply(answered(world.No { code, message }).answer)
+        host.Refused { message } => .Reply(http.Response.text(400, message.clone()))
     }
 }
 
 /// Runs what can be slow on other threads: plugins, other computers, and asking providers. The rest of the server goes on meanwhile.
-layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
+layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         let data = setup.data.clone()
-        let a = try { who(req, data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+        let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
-        let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
+        let at = if meta.route_id == ASK { asked_at(req) } else { world.ROOT.clone() }
         // Keys are everybody's. Each method of a plugin has a lowest role of its own, which the plugin's program checks.
-        let lowest = if meta.route_id == ASK { people.VIEWER } else { people.ADMIN }
-        if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
+        let lowest = if meta.route_id == ASK { "viewer" } else { "admin" }
+        if meta.route_id != MODELS { need(a, at, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
         if meta.route_id == ASK {
             let method = req.param(1) ?? ""
-            let session = if host.is_id(places[0]) { places[0].clone() } else { "" }
-            let conversation = if session.is_empty() { "" } else { host.conversation_id(req.header("X-Roam-At") ?? session) }
+            let in_chat = (try world.session(data, at)).is_ok()
+            let session = if in_chat { host.session_of(at) } else { "" }
+            let conversation = if in_chat { host.conversation_id(at) } else { "" }
             let asked = try {
-                let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
-                let got = plugin.ask(data, setup.home, req.param(0) ?? "", c, 60)?
+                let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: a.who.clone() }
+                let name = req.param(0) ?? ""
+                c.version = roam.member(name).version
+                let about = host.about_of("$data/run", roam.member(name).plugin)
+                (world.look({ t => try t.let_through(about, c) })?)?
+                let got = plugin.pass(data, setup.home, name, c, 60)?
                 if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
                     http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
                 }
             } catch {
+                world.No { code, message } => answered(world.No { code, message }).answer
                 host.Refused { message } => http.Response.text(400, message.clone())
                 std.Malformed { .. } => http.Response.text(400, "that is not text")
             }
@@ -369,7 +366,7 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.P
     }
 }
 
-layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/safe", SAFE_PAGE)?
@@ -421,10 +418,10 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys
         if meta.route_id == JOIN_SCRIPT { return .Reply(file("${setup.home}/server/web/join.js", "text/javascript; charset=utf-8")) }
         if meta.route_id == JOIN {
             if !(req.header("X-Roam") is .Some(_)) { return .Reply(http.Response.status(403)) }
-            let j = try { req.json<Joining>()? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+            let j = try { req.json<world.Joining>()? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
             return .Reply(let_in(setup, req, .Some(j)))
         }
-        let a = try { who(req, setup.data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+        let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.match_status != 200 && meta.match_status != 0 { return .Reply(http.Response.status(meta.match_status)) }
         if meta.route_id == CHANGES {
             let _ = http.SseHub.subscribe(meta.conn_id, "changes")
@@ -472,14 +469,14 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             if other { moved = true }
         }
         if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "sessions", data: "changed" }) }
-        // Roles, names and sign-ins. The page asks again what it may see.
-        let book = (try std.sys.Fs.stat("$data/people.json")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
+        // Names, places, roles and sign-ins. The page asks again what it may see.
+        let book = std.hash.fnv1a32(std.bytes.of_str(world.mark(data))).to_u64()
         let renamed = Shared.with_mutex(sizes, { mut known =>
             let changed = known.lookup("people") != .Some(book)
             known.insert("people", book)
             changed
         })
-        if renamed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "people", data: "changed" }) }
+        if renamed { for event in ["sessions", "people"] { let _ = http.SseHub.publish("changes", http.SseFrame { event: event.clone(), data: "changed" }) } }
         for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
             let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()
             let changed = Shared.with_mutex(sizes, { mut known =>
@@ -507,11 +504,15 @@ pub fn main() -> u8 {
             let data = ai.data_dir()
             std.sys.Fs.make_dir_all("$data/sessions")?
             std.sys.Fs.make_dir_all("$data/run")?
+            // Chats, sign-ins and invites are only for whoever runs this.
+            let shut = std.sys.command("chmod")
+            for word in ["700", data.clone()] { std.sys.arg(mut shut, word) }
+            let _ = std.sys.Process.run_status(shut)?
             let root = std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)?
             let home = root.clone()
             let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", shipped: std.sys.Env.arg(1) ?? root.clone() }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
-            provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
+            provide { world.Kept(data), http.SseHub.Memory(http.SseHubConfig {}), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
                 let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500 })?
@@ -560,6 +561,10 @@ pub fn main() -> u8 {
         } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("could not start: $kind: $path")
+                1
+            }
+            world.No { message, .. } => {
+                std.sys.Stdio.eprintln("could not start: $message")
                 1
             }
             _ => {

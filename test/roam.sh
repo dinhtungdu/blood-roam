@@ -33,12 +33,14 @@ pub fn main() fails { std.sys.IoError } {
 }
 BLOOD
 want "$(bin/plugin apply asker 2>&1)" "is live" "a plugin of the person"; want "$(bin/plugin ask asker mine)" true "which asks Roam something"
-host=$work/data/core/source/host/core.blood
-change "$host" 's|^struct Say |struct RoleNow { pub role: str }\n\n@derive(std.Json, roam.Shape)\n&|; s|asks("role", roam.shape<RoleOf>(), text.clone())|asks("role", roam.shape<RoleOf>(), roam.shape<RoleNow>())|; s|asked<str>("role", \(.*\)) ?? "none", least|(asked<RoleNow>("role", \1) ?? RoleNow { role: "none" }).role, least|; s|std.json.encode(role_in(root, r.by, r.at))|std.json.encode(RoleNow { role: role_in(root, r.by, r.at) })|'
+host=$work/data/core/source/host/core.blood; world=$work/data/core/source/world/core.blood
+change "$host" 's|^pub struct Say |pub struct RoleNow { pub role: str }\n\n@derive(std.Json, roam.Shape)\n&|; s|asks("role", roam.shape<RoleOf>(), text.clone())|asks("role", roam.shape<RoleOf>(), roam.shape<RoleNow>())|; s|asked<str>("role", \(.*\)) ?? "none", least|(asked<RoleNow>("role", \1) ?? RoleNow { role: "none" }).role, least|'
+change "$world" 's|std.json.encode(look({ t => t.role_of(r.by, r.at) })?)|std.json.encode(host.RoleNow { role: look({ t => t.role_of(r.by, r.at) })? })|'
 want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1 was live' "a change to what plugins get without a new version"
 change "$work/data/core/source/roam/contract.blood" 's/const VERSION: u64 = 1/const VERSION: u64 = 2/'
 want "$(bin/roam apply 2>&1 || true)" '`role` changed since version 1, and nothing answers' "a new version that leaves older plugins out"
-change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: 1, takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|; s|std.json.encode(RoleNow { role: role_in(root, r.by, r.at) })|if c.version == 1 { std.json.encode(role_in(root, r.by, r.at)) } else { & }|'
+change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: 1, takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|'
+change "$world" 's|std.json.encode(host.RoleNow {.*|{ let now = look({ t => t.role_of(r.by, r.at) })?; if c.version == 1 { std.json.encode(now) } else { std.json.encode(host.RoleNow { role: now }) } }|'
 want "$(bin/roam apply 2>&1)" "the new Roam is live" "with an answer for them"
 sleep 2; want "$(bin/plugin ask asker mine)" true "a plugin built before goes on"
 # The trial runs on port 0, so this one passes it.

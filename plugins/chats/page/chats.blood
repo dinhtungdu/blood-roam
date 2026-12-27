@@ -65,7 +65,7 @@ fn happened(h: roam.Happened, m: Menu, all: [roam.Session], place: roam.Place, n
     for one in all { if one.id == (if m.id.is_empty() { given[0] } else { m.id }) { s = one.clone() } }
     let shown = place.kind == "session" && place.at.split(".").contains(s.id)
     // A chat that goes away leaves the person where it was.
-    let around = roam.Call { to: "roam/go", args: roam.json(Go { to: roam.link(if s.project.is_empty() { roam.Place { view: "new" } } else { roam.Place { at: "project/${s.project}" } }) }) }
+    let around = roam.Call { to: "roam/go", args: roam.json(Go { to: roam.link(if s.at == "roam" { roam.Place { view: "new" } } else { roam.Place { at: s.at.clone() } }) }) }
     match h.name {
         "open" => roam.state(Menu { id: given[0].clone(), from: given.get_cloned(1) ?? "" })
         "share" => end([tell("people/share", "open", s.id)])
@@ -100,14 +100,14 @@ struct Act { name: str, words: str, icon: str }
 /// What the person may do with a chat, the usual first. The server checks it again.
 fn acts(s: roam.Session, me: roam.Me) -> Vec<Act> {
     let around = me.role.clone()
-    for p in me.projects { if p.id == s.project { around = p.role.clone() } }
+    for p in me.projects { if p.id == s.at { around = p.role.clone() } }
     let takes = roam.may(around, "editor") || roam.may(s.role, "admin")
     if s.archived > 0 { return if takes { [Act { name: "restore", words: "Restore", icon: roam.icons.UNARCHIVE }, Act { name: "delete", words: "Delete…", icon: roam.icons.DELETE }] } else { [] } }
     let out: Vec<Act> = []
     if takes { out.push(Act { name: "archive", words: "Archive", icon: roam.icons.ARCHIVE }) }
     if roam.may(s.role, "editor") { out.push(Act { name: "rename", words: "Rename", icon: roam.icons.EDIT }) }
     out.push(if s.pinned { Act { name: "pin", words: "Unpin", icon: roam.icons.KEEP_OFF } } else { Act { name: "pin", words: "Pin", icon: roam.icons.KEEP } })
-    if takes && !places(s, me).is_empty() { out.push(Act { name: "move", words: "Move…", icon: roam.icons.MOVE_UP }) }
+    if roam.may(s.role, "admin") && !places(s, me).is_empty() { out.push(Act { name: "move", words: "Move…", icon: roam.icons.MOVE_UP }) }
     out.push(Act { name: "share", words: "Share…", icon: roam.icons.PERSON_ADD })
     if takes { out.push(Act { name: "delete", words: "Delete…", icon: roam.icons.DELETE }) }
     out
@@ -116,8 +116,8 @@ fn acts(s: roam.Session, me: roam.Me) -> Vec<Act> {
 /// Where else a chat can go, each as (place, name).
 fn places(s: roam.Session, me: roam.Me) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    if !s.project.is_empty() && roam.may(me.role, "editor") { out.push(("roam", "No project")) }
-    for p in me.projects { if p.id != s.project && roam.may(p.role, "editor") { out.push(("project/${p.id}", p.name.clone())) } }
+    if s.at != "roam" && roam.may(me.role, "editor") { out.push(("roam", "No project")) }
+    for p in me.projects { if p.id != s.at && roam.may(p.role, "editor") { out.push((p.id.clone(), p.name.clone())) } }
     out
 }
 

@@ -6,7 +6,7 @@
 /// - editor: also makes, renames, moves and removes things in it.
 /// - admin: also decides who else gets in.
 /// - none: takes them out of it, whatever they have further up.
-namespace people
+namespace world
 
 pub const NONE: u64 = 0
 pub const VIEWER: u64 = 1
@@ -15,7 +15,7 @@ pub const EDITOR: u64 = 3
 pub const ADMIN: u64 = 4
 
 /// `who` is "person/ID", "group/ID", or "agent/SESSION" for the agents of a session. There is one row for each of them in a place.
-@derive(std.Json)
+@derive(sql.Row)
 pub struct Row { pub at: str, pub who: str, pub role: str }
 
 /// A place on the way up. A private one lets no role in from further up, except admin.

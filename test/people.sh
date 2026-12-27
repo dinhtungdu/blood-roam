@@ -22,8 +22,8 @@ invite() { as owner POST /api/people/invite "{\"at\":\"$1\",\"role\":\"$2\",\"us
 
 curl -s -c "$work/owner" -o /dev/null -A 'Firefox/1 Linux' "$url/?token=$(cat "$work/data/token")"
 want "$(as owner POST /api/people/me '{}')" '"label":"Firefox on Linux"' "the owner's browser is listed"
-want "$(rights "$work/data/people.json")" 600 "the people file is private"
-lacks "$(cat "$work/data/people.json")" "$(awk '/roam/{print $7}' "$work/owner" | cut -d. -f2)" "a sign-in is kept as a hash"
+want "$(rights "$work/data")" 700 "the data folder is private"
+lacks "$(cat "$work/data"/roam.db* | strings)" "$(awk '/roam/{print $7}' "$work/owner" | cut -d. -f2)" "a sign-in is kept as a hash"
 
 one=$(as owner POST /api/sessions "{\"cwd\":\"$work\"}" | jq -r .id)
 two=$(as owner POST /api/sessions "{\"cwd\":\"$work\"}" | jq -r .id)
@@ -70,10 +70,10 @@ want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d '{"name":"
 
 # Projects, and a private session in one.
 project=$(as owner POST /api/people/project '{"name":"Shop"}' | jq -r .)
-three=$(as owner POST /api/sessions "{\"cwd\":\"$work\",\"project\":\"$project\"}" | jq -r .id)
-join leo "$(invite "project/$project" editor)" Leo
+three=$(as owner POST /api/sessions "{\"cwd\":\"$work\",\"at\":\"$project\"}" | jq -r .id)
+join leo "$(invite "$project" editor)" Leo
 want "$(as leo GET /api/sessions | jq -c '[.[].id]')" "[\"$three\"]" "a project shares its sessions"
-four=$(as leo POST /api/sessions "{\"cwd\":\"$work\",\"project\":\"$project\"}" | jq -r .id)
+four=$(as leo POST /api/sessions "{\"cwd\":\"$work\",\"at\":\"$project\"}" | jq -r .id)
 want "$(as leo GET /api/sessions | jq -r ".[]|select(.id==\"$four\").role")" admin "who makes a session manages it"
 as owner POST /api/people/private "{\"at\":\"$three\",\"on\":true}" > /dev/null
 want "$(code leo GET "/api/sessions/$three/log/0")$(code owner GET "/api/sessions/$three/log/0")" 404200 "a private session"
@@ -102,6 +102,11 @@ want "$(join other "$device")" "used already" "and works once"
 as leo POST /api/people/sign-out "{\"id\":\"$(as phone POST /api/people/me '{}' | jq -r '.browsers[]|select(.here).id')\"}" > /dev/null
 want "$(code phone GET /api/sessions)$(code leo GET /api/sessions)" 401200 "signing out one browser"
 want "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{}' $url/api/join)" 403 "joining from another site"
-echo '{' > "$work/data/people.json"
-want "$(code leo GET /api/sessions)" 500 "a damaged people file lets nobody in"
+# All of it is there again after a restart, and a damaged table lets nobody in.
+again() { kill $server; wait $server 2> /dev/null || true; bin/server $port 2> "$work/err" & server=$!; }
+again; up $port
+want "$(as leo POST /api/people/me '{}')" '"name":"Leo"' "a restart forgets nobody"
+want "$(as leo GET /api/sessions | jq -c 'map(.id)|sort')" "$(jq -nc --arg a "$four" '[$a]')" "or what they may see"
+kill $server; wait $server 2> /dev/null || true; rm -f "$work"/data/roam.db-*; echo 'not a table' > "$work/data/roam.db"
+want "$(bin/server $port 2>&1 || true)" "nobody is let in" "a damaged table"
 echo "people: ok"

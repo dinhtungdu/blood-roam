@@ -10,7 +10,7 @@ struct Draft { pub text: str = "", pub sending: str = "", pub problem: str = "",
 
 /// What Home gives for a session that isn't there yet: where it will be. The first message makes it.
 @derive(std.Json)
-struct Start { pub project: str = "", pub cwd: str = "", pub on: str = "" }
+struct Start { pub at: str = "roam", pub cwd: str = "", pub on: str = "" }
 
 @derive(std.Json)
 struct Given { pub start: Option<Start> = Option.None }
@@ -79,7 +79,7 @@ fn happened(h: roam.Happened, s: roam.Session, start: Option<Start>, move d: Dra
             let text = d.text.clone()
             let out = roam.state(Draft { sending: text.clone(), open: d.open, phone: d.phone })
             out.calls = [match start {
-                .Some(at) => roam.Call { to: "roam/new", args: roam.json(First { text, project: at.project.clone(), cwd: at.cwd.clone(), on: at.on.clone() }), then: "sent" }
+                .Some(at) => roam.Call { to: "roam/new", args: roam.json(First { text, at: at.at.clone(), cwd: at.cwd.clone(), on: at.on.clone() }), then: "sent" }
                 .None => roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text }), then: "sent" }
             }]
             return out
@@ -107,7 +107,7 @@ struct Stop { pub conversation: str }
 struct Say { pub conversation: str, pub text: str }
 
 @derive(std.Json)
-struct First { pub text: str, pub project: str, pub cwd: str, pub on: str }
+struct First { pub text: str, pub at: str, pub cwd: str, pub on: str }
 
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

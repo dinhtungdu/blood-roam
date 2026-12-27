@@ -1,0 +1,144 @@
+/// Sessions as things: their name, where they are and whether they were put away are in the table, and the rest is in their files, which `host/sessions.blood` has.
+namespace world
+
+fn joined(one: Thing, w: host.Work) -> host.Session {
+    host.Session { id: one.id.clone(), title: one.name.clone(), cwd: w.cwd.clone(), created: one.made, at: one.at.clone(), by: one.by.clone(), on: w.on.clone(), archived: one.archived }
+}
+
+/// A session, by its id or that of one of its conversations.
+pub fn session(root: str, id: str) -> host.Session needs { World, std.sys.Fs } fails { No } {
+    let at = host.session_of(id)
+    let one = look({ t => t.get(at) })? ?? fail no("there is no session $id")
+    if one.kind != SESSION { fail no("there is no session $id") }
+    joined(one, host.work_in(root, id) ?? host.Work {})
+}
+
+/// All sessions that someone can see, with their role there, the newest first.
+pub fn sessions_for(root: str, by: roam.Who) -> Vec<(host.Session, str)> needs { World, std.sys.Fs } fails { No } {
+    let seen = look({ t =>
+        let out: Vec<(Thing, str)> = []
+        for one in t.of_kind(SESSION) {
+            let role = t.role_of(by, one.id)
+            if role != "none" { out.push((one.clone(), role)) }
+        }
+        out
+    })?
+    let out: Vec<(host.Session, str)> = []
+    for x in seen { out.push((joined(x.0, host.work_in(root, x.0.id) ?? host.Work {}), x.1.clone())) }
+    out
+}
+
+/// The newest ones are enough to find a session by its title.
+const MOST_SEEN: u64 = 50
+
+fn reached(root: str, by: roam.Who) -> host.Reached needs { World, std.sys.Fs } fails { No } {
+    let out = host.Reached { places: look({ t =>
+        let places: Vec<host.Place> = []
+        let all = t.of_kind(PROJECT)
+        if t.get(ROOT) is .Some(top) { all.insert(0, top.clone()) ?? () }
+        for p in all {
+            let role = t.role_of(by, p.id)
+            if role != "none" { places.push(host.Place { at: p.id.clone(), name: if p.id == ROOT { "All of Roam" } else { p.name.clone() }, role }) }
+        }
+        places
+    })? }
+    for x in sessions_for(root, by)? {
+        let s = x.0.clone()
+        let one = host.Seen { id: s.id.clone(), title: s.title.clone(), place: s.at.clone(), cwd: s.cwd.clone(), role: x.1.clone() }
+        if s.archived > 0 { if out.archived.len() < MOST_SEEN { out.archived.push(one) } } else if out.chats.len() < MOST_SEEN { out.chats.push(one) }
+    }
+    out
+}
+
+/// A conversation that something is about to happen in, which can't be when it was put away.
+fn awake(root: str, id: str) -> host.Conversation needs { World, std.sys.Fs } fails { No, host.Refused } {
+    let c = host.known(root, id)?
+    let s = session(root, id)?
+    if s.archived > 0 { fail no("\"${s.title}\" is in the archive. It has to be restored first.") }
+    c
+}
+
+/// Puts a message or a plugin's entry in a conversation. The first message names a session that has no name yet.
+pub fn say(root: str, id: str, m: host.Said) needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
+    let c = awake(root, id)?
+    host.say_in(root, c.id, m)?
+    if !m.entry.is_empty() || !c.parent.is_empty() { return }
+    let at = host.session_of(id)
+    if look({ t => t.get(at).map({ move x => x.name }) })? != .Some(host.NO_TITLE) { return }
+    let name = host.title_of(m.text)
+    change<()>({ mut t => try t.rename(roam.Who { kind: "roam" }, at, name) })?
+}
+
+/// Makes a conversation, in a new session when it has no parent. The session is in the table from the start, as one that is being made,
+/// so a crash in between leaves nothing that anyone sees. `by` is who made it.
+pub fn begin(root: str, b: host.Begin, by: roam.Who) -> host.Conversation needs { World, std.sys.Clock, std.sys.Fs } fails { No, std.sys.IoError } {
+    if !b.parent.is_empty() { return host.begin_in(root, b, "")? }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let name = if b.title.trim().is_empty() { host.title_of(b.text) } else { b.title.clone() }
+    let one = change({ mut t => try t.add(SESSION, name, b.at, by, now, "making") })?
+    let made = host.begin_in(root, b, one.id) catch { std.sys.IoError { kind, path } => {
+        change<()>({ mut t => .Ok({ let _ = t.sweep(one.id) }) })?
+        fail broken(kind, path)
+    } }
+    change<()>({ mut t => .Ok(t.finish(one.id)) })?
+    made
+}
+
+/// Fills in what a plugin left out, and starts the conversation.
+fn begin_for(root: str, move b: host.Begin) -> str needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
+    if b.text.trim().is_empty() { fail no("a conversation needs a first message") }
+    if b.parent.is_empty() {
+        if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail no("a new session needs a folder to work in, as cwd. One in this session needs a parent") }
+    } else {
+        let _ = awake(root, b.parent)?
+        if b.model.is_empty() {
+            let (model, level) = host.choice_in(root, b.parent)
+            b.model = model.clone()
+            b.level = level.clone()
+        }
+    }
+    begin(root, b, b.from)?.id.clone()
+}
+
+/// What a session's menu does.
+pub fn change_session(root: str, c: host.Change) needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    let id = session(root, c.session)?.id
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    match c.what {
+        "rename" => change<()>({ mut t => try t.rename(c.by, id, c.value) })?
+        "move" => change<()>({ mut t => try t.move_to(c.by, id, c.value) })?
+        "archive" | "freeze" => {
+            let _ = change({ mut t => try t.archive(c.by, id, now) })?
+            if c.what == "freeze" { host.freeze_in(root, id)? }
+        }
+        "restore" => { let _ = change({ mut t => try t.restore(c.by, id) })? }
+        "delete" => {
+            // It is gone for everyone before its agents and files go, so that nothing starts in it any more.
+            let _ = change({ mut t => try t.delete(c.by, id) })?
+            host.remove_in(root, id)?
+            host.tell_deleted(root, id)?
+        }
+        "pin" | "unpin" => host.pin_in(root, id, c.by.id, c.what == "pin")?
+        _ => fail no("there is no ${c.what}")
+    }
+}
+
+test "a session is there once its files are, and its first message names it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Held(example()?) } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let me = person(OWNER)
+        let c = begin("/r", host.Begin { text: "", cwd: "/w", at: "10" }, me)?
+        let s = session("/r", c.id)?
+        assert s.id == host.session_of(c.id) && s.at == "10" && s.cwd == "/w" && s.title == host.NO_TITLE && sessions_for("/r", me)?.len() == 3
+        say("/r", c.id, host.Said { text: "Fix the till\nplease", by: me.clone() })?
+        assert session("/r", s.id)?.title == "Fix the till"
+        let nowhere: Option<host.Conversation> = try begin("/r", host.Begin { text: "a", cwd: "/", at: "9" }, me)
+        assert nowhere.is_none() && sessions_for("/r", me)?.len() == 3
+        // Its agents see it and nothing else.
+        let seen = reached("/r", agents(s.id))?
+        assert seen.places.is_empty() && seen.chats.len() == 1 && seen.chats[0].id == s.id && reached("/r", me)?.places.len() == 3
+        let _ = change({ mut t => try t.archive(me, s.id, 5) })?
+        let late: Option<()> = try say("/r", c.id, host.Said { text: "x" })
+        assert late.is_none()
+    }
+}

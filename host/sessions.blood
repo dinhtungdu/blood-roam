@@ -1,6 +1,7 @@
 /// Sessions and their conversations: for Roam's server, for the agent, and for plugins that start conversations of their own.
 ///
-/// A session is a chat's place: it has the folder, the project, the roles, the pictures and the terminals. It is a folder in `sessions/`, with its details in `session.json`.
+/// A session is a chat's place: it has the folder, the roles, the pictures and the terminals. Its name and where it is are in Roam's table, which only the server has.
+/// The rest is a folder in `sessions/`, with where it works in `session.json`.
 /// In it are conversations, each with a log and an agent of its own. The first one, "SESSION.1", is the one that people write in. A plugin starts others, such as for a helper.
 ///
 /// A conversation is a folder in the session's, named by its number, with its details in `conversation.json` and everything that happened in `log.jsonl`.
@@ -15,14 +16,18 @@ pub struct Session {
     pub title: str
     pub cwd: str
     pub created: i64
-    /// The project it is in, and the id of the person who made it. Both can be empty.
-    @std.Json(omit_empty: true) pub project: str = ""
+    /// The place it is in, "roam" or a project's id, and the id of the person who made it, which can be empty.
+    pub at: str = "roam"
     @std.Json(omit_empty: true) pub by: str = ""
     /// The id of the computer it works on. Empty for the one Roam runs on.
     @std.Json(omit_empty: true) pub on: str = ""
     /// When it was put away, 0 when it wasn't. Its agents rest until it is taken out again, and nobody can write in it.
     pub archived: i64 = 0
 }
+
+/// Where a session works, in its `session.json`: the folder, and the id of the computer.
+@derive(std.Json)
+pub struct Work { pub cwd: str = "", @std.Json(omit_empty: true) pub on: str = "" }
 
 /// `parent` is the conversation that started it, `call` the tool call there, and `from` who did it. The first one of a session has none of them, and the session's title.
 @derive(std.Json, roam.Shape)
@@ -53,7 +58,8 @@ pub struct Begin {
     pub level: str = ""
     /// For a new session.
     pub cwd: str = ""
-    pub project: str = ""
+    /// The place it goes to: "roam", or a project's id.
+    pub at: str = "roam"
     pub by: str = ""
     pub on: str = ""
     /// Who the first message is from. Roam writes it in.
@@ -128,33 +134,15 @@ pub fn is_id(id: str) -> bool {
     true
 }
 
-/// A session, by its id or that of one of its conversations.
-pub fn session_in(root: str, id: str) -> Option<Session> needs { std.sys.Fs } {
+/// Where a session works, by its id or that of one of its conversations. None when it has no files.
+pub fn work_in(root: str, id: str) -> Option<Work> needs { std.sys.Fs } {
     if !is_id(id) { return .None }
-    (try std.json.decode<Session>(std.sys.Fs.read_text("${session_dir(root, session_of(id))}/session.json") ?? "")).ok()
+    (try std.json.decode<Work>(std.sys.Fs.read_text("${session_dir(root, session_of(id))}/session.json") ?? "")).ok()
 }
 
 pub fn conversation_in(root: str, id: str) -> Option<Conversation> needs { std.sys.Fs } {
     if !is_id(id) { return .None }
     (try std.json.decode<Conversation>(std.sys.Fs.read_text("${conversation_dir(root, id)}/conversation.json") ?? "")).ok()
-}
-
-/// Where a session is, from itself up to all of Roam, for looking up a role. Everyone in it has the same role in all its conversations.
-/// Empty when there is no such session, so nobody has a role in it.
-pub fn places_in(root: str, id: str) -> Vec<str> needs { std.sys.Fs } {
-    let s = session_in(root, id) ?? return []
-    let out = [s.id.clone()].to_vec()
-    if !s.project.is_empty() { out.push("project/${s.project}") }
-    out.push("roam")
-    out
-}
-
-/// All sessions, the newest first.
-pub fn sessions_in(root: str) -> Vec<Session> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let out: Vec<Session> = []
-    for d in std.sys.Fs.list("$root/sessions")? { if session_in(root, d.name) is .Some(s) { out.push(s.clone()) } }
-    out.sort_by({ a, b => b.created.cmp(a.created) })
-    out
 }
 
 /// The conversations of a session, the first one first.
@@ -163,10 +151,6 @@ pub fn conversations_in(root: str, session: str) -> Vec<Conversation> needs { st
     for d in std.sys.Fs.list(session_dir(root, session)) ?? [] { if conversation_in(root, "$session.${d.name}") is .Some(c) { out.push(c.clone()) } }
     out.sort_by({ a, b => (std.num.parse_u64(number_of(a.id)) ?? 0).cmp(std.num.parse_u64(number_of(b.id)) ?? 0) })
     out
-}
-
-priv fn keep_session(root: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic("${session_dir(root, s.id)}/session.json", std.bytes.of_str(std.json.encode(s)))?
 }
 
 priv fn log_line(root: str, id: str, move l: Line) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
@@ -229,70 +213,35 @@ pub fn mark_read(root: str, id: str, person: str, at: i64) needs { std.sys.Fs } 
     }?
 }
 
-/// What someone does with a session from its menu: `rename` (to `value`), `archive`, `freeze` (which also stops its agents until it is back), `restore`,
-/// `move` (to the project with the id `value`, or to none), `pin` and `unpin` (for the person `value`), or `delete`.
-@derive(std.Json, roam.Shape)
-pub struct Change { pub session: str, @roam.Shape(one_of: "rename,archive,freeze,restore,move,pin,unpin,delete") pub what: str, pub value: str = "" }
-
-const LONGEST_NAME: u64 = 200
-
 priv fn pins_in(root: str, id: str) -> Map<str, bool> needs { std.sys.Fs } { std.json.decode<Map<str, bool>>(std.sys.Fs.read_text("${session_dir(root, id)}/pins.json") ?? "") ?? Map.new() }
 
 /// Whether a person pinned a session. Pins are each person's own.
 pub fn pinned_by(root: str, id: str, person: str) -> bool needs { std.sys.Fs } { pins_in(root, id).lookup(person) ?? false }
 
-pub fn change_in(root: str, c: Change) needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+pub fn pin_in(root: str, id: str, person: str, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
-        let s = session_in(root, c.session) ?? fail Refused { message: "there is no session ${c.session}" }
-        match c.what {
-            "rename" => {
-                let name = std.text.join(std.text.split_whitespace(c.value), " ")
-                if name.is_empty() || name.len() > LONGEST_NAME { fail Refused { message: "A name has 1 to $LONGEST_NAME letters." } }
-                s.title = name
-                keep_session(root, s)?
-            }
-            "archive" | "freeze" => if s.archived == 0 {
-                s.archived = now_ms()
-                keep_session(root, s)?
-            }
-            "restore" => {
-                s.archived = 0
-                keep_session(root, s)?
-            }
-            "move" => {
-                let book = people.read_book(root) catch { people.Refused { message } => fail Refused { message: message.clone() } }
-                let there = c.value.is_empty()
-                for p in book.projects { if p.id == c.value { there = true } }
-                if !there { fail Refused { message: "there is no project ${c.value}" } }
-                s.project = c.value.clone()
-                keep_session(root, s)?
-            }
-            "pin" | "unpin" => {
-                let all = pins_in(root, s.id)
-                if c.what == "pin" { all.insert(c.value.clone(), true) } else { let _ = all.remove(c.value) }
-                std.sys.Fs.write_atomic("${session_dir(root, s.id)}/pins.json", std.bytes.of_str(std.json.encode(all)))?
-            }
-            "delete" => {
-                // It is gone for everyone before its agents and files go, so that nothing starts in it any more.
-                std.sys.Fs.remove("${session_dir(root, s.id)}/session.json")?
-            }
-            _ => fail Refused { message: "there is no ${c.what}" }
-        }
+        let all = pins_in(root, id)
+        if on { all.insert(person.clone(), true) } else { let _ = all.remove(person) }
+        std.sys.Fs.write_atomic("${session_dir(root, id)}/pins.json", std.bytes.of_str(std.json.encode(all)))?
     }?
-    if c.what != "freeze" && c.what != "delete" { return }
-    for d in std.sys.Fs.list(session_dir(root, c.session))? {
-        let id = "${c.session}.${d.name}"
-        // `working` stays, so that an agent goes on from here when the session is back.
+}
+
+/// Ends the agents of a session that was put away. `working` stays, so that each goes on from here when the session is back.
+pub fn freeze_in(root: str, session: str) needs { Posix, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !(std.sys.Fs.exists(session_dir(root, session))?) { return }
+    for d in std.sys.Fs.list(session_dir(root, session))? {
+        let id = "$session.${d.name}"
         if is_id(id) && !is_idle(root, id) { end_all(std.sys.Fs.read_text("${conversation_dir(root, id)}/pid") ?? "")? }
     }
-    if c.what != "delete" { return }
-    std.sys.Fs.remove_tree(session_dir(root, c.session))?
-    std.sys.Fs.with_lock("$root/people.lock", .Exclusive) {
-        let book = people.read_book(root) catch { people.Refused { message } => fail Refused { message: message.clone() } }
-        book.forget(c.session)
-        people.write_book(root, book)?
-    }?
-    tell_all("$root/run", "roam", "deleted", std.json.Value.parse(std.json.encode(c.session)) ?? std.json.Value.Null)?
+}
+
+/// Says it to the plugins that hear "roam/deleted".
+pub fn tell_deleted(root: str, session: str) needs { std.sys.Fs } fails { std.sys.IoError } { tell_all("$root/run", "roam", "deleted", std.json.Value.parse(std.json.encode(session)) ?? std.json.Value.Null)? }
+
+/// Takes away the files of a session that is gone, once its agents ended.
+pub fn remove_in(root: str, session: str) needs { Posix, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    freeze_in(root, session)?
+    if std.sys.Fs.exists(session_dir(root, session))? { std.sys.Fs.remove_tree(session_dir(root, session))? }
 }
 
 /// As much of a log's end as holds what an agent did last.
@@ -344,41 +293,21 @@ fn does(tool: str, input: str) -> str {
     line[0..line.floor_char_boundary(if line.len() > 160 { 160 } else { line.len() })].clone()
 }
 
-test "what is done with a session stays, and a deleted one leaves nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Posix, std.sys.Process.Test } {
+test "a person's pins are their own" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
-        std.sys.Fs.make_dir_all("/r/run")?
-        std.sys.Clock.sleep(std.time.seconds(1))
-        let c = begin_in("/r", Begin { text: "a", cwd: "/" })?
-        let id = session_of(c.id)
-        change_in("/r", Change { session: id.clone(), what: "rename", value: " Two  words " })?
-        assert session_in("/r", id).map({ move s => s.title }) == .Some("Two words")
-        let nameless: Option<()> = try change_in("/r", Change { session: id.clone(), what: "rename", value: " " })
-        assert nameless.is_none()
-        change_in("/r", Change { session: id.clone(), what: "pin", value: "5" })?
+        let id = session_of(begin_in("/r", Begin { text: "a", cwd: "/" }, "")?.id)
+        pin_in("/r", id, "5", true)?
         assert pinned_by("/r", id, "5") && !pinned_by("/r", id, "6")
-        change_in("/r", Change { session: id.clone(), what: "freeze" })?
-        assert session_in("/r", id).map({ move s => s.archived }) == .Some(1000) && std.sys.Fs.exists("${conversation_dir("/r", id)}/working")?
-        change_in("/r", Change { session: id.clone(), what: "restore" })?
-        let b = people.new_book()
-        b.projects.push(people.Project { id: "7", name: "Shop" })
-        b.set_role(id, "person/5", "viewer")?
-        b.private.push(id.clone())
-        people.write_book("/r", b)?
-        let nowhere: Option<()> = try change_in("/r", Change { session: id.clone(), what: "move", value: "8" })
-        assert nowhere.is_none()
-        change_in("/r", Change { session: id.clone(), what: "move", value: "7" })?
-        assert places_in("/r", id).contains("project/7") && session_in("/r", id).map({ move s => s.archived }) == .Some(0)
-        change_in("/r", Change { session: id.clone(), what: "delete" })?
-        let left = people.read_book("/r") catch { people.Refused { .. } => people.new_book() }
-        assert session_in("/r", id).is_none() && !std.sys.Fs.exists("/r/sessions/$id")? && left.rows.len() == 1 && left.private.is_empty()
+        pin_in("/r", id, "5", false)?
+        assert !pinned_by("/r", id, "5")
     }
 }
 
 test "a line says what an agent is at" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
-        let c = begin_in("/r", Begin { text: "a", cwd: "/" })?
+        let c = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?
         assert doing_in("/r", c.id).is_empty()
         log_line("/r", c.id, Line { kind: "assistant", blocks: [Block { kind: "text", text: "I look." }, Block { kind: "call", name: "bash", input: "{\"command\":\"git status\\nls\"}" }] })?
         log_line("/r", c.id, Line { kind: "result" })?
@@ -391,16 +320,17 @@ test "a line says what an agent is at" {
     }
 }
 
-const NO_TITLE: str = "New chat"
+/// The name of a session until its first message gives it one.
+pub const NO_TITLE: str = "New chat"
 
 /// The first line of the first message, cut to a readable length.
-fn title_of(text: str) -> str {
+pub fn title_of(text: str) -> str {
     let line = text.trim().lines().get_cloned(0) ?? NO_TITLE.clone()
     if line.len() <= 60 { return line }
     "${line[0..line.floor_char_boundary(60)]}…"
 }
 
-/// A place that someone has a role in: "roam" or "project/ID".
+/// A place that someone has a role in: "roam" or a project's id.
 @derive(std.Json, roam.Shape)
 pub struct Place { pub at: str, pub name: str, pub role: str }
 
@@ -415,52 +345,20 @@ pub struct Reached {
     pub archived: Vec<Seen> = []
 }
 
-/// The newest ones are enough to find a session by its title.
-const MOST_SEEN: u64 = 50
-
-/// What someone has a role in.
-fn reached_in(root: str, by: roam.Who) -> Reached needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    let out = Reached {}
-    let book = people.read_book(root) catch { people.Refused { message } => fail Refused { message: message.clone() } }
-    let all: Vec<Place> = [Place { at: people.ROOT.clone(), name: "all of Roam", role: "" }]
-    for p in book.projects { all.push(Place { at: "project/${p.id}", name: p.name.clone(), role: "" }) }
-    for p in mut all {
-        p.role = role_in(root, by, p.at)
-        if p.role != "none" { out.places.push(p.clone()) }
-    }
-    for s in sessions_in(root)? {
-        let role = role_in(root, by, s.id)
-        if role == "none" { continue }
-        let one = Seen { id: s.id.clone(), title: s.title.clone(), place: if s.project.is_empty() { "roam" } else { "project/${s.project}" }, cwd: s.cwd.clone(), role }
-        if s.archived > 0 { if out.archived.len() < MOST_SEEN { out.archived.push(one) } } else if out.chats.len() < MOST_SEEN { out.chats.push(one) }
-    }
-    out
-}
-
-test "an agent reaches other sessions only where it has a role" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
-        std.sys.Fs.make_dir_all("/r/sessions")?
-        let mine = session_of(begin_in("/r", Begin { text: "mine", cwd: "/" })?.id)
-        let _ = begin_in("/r", Begin { text: "theirs", cwd: "/" })?
-        let by = roam.Who { kind: "agent", id: mine.clone() }
-        let seen = reached_in("/r", by)?
-        assert seen.places.is_empty() && seen.chats.len() == 1 && seen.chats[0].id == mine
-        let b = people.new_book()
-        b.set_role("roam", "agent/$mine", "editor")?
-        people.write_book("/r", b)?
-        assert reached_in("/r", by)?.chats.len() == 2 && reached_in("/r", by)?.places[0].role == "editor"
-    }
-}
-
-/// Makes a conversation, in a session of its own when it has no parent. Its details are written last, so a half-made one is never seen.
-pub fn begin_in(root: str, b: Begin) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+/// Makes the files of a conversation, in the new session `id` when it has no parent. Without an `id` it is the time. Its details are written last,
+/// so a half-made one is never seen, and a session is there for others only once Roam's table has it.
+pub fn begin_in(root: str, b: Begin, id: str) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
         let at = now_ms()
         let title = if b.title.is_empty() { title_of(b.text) } else { b.title.clone() }
         if b.parent.is_empty() {
-            while std.sys.Fs.exists(session_dir(root, "$at"))? { at += 1 }
-            let c = fill(root, Conversation { id: "$at.1", created: at }, b)?
-            keep_session(root, Session { id: "$at", title, cwd: b.cwd.clone(), created: at, project: b.project.clone(), by: b.by.clone(), on: b.on.clone() })?
+            let new = id.clone()
+            if new.is_empty() {
+                while std.sys.Fs.exists(session_dir(root, "$at"))? { at += 1 }
+                new = "$at"
+            }
+            let c = fill(root, Conversation { id: "$new.1", created: at }, b)?
+            std.sys.Fs.write_atomic("${session_dir(root, new)}/session.json", std.bytes.of_str(std.json.encode(Work { cwd: b.cwd.clone(), on: b.on.clone() })))?
             return c
         }
         let session = session_of(b.parent)
@@ -494,23 +392,11 @@ priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { 
     c
 }
 
-/// The first message names a session that has no name yet.
-priv fn name_by(root: str, id: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
-        if session_in(root, id) is .Some(s) { if s.title == NO_TITLE {
-            let named = s.clone()
-            named.title = title_of(text)
-            keep_session(root, named)?
-        } }
-    }?
-}
-
 /// Puts a message or a plugin's entry in a conversation, and wakes its agent when there is something to read.
 pub fn say_in(root: str, id: str, m: Said) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     // One at a time, so two with the same key can't both find that it isn't there.
     std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) {
         if !m.key.is_empty() { for l in log_of(root, id) { if l.key == m.key && l.by.clone().map({ move w => w.id }) == .Some(m.by.id.clone()) { return } } }
-        if m.entry.is_empty() && number_of(id) == "1" { name_by(root, id, m.text)? }
         log_line(root, id, Line { kind: if m.entry.is_empty() { "user" } else { "entry" }, text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) } })?
     }?
     // What only the chat shows is no news of it.
@@ -631,7 +517,7 @@ pub fn settled_in(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails 
 }
 
 /// Gives a tool call a value, which wakes it when it waits. One that comes before it waits is kept. Answers false when the call is over.
-fn signal_in(root: str, conversation: str, call: str, value: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+pub fn signal_in(root: str, conversation: str, call: str, value: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let open = false
     for l in log_of(root, conversation) {
         match l.kind {
@@ -663,30 +549,8 @@ pub fn answer_in(root: str, conversation: str, call: str, value: std.json.Value,
     wake(root, conversation)?
 }
 
-fn known(root: str, id: str) -> Conversation needs { std.sys.Fs } fails { Refused } { conversation_in(root, id) ?? fail Refused { message: "there is no conversation $id" } }
-
-/// The same for one that something is about to happen in, which can't be when it was put away.
-fn awake(root: str, id: str) -> Conversation needs { std.sys.Fs } fails { Refused } {
-    let c = known(root, id)?
-    if session_in(root, id) is .Some(s) { if s.archived > 0 { fail Refused { message: "\"${s.title}\" is in the archive. It has to be restored first." } } }
-    c
-}
-
-/// Fills in what a plugin left out, and starts the conversation.
-fn begin_for(root: str, move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
-    if b.text.trim().is_empty() { fail Refused { message: "a conversation needs a first message" } }
-    if b.parent.is_empty() {
-        if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail Refused { message: "a new session needs a folder to work in, as cwd. One in this session needs a parent" } }
-    } else {
-        let _ = awake(root, b.parent)?
-        if b.model.is_empty() {
-            let (model, level) = choice_in(root, b.parent)
-            b.model = model.clone()
-            b.level = level.clone()
-        }
-    }
-    begin_in(root, b)?.id.clone()
-}
+/// A conversation, or why there is none.
+pub fn known(root: str, id: str) -> Conversation needs { std.sys.Fs } fails { Refused } { conversation_in(root, id) ?? fail Refused { message: "there is no conversation $id" } }
 
 /// Begins what a tool answers when it isn't done. No text that a tool passes on begins like this.
 const WAIT: str = "\u{0}wait "
@@ -722,13 +586,13 @@ test "a helper starts once for each call, its end reaches that call once, and a 
     provide { std.sys.MemFs, std.sys.Clock.Test, Posix, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
         std.sys.Fs.make_dir_all("/r/run")?
-        let top = begin_in("/r", Begin { text: "a", cwd: "/" })?
+        let top = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?
         log_line("/r", top.id, Line { kind: "call", call_id: "c" })?
         let ask = Begin { text: "b", parent: session_of(top.id), call: "c" }
-        let one = begin_in("/r", ask)?
-        assert begin_in("/r", ask)?.id == one.id && one.id == "${session_of(top.id)}.2" && one.parent == top.id && places_in("/r", one.id) == places_in("/r", top.id)
+        let one = begin_in("/r", ask, "")?
+        assert begin_in("/r", ask, "")?.id == one.id && one.id == "${session_of(top.id)}.2" && one.parent == top.id
         ask.key = "two"
-        assert begin_in("/r", ask)?.id == "${session_of(top.id)}.3" && sessions_in("/r")?.len() == 1 && conversations_in("/r", session_of(top.id)).len() == 3
+        assert begin_in("/r", ask, "")?.id == "${session_of(top.id)}.3" && conversations_in("/r", session_of(top.id)).len() == 3
         log_line("/r", one.id, Line { kind: "assistant", blocks: [Block { kind: "text", text: "found" }] })?
         assert how_in("/r", one.id).how == "working"
         log_line("/r", one.id, Line { kind: "done" })?
@@ -739,7 +603,7 @@ test "a helper starts once for each call, its end reaches that call once, and a 
         // One that reports does so as a message, once for each turn, also after a Stop there.
         ask.key = "three"
         ask.report = true
-        let three = begin_in("/r", ask)?
+        let three = begin_in("/r", ask, "")?
         stop_in("/r", top.id)?
         log_line("/r", three.id, Line { kind: "error", text: "no" })?
         settled_in("/r", three.id)?
@@ -758,7 +622,7 @@ test "a list knows how a session is without its log" {
         std.sys.Fs.make_dir_all("/r/sessions")?
         std.sys.Fs.make_dir_all("/r/run")?
         std.sys.Clock.sleep(std.time.seconds(9))
-        let s = begin_in("/r", Begin { text: "a", cwd: "/" })?
+        let s = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?
         let dir = conversation_dir("/r", s.id)
         assert state_in("/r", s.id, facts_in("/r", s.id)) == "working" && facts_in("/r", s.id).touched == 9000
         std.sys.Clock.sleep(std.time.seconds(1))
@@ -802,7 +666,7 @@ fn takes(id: str, value: std.json.Value) -> bool needs { std.sys.Clock, std.sys.
 test "a question gets one answer, and only one that it has" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
-        let s = begin_in("/r", Begin { text: "a", cwd: "/" })?
+        let s = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?
         let yes = roam.Reply { label: "Send", value: .Bool { value: true } }.signal()
         let q = roam.Question { question: "Send them?", answers: [roam.Reply { label: "Send", value: .Bool { value: true } }, roam.Reply { label: "Not now" }] }
         assert q.words_for(.Bool { value: true }) == .Some("Send") && q.words_for(roam.json("Not now")) == .Some("Not now") && q.words_for(roam.json("Send")).is_none()
@@ -823,11 +687,11 @@ test "only what host.wait made counts as waiting" {
 test "a message with the same key counts once, and an entry without words wakes nobody" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/r/sessions")?
-        let s = begin_in("/r", Begin { text: "", cwd: "/" })?
+        let s = begin_in("/r", Begin { text: "", cwd: "/" }, "")?
         let working = "${conversation_dir("/r", s.id)}/working"
         let todos = roam.Who { kind: "plugin", id: "todos", name: "todos" }
         say_in("/r", s.id, Said { entry: "todos/added", data: .Bool { value: true }, by: todos.clone() })?
-        assert !std.sys.Fs.exists(working)? && how_in("/r", s.id).how == "new" && session_in("/r", s.id).map({ move x => x.title }) == .Some(NO_TITLE)
+        assert !std.sys.Fs.exists(working)? && how_in("/r", s.id).how == "new"
         for text in ["one", "one again"] { say_in("/r", s.id, Said { text: text.clone(), key: "k", by: todos.clone() })? }
         say_in("/r", s.id, Said { text: "two", key: "k", by: roam.Who { kind: "person", id: "5", name: "Kim" } })?
         let got = log_of("/r", s.id)

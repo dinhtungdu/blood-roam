@@ -5,7 +5,7 @@ namespace chats.server
 
 @derive(std.Json, roam.Shape)
 struct Make {
-    /// Where it goes: "roam", or "project/ID".
+    /// Where it goes: "roam", or a project's id.
     pub at: str
     /// The first message. It is all that the agent there knows, so say everything it needs.
     pub text: str
@@ -50,7 +50,7 @@ struct Rename {
 struct Move {
     /// The chat's id.
     pub at: str
-    /// Where it goes: "roam", or "project/ID".
+    /// Where it goes: "roam", or a project's id.
     pub to: str
 }
 
@@ -86,7 +86,7 @@ fn args<T: std.Json>(text: str) -> T fails { host.Refused } {
 fn myself(c: host.Call) -> roam.Who needs { host.Reach } fails { host.Refused } { roam.Who { kind: "agent", id: c.session.clone(), name: host.session(c.session)?.title.clone() } }
 
 fn make(c: host.Call, d: Make) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
-    if host.is_id(d.at) { fail no("A chat can't hold another one. `at` is \"roam\" or \"project/ID\", as `chats__list` names them.") }
+    if (try host.session(d.at)).is_ok() { fail no("A chat can't hold another one. `at` is \"roam\" or a project's id, as `chats__list` names them.") }
     if d.text.trim().is_empty() { fail no("The first message is empty.") }
     let from = host.session(c.session)?
     let now = host.choice(c.conversation)?
@@ -99,66 +99,37 @@ fn make(c: host.Call, d: Make) -> str needs { host.Reach, std.sys.Env, std.sys.P
         if one.at != "roam" && one.at != d.at { fail no("${one.name}, where this chat works, isn't for chats there.") }
         let _ = host.run_there("../..", one, ["test", "-d", cwd.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder $cwd on ${one.name}, or it can't be reached.") }
     } else if !(std.sys.Fs.exists(cwd) ?? false) { fail no("There is no folder $cwd.") }
-    let project = if d.at == "roam" { "" } else { d.at["project/".len()..d.at.len()].clone() }
-    let made = host.begin_conversation(host.Begin { text: d.text.clone(), title: d.title.trim().clone(), cwd, model: now.model.clone(), level: now.level.clone(), project, on: from.on.clone(), from: myself(c)? })?
+    let made = host.begin_conversation(host.Begin { text: d.text.clone(), title: d.title.trim().clone(), cwd, model: now.model.clone(), level: now.level.clone(), at: d.at.clone(), on: from.on.clone(), from: myself(c)? })?
     host.session(made)?.id.clone()
 }
 
-/// Whether who asks may take a chat away from where it is: an editor of the place around it, or a person who manages the chat itself, such as whoever made it.
-/// A chat's agents are editors of the chat, which isn't enough.
-fn may_take(c: host.Call, session: str) -> bool needs { host.Reach } fails { host.Refused } {
-    let around = host.path_of(session)?.get_cloned(1) ?? "roam"
-    host.may(c, around, "editor") || c.by.kind == "person" && host.may(c, session, "admin")
-}
-
-fn need_take(c: host.Call, session: str) needs { host.Reach } fails { host.Refused } {
-    if may_take(c, session)? { return }
-    fail no(if c.by.kind == "agent" { "The agents of this chat need the role editor in the place that chat is in. A person can give it to them under Share." } else { "Your role in the place that chat is in doesn't allow that." })
-}
-
-fn to(what: str, session: str, value: str) -> host.Change { host.Change { session: session.clone(), what: what.clone(), value: value.clone() } }
-
-/// What a chat's menu does.
+/// What a chat's menu does. Roam checks who may.
 fn change(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
     match c.method {
         "rename" => {
             let d = args<Rename>(c.input)?
-            host.change(to("rename", host.session(d.at)?.id, d.name))?
+            host.change(c, "rename", d.at, d.name)?
             "\"renamed\""
         }
         "move" => {
             let d = args<Move>(c.input)?
-            let s = host.session(d.at)?
-            need_take(c, s.id)?
-            if d.to != "roam" && !d.to.starts_with("project/") { fail no("`to` is \"roam\" or \"project/ID\", as `chats__list` names them.") }
-            if !host.may(c, d.to, "editor") { fail no("Only an editor of the place it goes to can move a chat there.") }
-            host.change(to("move", s.id, if d.to == "roam" { "" } else { d.to["project/".len()..d.to.len()].clone() }))?
+            host.change(c, "move", d.at, d.to)?
             "\"moved\""
         }
         "archive" => {
             let s = host.session(args<Which>(c.input)?.at)?
             // Its own agent finishes its answer first.
             let own = c.by.kind == "agent" && s.id == c.session
-            if !own { need_take(c, s.id)? }
-            host.change(to(if own { "archive" } else { "freeze" }, s.id, ""))?
+            host.change(c, if own { "archive" } else { "freeze" }, s.id, "")?
             if own { "\"archived. Your answer still ends as usual, and nobody can write here until it is restored\"" } else { "\"archived\"" }
         }
-        "restore" => {
-            let s = host.session(args<Which>(c.input)?.at)?
-            need_take(c, s.id)?
-            host.change(to("restore", s.id, ""))?
-            "\"restored\""
-        }
-        "delete" => {
-            let s = host.session(args<Which>(c.input)?.at)?
-            if c.by.kind == "agent" && s.id == c.session { fail no("An agent can't delete its own chat.") }
-            need_take(c, s.id)?
-            host.change(to("delete", s.id, ""))?
-            "\"deleted\""
+        "restore" | "delete" => {
+            host.change(c, c.method, args<Which>(c.input)?.at, "")?
+            "\"${c.method}d\""
         }
         _ => {
             let d = args<Pin>(c.input)?
-            host.change(to(if d.on { "pin" } else { "unpin" }, host.session(d.at)?.id, c.by.id))?
+            host.change(c, if d.on { "pin" } else { "unpin" }, d.at, "")?
             "null"
         }
     }

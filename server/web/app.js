@@ -6,6 +6,7 @@ const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": 
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
+let projects = null // the ones the person sees, so that an address of one is known as such
 let archived = []
 let current = null // the session on screen, with the log of one of its conversations as far as it has been read
 let signIn = { step: "", url: "", problem: "" }
@@ -77,7 +78,7 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -181,12 +182,12 @@ async function read(s) {
   s.reading = true
   while (s.again) {
     s.again = false
-    const res = await fetch(`/api/sessions/${s.conversation}/log/${s.at}`).catch(() => null)
+    const res = await fetch(`/api/sessions/${s.conversation}/log/${s.upTo}`).catch(() => null)
     if (!res?.ok) break
     const bytes = new Uint8Array(await res.arrayBuffer())
     if (s !== current) break
     const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
-    s.at += end
+    s.upTo += end
     const changed = {}
     const before = JSON.stringify(view())
     for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) {
@@ -218,12 +219,12 @@ function placeNow() {
   const shown = cut < 0 ? "" : hash.slice(cut + 3)
   const [first, ...rest] = words(where)
   const [view, ...what] = words(shown)
-  const at = first === "project" ? `project/${rest.shift() ?? ""}` : first
+  const at = first
   const named = (sign) => (rest[0] === sign ? (rest[1] ?? "") : "")
   // "SESSION" is its first conversation, and "SESSION.2" another one.
   const [id, number = "1"] = at.split(".")
   const known = sessions.find((s) => s.id === id)
-  const kind = !at ? (view && "view") : first === "project" ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
+  const kind = !at ? (view && "view") : projects?.some((p) => p.id === at) ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
   return { kind, ...(kind ? { at, thing: named("t"), message: named("m"), view, what: what.join("/") } : { at: "", thing: "", message: "", view: "", what: "" }) }
 }
 
@@ -237,7 +238,7 @@ function apps(place) {
     localStorage.setItem("left", JSON.stringify(left))
   }
   // A chat that is gone is nothing to go back to.
-  const known = (at) => /^(-\/new|project\/)/.test(at) || sessions.some((s) => s.id === at?.split(/[./]/)[0])
+  const known = (at) => /^-\/new/.test(at) || projects?.some((p) => p.id === at) || sessions.some((s) => s.id === at?.split(/[./]/)[0])
   const chats = known(left.chats) ? left.chats : (sessions.toSorted((a, b) => b.touched - a.touched)[0]?.id ?? "-/new")
   const all = [{ name: "chats", title: "Chats", at: chats }, ...page.views().map((view) => ({ ...view, at: left[view.name] ?? `-/${view.name}` }))]
   // Home is always there, and from Home it is the way back.
@@ -254,7 +255,7 @@ function show() {
   if (current?.conversation !== conversation) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
-    current = known ? { ...known, conversation, at: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false } : null
+    current = known ? { ...known, conversation, upTo: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false } : null
     // A server side can answer something else for another session.
     for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access|doing|parts)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
@@ -372,10 +373,16 @@ async function loadProviders() {
 async function loadMe() {
   const res = await post("/api/people/me").catch(() => null)
   if (res?.status === 401) return location.reload() // signed out, here or from another browser
-  if (res?.ok) page.setData({ me: { ...(await res.json()), origin: location.origin } })
+  if (!res?.ok) return
+  const me = await res.json()
+  const news = JSON.stringify(projects) !== JSON.stringify(me.projects)
+  projects = me.projects
+  page.setData({ me: { ...me, origin: location.origin } })
+  if (news && sessions) show()
 }
 
 async function refresh() {
+  if (!projects) await loadMe()
   const all = await get("/api/sessions", null)
   if (all) {
     sessions = all.filter((s) => !s.archived)
@@ -434,8 +441,8 @@ const ACTIONS = {
     if (done.ok) page.setData({ choice: { model, level } })
     return done
   },
-  async new({ cwd, project, on, text }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "", on: on ?? "", text: text ?? "" })
+  async new({ cwd, at, on, text }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", at: at ?? "roam", on: on ?? "", text: text ?? "" })
     if (!made.ok) return made
     await refresh()
     page.go(made.answer.id)
