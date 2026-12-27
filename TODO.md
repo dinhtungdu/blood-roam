@@ -7,15 +7,16 @@
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
 - [ ] **Linux again.** Everything in `test/` passes on the Mac. Since then nothing ran on Linux: agents start in another way there now, and SSH uses other options
-- [ ] **The core's design, as Pi has it**, before any more plugins. In the order of "Fix first" in `PORTING.md`. Who asks, contracts with versions and what an entry holds are done. So are several conversations in a session. Left: tool names and typed answers (5), addresses (6), then things in places (1)
-- [ ] **Code mode.** Scripts run and go on after a restart. The agent gets it once tools have full names and typed answers. `PORTING.md` lists what wiring it in needs
+- [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`: places, things of a kind, their roles, and what comes down from above, with `prompt`, `computers` and the keys moved over
+- [ ] **Subagents** as Pi has them: tools, the bar over the message box, the list and a tab. A session holds several conversations already
+- [ ] **Code mode.** Scripts run and go on after a restart, and tools have full names and typed answers. The agent can get it now. `PORTING.md` lists what wiring it in needs
 - [ ] **Studio's screens.** The base is there: values, panes, creatures, icons. Next are Home, the calm chat, the foot of the phone and the apps at the top right, as `PORTING.md` lists under "Studio"
 
 ## Next
 
 The order for all the rest is in `PORTING.md` under "Order of work".
 
-1. **The base, before more plugins.** The seven points under "Fix first" in `PORTING.md`.
+1. **The base, before more plugins.** Only things in places are left of "Fix first" in `PORTING.md`.
 2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` how each screen is built. The base is there: its values, panes on a ground, parts, icons and creatures, as `PLUGINS.md` says under "The look". Now the screens. The parts are listed in `PORTING.md` under "Studio".
 3. **Subagents** as a built-in plugin in that look. Follow Pi's `subagents` README. `LESSONS.md` lists what is there already.
 4. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
