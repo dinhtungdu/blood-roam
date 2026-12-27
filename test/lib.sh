@@ -2,6 +2,8 @@
 
 # Bash 3.2 takes the {a,b} of quoted JSON in "$(...)" apart.
 set +B
+# An agent of a Roam may run this, and then `plugin ask` would ask as that agent.
+unset ROAM_CONVERSATION
 
 # A port nobody uses, below the ones the system gives out by itself.
 free_port() {

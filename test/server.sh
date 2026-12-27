@@ -126,6 +126,8 @@ want "$(bin/plugin ask drawn look 2>&1 || true)" "run: plugin apply drawn" "a pl
 want "$(bin/plugin apply drawn 2>&1)" "WARNING: it has a view and no server side" "an app that the agent can't use"
 want "$(bin/plugin ask drawn look 2>&1 || true)" "drawn has only a page side" "a plugin without a server side, by command"
 want "$(me -X POST $url/api/ask/drawn/look)" "drawn has only a page side" "and from the page"
+say $'RUN {"name":"bash","input":{"command":"plugin ask computers trust \'{\\"id\\":\\"1\\"}\'; plugin ask prompt here"}}'; rest
+want "$(log | grep '"kind":"result"' | tail -1)" "Agents can't use trust" "an agent asks as itself, also in its shell"; want "$(log | grep '"kind":"result"' | tail -1)" "$id" "and from its chat"
 say 'RUN {"name":"drawn__look","input":{}}'; rest
 want "$(log)" "there is no tool drawn__look now: drawn has only a page side" "and from the agent"
 bin/plugin undo drawn 2> /dev/null

@@ -54,7 +54,8 @@ pub fn wanted(root: str, home: str) -> Vec<Wanted> needs { std.sys.Fs } fails { 
     }
     if std.sys.Fs.exists("$home/bin/side")? {
         for f in std.sys.Fs.list("$home/bin/side")? {
-            if !is_name(f.name) || own.contains(f.name) { continue }
+            // Next to each program is what it says of itself, `NAME.about`.
+            if f.name.ends_with(".about") || !is_name(f.name) || own.contains(f.name) { continue }
             let program = "$home/bin/side/${f.name}"
             out.push(Wanted { name: f.name.clone(), version: "b${std.sys.Fs.stat(program)?.modified.ns}", program })
         }
@@ -82,8 +83,9 @@ priv fn tend(root: str, home: str, mut r: Running, want: str, mut past: std.Map<
             note_problem(root, r.name, r.version, why)?
             return false
         }
-        if !proven && std.sys.Fs.exists(builds)? { std.sys.Fs.write_atomic("$builds/problem", std.bytes.of_str(why))? }
-        std.sys.Fs.write_atomic("$run.failed", std.bytes.of_str(why))?
+        // It is gone, also when that can't be written down, as when the data folder went first. Otherwise the server would wait for it forever.
+        if !proven && std.sys.Fs.exists(builds)? { std.sys.Fs.write_atomic("$builds/problem", std.bytes.of_str(why)) ?? () }
+        std.sys.Fs.write_atomic("$run.failed", std.bytes.of_str(why)) ?? ()
         return false
     }
     if !r.up && std.sys.Fs.exists("$run.sock")? {

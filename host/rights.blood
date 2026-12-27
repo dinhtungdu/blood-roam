@@ -39,12 +39,14 @@ pub fn let_through(root: str, about: roam.About, c: Call) needs { std.sys.Fs } f
     if c.by.kind == "plugin" || c.by.kind == "roam" || c.by.kind == "agent" && about.hooks.contains(c.method) { return }
     let m = roam.method_for(about, c.method, c.version) ?? return
     let least = if c.by.kind == "person" { m.people.clone() } else { m.agents.clone() }
+    // No role changes this, so it is said first.
+    if c.by.kind == "agent" && least.is_empty() { fail No { code: "role", message: "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } }
     let at = place_of(m, c)
     if at.is_empty() { fail No { code: "fit", message: "the input needs the field `at`: \"roam\", \"project/ID\" or a chat's id" } }
     let has = role_in(root, c.by, at)
     // An agent has no role outside of its chat until someone gives it one, so it learns what to ask for. All of Roam is no secret.
-    if has == "none" && !(c.by.kind == "agent" && at == people.ROOT && !least.is_empty()) { fail No { code: "none", message: if c.by.kind == "agent" { "There is nothing there that the agents of this chat can see. A person can give them a role there under Share." } else { "There is nothing here that you can see." } } }
-    if least.is_empty() { fail No { code: "role", message: if c.by.kind == "agent" { "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } else { "Only agents and plugins use ${m.name}." } } }
+    if has == "none" && !(c.by.kind == "agent" && at == people.ROOT) { fail No { code: "none", message: if c.by.kind == "agent" { "There is nothing there that the agents of this chat can see. A person can give them a role there under Share." } else { "There is nothing here that you can see." } } }
+    if least.is_empty() { fail No { code: "role", message: "Only agents and plugins use ${m.name}." } }
     if roam.may(has, least) { return }
     fail No { code: "role", message: if c.by.kind == "agent" { "The agents of this chat need the role $least ${words_for(at)} for that. A person can give it to them under Share." } else { "Your role ${words_for(at)} doesn't allow that." } }
 }

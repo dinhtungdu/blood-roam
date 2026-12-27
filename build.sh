@@ -10,12 +10,12 @@ bin/plugin contract roam/contract roam
 blood build codemode.sandbox.main "$@" -o bin/codemode
 for d in plugins/*/page; do
   name=$(basename "$(dirname "$d")")
-  blood build "$name.page" "$@" --target wasm32-unknown-unknown --emit cdylib -o "bin/page/$name.wasm"
+  blood build "${name//-/_}.page" "$@" --target wasm32-unknown-unknown --emit cdylib -o "bin/page/$name.wasm"
 done
 for d in plugins/*/server; do
   [ -d "$d" ] || continue
   name=$(basename "$(dirname "$d")")
-  blood build "$name.server.main" "$@" -o "bin/$name.new"
+  blood build "${name//-/_}.server.main" "$@" -o "bin/$name.new"
   "bin/$name.new" about > "bin/$name.about"
   bin/plugin contract "plugins/$name/contract" "bin/$name.about"
   mv "bin/$name.about" "bin/side/$name.about"

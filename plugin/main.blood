@@ -6,7 +6,7 @@ plugin new NAME    make a plugin of your own
 plugin edit NAME   copy a built-in plugin, to change it
 plugin apply NAME  build it and put it live
 plugin undo NAME   stop using your version
-plugin ask NAME METHOD [JSON]   ask its server side, as the page of the owner does
+plugin ask NAME METHOD [JSON]   ask its server side, as the owner or, in the shell of an agent, as that agent
 """
 
 /// Waits until the new server side is up, and stayed up for a moment. Answers why it didn't, or nothing.
@@ -46,7 +46,9 @@ pub fn main() -> u8 {
         // The folder with the built-in plugins, two above this program.
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
         if args.len() > 2 && args[0] == "ask" {
-            let got = ask(root, home, args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", by: roam.Who { kind: "person", id: "1" } }, 60) catch { host.Refused { message } => host.Reply { ok: false, text: message.clone() } }
+            // An agent's shell says whose it is. Anyone else at this computer is its owner.
+            let asker = std.sys.Env.var("ROAM_CONVERSATION") ?? ""
+            let got = ask(root, home, args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", session: host.session_of(asker), conversation: asker.clone(), by: if asker.is_empty() { roam.Who { kind: "person", id: "1" } } else { roam.Who { kind: "agent", id: host.session_of(asker) } } }, 60) catch { host.Refused { message } => host.Reply { ok: false, text: message.clone() } }
             if !got.ok {
                 std.sys.Stdio.eprintln(got.text)
                 return 1

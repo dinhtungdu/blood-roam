@@ -22,8 +22,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return happened(a.happened, form) }
     if a.part == "link" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        let now = if place.name == "notes" { " aria-current=\"page\"" } else { "" }
-        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/notes\"$now>notes</a></div>" }
+        let now = roam.current(place.view == "notes")
+        return roam.Answer { html: "<div class=\"list\"><a href=\"${roam.link(roam.Place { view: "notes" })}\"$now>notes</a></div>" }
     }
     let list = ""
     for line in roam.data<Vec<Line>>(a, "notes/lines") ?? [] {

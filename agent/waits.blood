@@ -123,6 +123,10 @@ priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.c
 @derive(std.Json)
 struct WaitArgs { pub seconds: i64, pub reason: str }
 
+/// What it answers as data. `left` are the seconds that are left when a message woke it.
+@derive(std.Json, roam.Shape)
+struct Waited { pub left: i64, pub now: str }
+
 const LONGEST_WAIT: i64 = 366 * 24 * 3600
 
 priv fn clock_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
@@ -137,7 +141,7 @@ priv fn wait_tool(a: WaitArgs, o: Open) -> Event needs { std.sys.Clock, std.sys.
     let until = match o.waits { .Some(w) => w.until, .None => 0 }
     let left = (until - clock_now()) / 1000
     let text = if left > 0 { "The person wrote something, so you were woken with $left seconds left. Answer them first. Then wait for the rest if it still makes sense." } else { "The time is up." }
-    Event { kind: "result", text: "$text It is now $date." }
+    done("$text It is now $date.", Waited { left: if left > 0 { left } else { 0 }, now: date })
 }
 
 test "a call goes on when it is time, when a signal comes, or when the person writes" {

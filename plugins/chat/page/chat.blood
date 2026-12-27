@@ -50,7 +50,7 @@ fn chat(s: roam.Session, items: [roam.ItemLine], sessions: [roam.Session]) -> st
         title = c.title.clone()
         who = c.id.clone()
         state = roam.mood_of(c.state)
-        back = "<a class=\"button quiet sign\" href=\"#${roam.safe(c.parent)}\" aria-label=\"Back to where this was started\">${roam.icon(roam.icons.ARROW_BACK)}</a>"
+        back = "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: c.parent.clone() })}\" aria-label=\"Back to where this was started\">${roam.icon(roam.icons.ARROW_BACK)}</a>"
     } }
     let log = ""
     for i in items {
@@ -92,7 +92,7 @@ fn tool(item: roam.Item, sessions: [roam.Session]) -> str {
     let pictures = pictures(item)
     // The conversations this call started, in that order.
     let started = ""
-    for s in sessions { if s.id == item.session { for c in s.others { if c.parent == item.conversation && c.call == item.call { started.push("<a class=\"item helper\" href=\"#${roam.safe(c.id)}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}${roam.safe(c.title)}</a>") } } } }
+    for s in sessions { if s.id == item.session { for c in s.others { if c.parent == item.conversation && c.call == item.call { started.push("<a class=\"item helper\" href=\"${roam.link(roam.Place { at: c.id.clone() })}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}${roam.safe(c.title)}</a>") } } } }
     // Pictures the agent made stand in the chat, and ones it only looked at are inside.
     let looked = item.tool == "read"
     "<details class=\"item\"><summary><span class=\"words\">${roam.safe(summary(item))}</span>${if item.failed { "<small class=\"error\">failed</small>" } else if !item.waits.is_empty() && !item.person { "<small>waiting ${roam.safe(item.waits)}</small>" } else { "" }}</summary><pre>${roam.safe(answer)}</pre>${if looked { pictures.clone() } else { "" }}</details>${if item.person && !item.waits.is_empty() { "<div class=\"item needs\" role=\"status\">${roam.icon(roam.icons.HOW_TO_VOTE)}Waiting ${roam.safe(item.waits)}</div>" } else { "" }}${if looked { "" } else { pictures.clone() }}$started"

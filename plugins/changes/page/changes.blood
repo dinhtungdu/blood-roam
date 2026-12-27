@@ -57,10 +57,10 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "diff", slot: "changes.diff", reads: ["place"] },
     ] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-    if a.what == "happened" { return happened(a.happened, place.name, roam.from<Review>(a.state) ?? Review {}) }
+    if a.what == "happened" { return happened(a.happened, place.at, roam.from<Review>(a.state) ?? Review {}) }
     let html = match a.part {
-        "tab" => "<a href=\"#${roam.safe(place.name)}/changes\"${if place.pane == "changes" { " aria-current=\"page\"" } else { "" }}>Changes</a>"
-        "stack" => stack(roam.from<Stack>(a.given), place.name)
+        "tab" => "<a href=\"${roam.link(place.with("changes", ""))}\"${roam.current(place.view == "changes")}>Changes</a>"
+        "stack" => stack(roam.from<Stack>(a.given), place)
         "diff" => diff(roam.from<Diff>(a.given), place, roam.from<Review>(a.state) ?? Review {})
         _ => {
             let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
@@ -113,21 +113,20 @@ fn happened(h: roam.Happened, session: str, old: Review) -> roam.Answer {
 
 fn wrong(problem: str) -> str { "<p class=\"note center\" role=\"alert\">${roam.safe(problem)}</p>" }
 
-fn stack(got: Option<Stack>, session: str) -> str {
+fn stack(got: Option<Stack>, place: roam.Place) -> str {
     let s = got ?? return "<p class=\"note center\">Loading…</p>"
     if !s.problem.is_empty() { return wrong(s.problem) }
-    let id = roam.safe(session)
     let about = if s.branch.is_empty() { "No branch" } else { s.branch.clone() }
     if !s.base.is_empty() { about.push(" · since ${s.base}") }
     let out = "<div class=\"changes\"><p class=\"note\">${roam.safe(about)}</p>"
-    if s.dirty > 0 { out.push("<a class=\"entry\" href=\"#$id/changes/work\">Not committed yet<small>${s.dirty} file${if s.dirty == 1 { "" } else { "s" }}</small></a>") }
-    for c in s.commits { out.push("<a class=\"entry\" key=\"${c.id}\" href=\"#$id/changes/${c.id}\">${roam.safe(c.title)}<small>${c.id[0..7]} · ${roam.safe(c.who)} · ${roam.safe(c.when)}</small></a>") }
+    if s.dirty > 0 { out.push("<a class=\"entry\" href=\"${roam.link(place.with("changes", "work"))}\">Not committed yet<small>${s.dirty} file${if s.dirty == 1 { "" } else { "s" }}</small></a>") }
+    for c in s.commits { out.push("<a class=\"entry\" key=\"${c.id}\" href=\"${roam.link(place.with("changes", c.id))}\">${roam.safe(c.title)}<small>${c.id[0..7]} · ${roam.safe(c.who)} · ${roam.safe(c.when)}</small></a>") }
     if s.dirty == 0 && s.commits.is_empty() { out.push("<p class=\"note center\">Nothing has changed</p>") }
     "$out</div>"
 }
 
 fn diff(got: Option<Diff>, place: roam.Place, r: Review) -> str {
-    let back = "<div class=\"filebar head\"><a class=\"button quiet\" href=\"#${roam.safe(place.name)}/changes\">${roam.icon(roam.icons.CHEVRON_LEFT)}All changes</a></div>"
+    let back = "<div class=\"filebar head\"><a class=\"button quiet\" href=\"${roam.link(place.with("changes", ""))}\">${roam.icon(roam.icons.CHEVRON_LEFT)}All changes</a></div>"
     let d = got ?? return "$back<p class=\"note center\">Loading…</p>"
     if !d.problem.is_empty() { return "$back${wrong(d.problem)}" }
     let files = read(d.patch)

@@ -43,7 +43,7 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         // Plugins too, so the agent can use a tool right after it made it.
         let added = from_plugins(s)?
         if give(s, log, added, events)? { continue }
-        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.files), tools: added.tools.clone(), level: level.clone(), session: s.conversation() }
+        let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.files), tools: added.offered(), level: level.clone(), session: s.conversation() }
         let window = model.context_window
         if window > 0 && size_of(events, ask) > window - at_most_a_quarter(FREE, window) {
             if cut_at(events, at_most_a_quarter(KEPT, window), false) is .Some(cut) {
@@ -144,7 +144,7 @@ priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock
     if open.is_empty() { return true }
     let added = from_plugins(s)?
     for o in open {
-        if !o.running || added.safe.contains(o.call.name) { continue }
+        if !o.running || (added.find(o.call.name).map({ move t => t.safe }) ?? false) { continue }
         append(log, Event { kind: "result", call_id: o.call.id.clone(), tool: o.call.name.clone(), failed: true, text: "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again." })?
     }
     true
@@ -158,7 +158,7 @@ You are the agent inside Roam, working in $cwd$there. Use your tools to do what 
 Roam is a program that people shape into whatever they need: a notebook, a dashboard, a tracker, a game, a place to write code. You are how it changes. You can change every part of it while it runs, and also build new apps on it.
 - Everything on the page, and every app, is a plugin: small programs in the Blood language, with a page side that draws and a server side that keeps running on this computer. That is the way to nearly every change. Read `$home/PLUGINS.md` first. It lists every part, place, tool and hook.
 - `plugin new NAME` makes a small app that works from the start, `plugin edit NAME` makes the person's copy of a built-in plugin, `plugin apply NAME` builds it and puts it live, and `plugin undo NAME` goes back.
-- You can use every app yourself, with the tools called APP__METHOD. A button on the page calls such a method, so when the person asks you to press it, call the same one. An app that you just made has its tools from your next step on. Try it with them before you say that it works, then link to it: [NAME](#view/NAME).
+- You can use every app yourself, with the tools called APP__METHOD. A button on the page calls such a method, so when the person asks you to press it, call the same one. An app that you just made has its tools from your next step on. Try it with them before you say that it works, then link to it: [NAME](#-/NAME).
 - What no plugin can change, such as the server, the models and how you yourself work, is Roam's core. `roam edit` copies its code to change, `roam apply` builds, tries and starts it, and `roam undo` goes back. Read the part about it in PLUGINS.md first.
 - Applying needs no reload by the person. If something doesn't build or crashes, the version before it stays or comes back, and the output says what to fix.
 - To do something later, or again and again, or once something is ready, use the `wait` tool: it costs nothing and outlives restarts. For what must go on without you, make a plugin.

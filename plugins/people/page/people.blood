@@ -54,7 +54,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "access" => access(roam.from<roam.Access>(a.given), me, (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).id, look)
         "you" => {
             let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-            "<div class=\"list\"><a href=\"#view/people\"${if place.kind == "view" && place.name == "people" { " aria-current=\"page\"" } else { "" }}>${roam.icon(roam.icons.PERSON)}<span class=\"name\">${roam.safe(me.name)}</span></a></div>"
+            "<div class=\"list\"><a href=\"${roam.link(roam.Place { view: "people" })}\"${roam.current(place.kind == "view" && place.view == "people")}>${roam.icon(roam.icons.PERSON)}<span class=\"name\">${roam.safe(me.name)}</span></a></div>"
         }
         _ => view(me, look)
     }

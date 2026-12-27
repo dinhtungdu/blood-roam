@@ -26,7 +26,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if me.role != "admin" { return roam.Answer { html: if a.part == "view" { "<p class=\"note center\">Only someone who manages all of Roam can add computers</p>" } else { "" } } }
     if a.part == "link" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/computers\"${if place.kind == "view" && place.name == "computers" { " aria-current=\"page\"" } else { "" }}>${roam.icon(roam.icons.COMPUTER)}<span class=\"name\">Computers</span></a></div>" }
+        return roam.Answer { html: "<div class=\"list\"><a href=\"${roam.link(roam.Place { view: "computers" })}\"${roam.current(place.kind == "view" && place.view == "computers")}>${roam.icon(roam.icons.COMPUTER)}<span class=\"name\">Computers</span></a></div>" }
     }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a.happened, look) }

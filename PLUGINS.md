@@ -9,11 +9,11 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 
 | Command | What it does |
 | --- | --- |
-| `plugin new NAME` | makes a small app that works from the start: a number and a button, on the page and as tools. NAME is lowercase letters only |
+| `plugin new NAME` | makes a small app that works from the start: a number and a button, on the page and as tools. NAME is lowercase letters and digits, with dashes and dots between them, such as `notes` or `acme.reading-list` |
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
 | `plugin apply NAME` | builds it and puts it live, and names the tools you have now. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
-| `plugin ask NAME METHOD JSON` | asks the running server side, as the owner's page does, and prints the answer. JSON can be left out |
+| `plugin ask NAME METHOD JSON` | asks the running server side and prints the answer. From your shell it asks as you, with the role of this chat's agents, and from a person's as the owner. JSON can be left out |
 
 Before you say that it works, try it with its tools: do what the person would do, then read back what the page would show. `plugin ask` does the same for a method you have no tool for. That also goes for what
 should happen by itself after something in another plugin. Undo what you only did to try it.
@@ -94,7 +94,7 @@ A part that is not on the page may only be waiting for its place, such as a view
 The code keeps nothing between two questions. What must stay goes in the state, which outlives new versions of the code and
 a reload of the page. Read it with `roam.from<T>(a.state) ?? T {}`, so an older shape can't break it. Never keep a password in it.
 
-Always put text through `roam.safe` before it goes in HTML, or through `roam.markdown`, which makes it safe too. A link in Markdown can also go to a place in Roam: `[costs](#view/costs)`.
+Always put text through `roam.safe` before it goes in HTML, or through `roam.markdown`, which makes it safe too. A link in Markdown can also go to a place in Roam: `[costs](#-/costs)`.
 Scripts and `onclick` don't run on the page. Use these attributes instead:
 
 | Attribute | Meaning |
@@ -125,13 +125,14 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `page` | the whole page | `frame/frame` |
 | `over` | on top of the page | `frame/problem` |
 | `home` | when nothing is picked | `frame/home` |
-| `view.NAME` | the main side at the address `#view/NAME` | yours |
+| `view.NAME` | the main side when `place.view` is NAME in all of Roam, at the address `#-/NAME` | yours |
+| `place.project` | the main side at a project's address. The project is `place.at` | |
 | `sidebar` | the sidebar | `sidebar/sidebar` |
 | `sidebar.header` | its top | `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100). Links to your own views go here |
 | `sidebar.foot` | its end | `keys/keys` (40), `computers/link` (50), `people/you` (100) |
-| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session or conversation | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
-| `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
+| `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | the end of the chat's header | `people/share` (150), `frame/toggle` (200) |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
@@ -165,6 +166,20 @@ A part without an `order` has 100.
 
 Spacing is 2, 4, 6, 8, 12, 16, 24 or 32 pixels. A part can have a `<style>` of its own. Many people read Roam on a phone: check that nothing is wider than 360 pixels, and that what is pressed is at least 36 high there.
 
+### Addresses
+
+Never write an address yourself. `roam.link(roam.Place { ... })` makes it, for `href` and for `roam/go`, and the part's data `place` says which one is open now:
+
+| Address | How to make it |
+| --- | --- |
+| a session, or another conversation in it | `roam.link(roam.Place { at: s.id.clone() })`, with a conversation's id for that one |
+| a message | `roam.link(roam.Place { at: item.conversation.clone(), message: item.id.clone() })`. The chat scrolls to it |
+| your view of all of Roam | `roam.link(roam.Place { view: "notes" })` |
+| your pane next to the chat that is open | `roam.link(place.with("notes", "what/is/open"))` |
+| a project | `roam.link(roam.Place { at: "project/7" })` |
+
+What is open in your view belongs in `what` and not in the state, so Back, a reload and a shared link lead there. The text is encoded, and slashes in it stay. Outside of the page, as in an invite, put `me.origin` and `/` in front.
+
 ### Data
 
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
@@ -193,7 +208,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `conversation`, `model` ("provider/model"), `level` |
 | `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box |
-| `roam/go` | `to`: what comes after `#` in the address |
+| `roam/go` | `to`: an address from `roam.link` |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
 | `roam/key`, `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |
@@ -208,6 +223,8 @@ Each method of a server side says the lowest role it needs, for people and for a
 Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.by.id`.
 
 The agents of a session are editors of that session and nothing anywhere else, until a person gives them a role in a project or in all of Roam under Share. Their session is private then.
+
+In Blood's own names a dash is `_`: the plugin `acme.reading-list` has the namespaces `acme.reading_list.page` and `acme.reading_list.server`. `plugin new` writes them so.
 
 ## The server side
 
@@ -252,7 +269,7 @@ fn about() -> roam.About {
 - **Whatever people may ask, give agents too**, with a role in `agents` and words in `tool`, also for reading what the page shows. Leave it out only when a person has to do it, and say why in `people_only`: an agent that tries reads the reason.
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
   the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
-- With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
+- With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. For the plugin `acme.reading-list` it is `acme__reading_list__add`, with at most 64 letters. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
 **What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.

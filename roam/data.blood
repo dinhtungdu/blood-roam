@@ -1,16 +1,6 @@
 /// The page's own data, as parts get it with `data` and `from`.
 namespace roam
 
-/// "place": what the address asks for. `kind` is session, view, or empty for the start.
-@derive(std.Json, Shape)
-pub struct Place {
-    pub kind: str = ""
-    pub name: str = ""
-    /// What is open next to a session, and what it shows: `#SESSION/PANE/WHAT` in the address.
-    pub pane: str = ""
-    pub what: str = ""
-}
-
 /// "sessions" is a list of these, newest first. "session" is the one on screen, and only that one has `conversation`, `model`, `level` and `busy`.
 @derive(std.Json, Shape)
 pub struct Session {

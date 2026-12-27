@@ -64,14 +64,13 @@ $pick
 
 /// One session: its creature, its name, and how long ago something was last said in it.
 fn line(s: roam.Session, open: str, within: bool, now: i64) -> str {
-    let id = roam.safe(s.id)
-    "<a href=\"#$id\" key=\"$id\"${if within { " class=\"in\"" } else { "" }}${if s.id == open { " aria-current=\"page\"" } else { "" }}>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.touched, now)}</span></a>"
+    "<a href=\"${roam.link(roam.Place { at: s.id.clone() })}\" key=\"${roam.safe(s.id)}\"${if within { " class=\"in\"" } else { "" }}${roam.current(s.id == open)}>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.touched, now)}</span></a>"
 }
 
 fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project], now: i64) -> str {
     let out = "<div class=\"list\">"
     // Another conversation of a session is reached from there, so that one is marked.
-    let open = if place.kind == "session" { place.name.split(".").get_cloned(0) ?? "" } else { "" }
+    let open = if place.kind == "session" { place.at.split(".").get_cloned(0) ?? "" } else { "" }
     // The last active first, as in Pi's sidebar.
     let own = all.to_vec()
     own.sort_by({ a, b => b.touched.cmp(a.touched) })

@@ -19,8 +19,8 @@ priv fn field(input: str, name: str) -> str fails { ToolFailed } {
     }
 }
 
-/// Where a tool works: this computer when `on` is none.
-struct Spot { root: str, on: Option<host.Computer>, cwd: str }
+/// Where a tool works: this computer when `on` is none. `conversation` is the one it works for.
+struct Spot { root: str, on: Option<host.Computer>, cwd: str, conversation: str = "" }
 
 priv fn read_file(at: Spot, path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     try {
@@ -43,10 +43,20 @@ priv fn write_file(at: Spot, path: str, text: str) needs { std.sys.Fs, std.sys.P
     }
 }
 
-pub fn run_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+/// What `write` and `edit` answer as data, and `bash`. A command that was ended has no code.
+@derive(std.Json, roam.Shape)
+struct Wrote { pub path: str }
+
+@derive(std.Json, roam.Shape)
+struct Ran { pub output: str, pub code: Option<i64> }
+
+priv fn done<T: std.Json>(text: str, data: T) -> Event { Event { kind: "result", text: text.clone(), data: .Some(roam.json(data)) } }
+
+pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     if name == "bash" {
         // The agent works on plugins with these, and a server started at boot may not have them in its PATH.
-        let paths = if at.on.is_none() { "export PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n" } else { "" }
+        // `plugin ask` asks as the agent of this conversation, and not as the person whose computer it is.
+        let paths = if at.on.is_none() { "export ROAM_CONVERSATION=${at.conversation} PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n" } else { "" }
         let script = "$paths${field(input, "command")?}"
         let cmd = host.command(at.root, at.on, at.cwd, ["bash", "-c", script]) catch { host.Refused { message } => fail ToolFailed { message } }
         std.sys.timeout(mut cmd, BASH_TIMEOUT_NS)
@@ -54,15 +64,17 @@ pub fn run_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Fs, std.
             std.sys.IoError { .. } => fail ToolFailed { message: "could not start bash" }
         }
         let text = tail("${out.stdout}${out.stderr}")
-        if out.timed_out { fail ToolFailed { message: "$text\nstopped after 10 minutes" } }
-        if out.status is std.sys.Exit.Code { code: 0 } { return text }
-        fail ToolFailed { message: "$text\ncommand failed: ${out.status}" }
+        let code: Option<i64> = if out.status is std.sys.Exit.Code { code } && !out.timed_out { .Some(code.to_i64()) } else { .None }
+        let said = if out.timed_out { "$text\nstopped after 10 minutes" } else if code == .Some(0) { text.clone() } else { "$text\ncommand failed: ${out.status}" }
+        let e = done(said, Ran { output: text, code })
+        e.failed = code != .Some(0)
+        return e
     }
     let path = std.path.join(at.cwd, field(input, "path")?)
-    if name == "read" { return tail(read_file(at, path)?) }
+    if name == "read" { return Event { kind: "result", text: tail(read_file(at, path)?) } }
     if name == "write" {
         write_file(at, path, field(input, "content")?)?
-        return "wrote $path"
+        return done("wrote $path", Wrote { path: path.clone() })
     }
     if name == "edit" {
         let old = field(input, "old")?
@@ -71,7 +83,7 @@ pub fn run_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Fs, std.
         let parts = text.split(old)
         if parts.len() != 2 { fail ToolFailed { message: "the old text occurs ${parts.len() - 1} times, not once" } }
         write_file(at, path, "${parts[0]}${field(input, "new")?}${parts[1]}")?
-        return "edited $path"
+        return done("edited $path", Wrote { path: path.clone() })
     }
     fail ToolFailed { message: "no such tool: $name" }
 }
@@ -79,29 +91,36 @@ pub fn run_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Fs, std.
 /// Where this call works. Looked up each time, so a computer that agents may no longer use stops them at the next call.
 priv fn spot(s: Settings, input: str) -> Spot needs { std.sys.Env, std.sys.Fs } fails { ToolFailed } {
     let root = ai.data_dir()
-    if s.on.is_empty() { return Spot { root, on: .None, cwd: s.cwd.clone() } }
+    if s.on.is_empty() { return Spot { root, on: .None, cwd: s.cwd.clone(), conversation: s.conversation() } }
     let at_roam = (try std.json.Value.parse(input)).ok().map({ move v => (v.get("at_roam") ?? std.json.Value.Null).as_bool() ?? false }) ?? false
-    if at_roam { return Spot { root, on: .None, cwd: std.sys.Env.var("HOME") ?? "/" } }
+    if at_roam { return Spot { root, on: .None, cwd: std.sys.Env.var("HOME") ?? "/", conversation: s.conversation() } }
     let on = host.computer_in(root, s.on) catch { host.Refused { message } => fail ToolFailed { message } }
     if on is .Some(c) { host.may_agents(c) catch { host.Refused { message } => fail ToolFailed { message } } }
     Spot { root, on, cwd: s.cwd.clone() }
 }
 
-/// Runs any tool. The answer still lacks the call it belongs to. `added` says which tools are a plugin's, and `o` why it goes on when it waited.
+/// Why there is no such tool. One of a plugin can be gone, or not live yet.
+priv fn not_there(s: Settings, name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let root = ai.data_dir()
+    for dir in ["$root/plugins", "${s.home}/plugins"] { for d in std.sys.Fs.list(dir) ?? [] {
+        if !name.starts_with(roam.tool_name(d.name, "")) { continue }
+        let why = plugin.why_not(root, s.home, d.name)
+        return "there is no tool $name now: ${if why.is_empty() { "${d.name} has no such method for you, or it isn't running" } else { why }}"
+    } }
+    "there is no tool $name"
+}
+
+/// Runs any tool, for `run_call`. `o` says why it goes on when it waited.
 priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
-    if added.owners.lookup(name) is .Some(plugin) {
-        let text = ask_plugin(s, plugin, name[plugin.len() + 2..name.len()], input, o)?
+    let t = added.find(name) ?? fail ToolFailed { message: not_there(s, name) }
+    if !t.plugin.is_empty() {
+        let text = ask_plugin(s, t.plugin, t.method, input, o)?
         if host.as_wait(text) is .Some(w) { return waiting(w) }
         if host.as_answer(text) is .Some(a) {
             return Event { kind: "result", text: tail(a.text), data: if a.data.is_null() { .None } else { .Some(a.data.clone()) }, failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
         }
         // One that answers with a shape gives data, and the model reads its JSON.
-        return Event { kind: "result", text: tail(text), data: if added.typed.contains(name) { (try std.json.Value.parse(text)).ok() } else { .None } }
-    }
-    if name.contains("__") {
-        let from = name.split("__").get_cloned(0) ?? ""
-        let why = plugin.why_not(ai.data_dir(), s.home, from)
-        fail ToolFailed { message: "there is no tool $name now: ${if why.is_empty() { "$from has no such method for you, or it isn't running" } else { why }}" }
+        return Event { kind: "result", text: tail(text), data: if t.answers.is_null() { .None } else { (try std.json.Value.parse(text)).ok() } }
     }
     if name == "wait" {
         let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }
@@ -127,7 +146,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
             std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
         }
     }
-    Event { kind: "result", text: run_tool(at, name, input)? }
+    run_tool(at, name, input)?
 }
 
 test "edit refuses text that occurs twice" {
@@ -135,9 +154,9 @@ test "edit refuses text that occurs twice" {
         std.sys.Fs.make_dir_all("/w")?
         std.sys.write_text("/w/a", "x y x")?
         let w = Spot { root: "/", on: .None, cwd: "/w" }
-        let refused = try { run_tool(w, "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
+        let refused = try { let _ = run_tool(w, "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
         assert refused == "the old text occurs 2 times, not once"
-        assert run_tool(w, "edit", r#"{"path":"a","old":"y","new":"z"}"#)? == "edited /w/a"
+        assert run_tool(w, "edit", r#"{"path":"a","old":"y","new":"z"}"#)?.text == "edited /w/a"
         assert std.sys.Fs.read_text("/w/a")? == "x z x"
     }
 }

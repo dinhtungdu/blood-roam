@@ -209,8 +209,21 @@ export function createPage(root, { call, need, report, saved, version: today, ol
 
   const boxes = () => [...root.querySelectorAll("roam-part")]
 
+  // The item of the chat that is to be shown, until it was. It is marked for a moment.
+  let revealing = null
+  function reveal() {
+    const slot = root.querySelector(`.log roam-slot[key="${CSS.escape(revealing)}"]`)
+    const el = [...(slot?.querySelectorAll("*") ?? [])].find((one) => one.getClientRects().length)
+    if (!el) return
+    revealing = null
+    slot.closest("[keep-end]").away = true
+    el.scrollIntoView({ block: "center" })
+    el.animate([{ background: "var(--semantic-color-background-fill-secondary)" }, { background: "transparent" }], 2500)
+  }
+
   // What only the browser can do once everything is drawn.
   function settle() {
+    if (revealing) reveal()
     for (const dialog of root.querySelectorAll("dialog")) {
       // One in a hidden place would block the page without being seen.
       let around = dialog.parentElement
@@ -423,6 +436,11 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       const box = boxes().find((box) => box.entry.full === part || box.entry.replaces === part)
       if (box) happened(box, what)
       return Boolean(box)
+    },
+    // Scrolls to one item of the chat, as soon as it is drawn.
+    reveal(key) {
+      revealing = key
+      settle()
     },
     // What each part of a plugin looks like on the page now, without what others drew in it: { "part": html or null }.
     drawn(plugin) {

@@ -52,7 +52,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     ] } }
     if a.part == "tab" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        return roam.Answer { html: "<a href=\"#${roam.safe(place.name)}/prompt\"${if place.pane == "prompt" { " aria-current=\"page\"" } else { "" }}>Instructions</a>" }
+        return roam.Answer { html: "<a href=\"${roam.link(place.with("prompt", ""))}\"${roam.current(place.view == "prompt")}>Instructions</a>" }
     }
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     let got = roam.data<Here>(a, "prompt/here")
@@ -120,12 +120,11 @@ fn section(h: Here, s: roam.Session, project: str, look: Look, kind: str, name: 
         if spot.may { can = true }
     }
     let list = ""
-    let id = roam.safe(s.id)
     if off.is_empty() { for d in h.docs {
         if d.kind != kind { continue }
         let path = roam.safe(d.path)
         // The Files pane shows only the computer the chat works on.
-        let file = if d.from == "roam" { "<small>$path, on Roam's own computer</small>" } else { "<a href=\"#$id/files/${roam.safe(roam.address(d.path[1..d.path.len()]))}\"><small>$path</small></a>" }
+        let file = if d.from == "roam" { "<small>$path, on Roam's own computer</small>" } else { "<a href=\"${roam.link(roam.Place { at: s.id.clone(), view: "files", what: d.path[1..d.path.len()].clone() })}\"><small>$path</small></a>" }
         let sign = if kind == "template" { "/" } else { "@" }
         let head = if kind == "agents" { "" } else { "<p><strong>$sign${roam.safe(d.name)}</strong>${if d.hint.is_empty() { "" } else { " <small>${roam.safe(d.hint)}</small>" }}${if d.asked_for { " <small>only when named</small>" } else { "" }}</p>" }
         let words = if !d.why.is_empty() { "<p class=\"error\">Not used. ${roam.safe(d.why)}</p>" } else if d.about.is_empty() { "" } else { "<p>${roam.safe(d.about)}</p>" }

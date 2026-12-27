@@ -1,11 +1,23 @@
 /// What plugins add to the agent: tools, words for its instructions, and hooks into its work.
 namespace agent
 
-/// `typed` are the tools whose answer is JSON of a shape they say.
-struct Added { tools: Vec<ai.Tool>, typed: Vec<str>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+/// A tool, as the agent has it. A plugin's is called PLUGIN__METHOD, and `plugin` and `method` say who answers it. Roam's own have neither.
+/// `takes` is a JSON Schema, and `answers` the shape of its data. One without answers only its text. `safe` says it can run twice without harm.
+struct Tool { name: str, words: str, takes: str, answers: std.json.Value = std.json.Value.Null, safe: bool = false, plugin: str = "", method: str = "" }
 
-/// Tools that may run twice, because running them changes nothing.
-const SAFE: [str; 2] = ["read", "wait"]
+struct Added { tools: Vec<Tool>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+
+fn Added.find(a: Added, name: str) -> Option<Tool> {
+    for t in a.tools { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+/// What the model gets of them.
+fn Added.offered(a: Added) -> Vec<ai.Tool> {
+    let out: Vec<ai.Tool> = []
+    for t in a.tools { out.push(ai.Tool { name: t.name.clone(), description: t.words.clone(), schema: t.takes.clone() }) }
+    out
+}
 
 /// The agents of a session as the ones who ask. All its conversations have the same role.
 priv fn myself(s: Settings) -> roam.Who { roam.Who { kind: "agent", id: s.session() } }
@@ -26,20 +38,14 @@ priv fn may_use(m: roam.Method, by: roam.Who, places: Vec<str>) -> bool needs { 
 
 /// All tools, Roam's own first. A plugin's are called PLUGIN__METHOD.
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
-    let safe: Vec<str> = []
-    for name in SAFE { safe.push(name.clone()) }
-    let out = Added { tools: tools(!s.on.is_empty()), typed: [], owners: std.Map.new(), safe, prompt: "", message: [], before: [], after: [], shorten: [] }
+    let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
     let by = myself(s)
     let places = host.places_in(ai.data_dir(), s.session())
     for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
         for m in about.methods {
             if m.tool.is_empty() || m.agents.is_empty() || !may_use(m, by, places) { continue }
-            let full = "${name}__${m.name}"
-            out.tools.push(ai.Tool { name: full.clone(), description: m.tool.clone(), schema: if m.takes.is_null() { object("", "") } else { m.takes.encode() } })
-            out.owners.insert(full.clone(), name.clone())
-            if !m.answers.is_null() { out.typed.push(full.clone()) }
-            if m.safe { out.safe.push(full) }
+            out.tools.push(Tool { name: roam.tool_name(name, m.name), words: m.tool.clone(), takes: if m.takes.is_null() { object("", "") } else { m.takes.encode() }, answers: m.answers.clone(), safe: m.safe, plugin: name.clone(), method: m.name.clone() })
         }
         let words = about.prompt.clone()
         // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.
@@ -81,7 +87,8 @@ priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs
     wrote
 }
 
-/// Runs a tool between the hooks of the plugins, or lets it go on after it waited. The answer still lacks the call it belongs to.
+/// Runs a tool between the hooks of the plugins, or lets it go on after it waited. This is the one way to a tool, with every check on it, for whatever calls one.
+/// The answer still lacks the call it belongs to. It has data when the tool says a shape for it, and otherwise its text is the answer.
 priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
     let c = o.call.clone()
     let new = Open { call: c.clone() }

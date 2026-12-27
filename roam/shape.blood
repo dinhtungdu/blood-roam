@@ -65,6 +65,9 @@ pub fn derive_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     std.meta.emit(b, [std.meta.ImplFn { name: "schema", overflow: .Default, body }])
 }
 
+/// The name the agent has for a method of a plugin: `acme.reading-list` and `add` make `acme__reading_list__add`. Models and scripts take only letters, digits and `_`.
+pub fn tool_name(plugin: str, method: str) -> str { "${plugin.replace(".", "__").replace("-", "_")}__${method.replace("-", "_")}" }
+
 pub fn shape<T: Shape>() -> std.json.Value { std.json.Value.parse(Shape.schema<T>()) ?? std.json.Value.Null }
 
 @derive(std.Json, Shape)

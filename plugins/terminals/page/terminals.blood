@@ -89,15 +89,15 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.part == "screen" { return screen(a) }
     if a.part == "windows" { return windows(a, place) }
     let html = match a.part {
-        "tab" => "<a href=\"#${roam.safe(place.name)}/terminals\"${if place.pane == "terminals" { " aria-current=\"page\"" } else { "" }}>Terminals</a>"
+        "tab" => "<a href=\"${roam.link(place.with("terminals", ""))}\"${roam.current(place.view == "terminals")}>Terminals</a>"
         "past" => lines((roam.from<Past>(a.given) ?? Past {}).lines)
         "opened" => {
             // The usual card, with a way to the window it opened.
             let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
             let number = if (item.data.get("window") ?? .Null).as_u64() is .Some(n) { "$n" } else { "" }
-            "${roam.slot("part:chat/tool", "", a.given.encode())}${if number.is_empty() { "" } else { "<div class=\"item\"><a href=\"#${roam.safe(item.session)}/terminals/${roam.safe(number)}\">Open terminal ${roam.safe(number)}</a></div>" }}"
+            "${roam.slot("part:chat/tool", "", a.given.encode())}${if number.is_empty() { "" } else { "<div class=\"item\"><a href=\"${roam.link(roam.Place { at: item.conversation.clone(), view: "terminals", what: number.clone() })}\">Open terminal ${roam.safe(number)}</a></div>" }}"
         }
-        _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.name, "terminals/windows/${place.name}")}"
+        _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.at, "terminals/windows/${place.at}")}"
     }
     roam.Answer { html }
 }
@@ -123,7 +123,7 @@ fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
         let which = roam.json(Which { id: (now ?? Window { id: "", number: 0 }).id })
         match h.name {
             "new" => out.calls = [roam.Call { to: "terminals/start", args: roam.json(Open { cwd: session.cwd.clone() }), then: "opened" }]
-            "opened" => if h.ok { out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${place.name}/terminals/${(roam.from<Opened>(h.answer) ?? Opened { number: 1 }).number}" }) }] }
+            "opened" => if h.ok { out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: roam.link(place.with("terminals", "${(roam.from<Opened>(h.answer) ?? Opened { number: 1 }).number}")) }) }] }
             "close" => out.calls = [roam.Call { to: "terminals/job", args: which, then: "job" }]
             "job" => {
                 state.closing = roam.from<str>(h.answer) ?? ""
@@ -133,7 +133,7 @@ fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
                 state.closing = ""
                 out.calls = [roam.Call { to: "terminals/end", args: which, then: "closed" }]
             }
-            "closed" => out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${place.name}/terminals" }) }]
+            "closed" => out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: roam.link(place.with("terminals", "")) }) }]
             _ => state.closing = ""
         }
         out.state = .Some(roam.json(state))
@@ -142,7 +142,7 @@ fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
     let out = "<div class=\"filebar head windows\"><div class=\"tabs\">"
     for w in all {
         let here = now is .Some(n) && n.id == w.id
-        out.push("<a key=\"${w.id}\" href=\"#${roam.safe(place.name)}/terminals/${w.number}\" title=\"${roam.safe(name(w))}\"${if here { " aria-current=\"page\"" } else { "" }}>${w.number} ${roam.safe(name(w))}${if w.agent { " · agent" } else { "" }}</a>")
+        out.push("<a key=\"${w.id}\" href=\"${roam.link(place.with("terminals", "${w.number}"))}\" title=\"${roam.safe(name(w))}\"${roam.current(here)}>${w.number} ${roam.safe(name(w))}${if w.agent { " · agent" } else { "" }}</a>")
     }
     out.push("</div>${if now is .Some(_) { "<button class=\"quiet sign\" on-click=\"close\" aria-label=\"Close terminal\">${roam.icon(roam.icons.CLOSE)}</button>" } else { "" }}<button class=\"quiet sign\" on-click=\"new\" aria-label=\"New terminal\">${roam.icon(roam.icons.ADD)}</button></div>")
     if !state.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"margin: 8px 16px\">${roam.safe(state.problem)}</p>") }

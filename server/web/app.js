@@ -172,24 +172,36 @@ async function read(s) {
     }
     if (JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)]) !== before) Object.assign(changed, view())
     page.setData(changed)
+    reveal()
   }
   s.reading = false
 }
 
 const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool, entry }) => ({ key, kind, tool, entry })) ?? [] })
 
+// Reads what `roam/address.blood` writes: PLACE, /t/THING or /m/MESSAGE in it, and after -/ the view with its own part.
 function placeNow() {
-  const [kind, name, ...rest] = location.hash.slice(1).split("/").map((one) => decodeURIComponent(one))
-  if (name && kind === "view") return { kind, name }
+  const words = (text) => text.split("/").map((one) => { try { return decodeURIComponent(one) } catch { return one } })
+  const hash = `/${location.hash.slice(1)}`
+  const cut = hash.indexOf("/-/")
+  const where = (cut < 0 ? hash : hash.slice(0, cut)).slice(1)
+  const shown = cut < 0 ? "" : hash.slice(cut + 3)
+  const [first, ...rest] = words(where)
+  const [view, ...what] = words(shown)
+  const at = first === "project" ? `project/${rest.shift() ?? ""}` : first
+  const named = (sign) => (rest[0] === sign ? (rest[1] ?? "") : "")
   // "SESSION" is its first conversation, and "SESSION.2" another one.
-  const [id, number = "1"] = kind.split(".")
+  const [id, number = "1"] = at.split(".")
   const known = sessions.find((s) => s.id === id)
-  return known && (number === "1" || known.others.some((c) => c.id === kind)) ? { kind: "session", name: kind, pane: name ?? "", what: rest.join("/") } : { kind: "", name: "" }
+  const kind = !at ? (view && "view") : first === "project" ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
+  return { kind, ...(kind ? { at, thing: named("t"), message: named("m"), view, what: what.join("/") } : { at: "", thing: "", message: "", view: "", what: "" }) }
 }
+
+let wanted = "" // the message that the address names, until it was shown
 
 function show() {
   const place = placeNow()
-  const [id, number = "1"] = place.name.split(".")
+  const [id, number = "1"] = place.at.split(".")
   const known = place.kind === "session" ? sessions.find((s) => s.id === id) : null
   const conversation = known ? `${id}.${number}` : undefined
   if (current?.conversation !== conversation) {
@@ -202,8 +214,23 @@ function show() {
   document.title = known?.others.find((c) => c.id === conversation)?.title ?? known?.title ?? "Roam"
   page.setData({ place, sessions, ...view() })
   page.tidy()
+  // Before the sessions are there, nobody knows what the address means.
+  if (place.kind && location.hash !== shownHash) {
+    wanted = place.message
+    shownHash = location.hash
+  }
+  reveal()
   seen()
   if (current) read(current)
+}
+
+let shownHash = ""
+// The page scrolls to the message that the address names, once the log is read that far.
+function reveal() {
+  const item = wanted && current?.items.find((i) => i.id === wanted)
+  if (!item) return
+  wanted = ""
+  page.reveal(item.key)
 }
 
 // The answer on the screen is one the person has seen. It is told once, and the list then comes again without its mark.
@@ -313,7 +340,7 @@ const ACTIONS = {
     return made
   },
   part: ({ part, name, value }) => (page.tell(part, { name, value: value ?? "" }) ? undefined : { ok: false, value: `${part} is not on the page` }),
-  go: ({ to }) => void (location.hash = to),
+  go: ({ to }) => void (location.hash = to.replace(/^#/, "")),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
   key: ({ provider, key }) => changeKeys("/api/keys", { provider, key }),

@@ -1,0 +1,58 @@
+/// Addresses: what stands after the `#`. Everything that links to something in Roam makes the address here, so there is only one way to write it.
+///
+/// It says the place first, then the thing or the message in it, and after `-/` the view that is open there with that view's own part, as in Pi:
+/// "1766600000000" is a session, "1766600000000.2/m/14" a message in another conversation of it, "1766600000000/-/files/home/me/a.md" a file next to
+/// the chat, "project/7" a project, and "-/people" a view of all of Roam.
+namespace roam
+
+/// "place": what the address asks for. `kind` is session, project, view (one of all of Roam), or empty for the start. The page writes it in.
+@derive(std.Json, Shape)
+pub struct Place {
+    pub kind: str = ""
+    /// The place's id: a session's or a conversation's, or "project/ID". Empty for all of Roam.
+    pub at: str = ""
+    /// The id of a thing in it, or of a message, `Item.id`, which the chat then scrolls to.
+    pub thing: str = ""
+    pub message: str = ""
+    /// The view that is open there, and what it shows. Next to a chat it is a pane, and in all of Roam it has the main side.
+    pub view: str = ""
+    pub what: str = ""
+}
+
+/// The address of a place, for `href` and for `roam/go`. Every letter that could end an attribute is written as `%..`, so it needs no `roam.safe`.
+pub fn link(p: Place) -> str {
+    let out = "#${parts(p.at)}"
+    if !p.thing.is_empty() { out.push("/t/${parts(p.thing)}") }
+    if !p.message.is_empty() { out.push("/m/${parts(p.message)}") }
+    if p.view.is_empty() { return out }
+    out.push("${if p.at.is_empty() { "" } else { "/" }}-/${parts(p.view)}")
+    if !p.what.is_empty() { out.push("/${parts(p.what)}") }
+    out
+}
+
+/// The same place with a view open, or another one.
+pub fn Place.with(p: Place, view: str, what: str) -> Place { Place { at: p.at.clone(), view: view.clone(), what: what.clone() } }
+
+/// ` aria-current="page"` for a link to what is open now, so it is drawn as such.
+pub fn current(now: bool) -> str { if now { " aria-current=\"page\"" } else { "" } }
+
+priv fn parts(text: str) -> str {
+    let out = ""
+    let first = true
+    for part in text.split("/") {
+        if !first { out.push("/") }
+        first = false
+        std.enc.push_percent(mut out, part, .Component)
+    }
+    out.replace("'", "%27")
+}
+
+/// A path made fit for the address of a file, as `/api/raw/PATH`. Slashes stay.
+pub fn address(text: str) -> str { parts(text) }
+
+test "an address says the place, then what is in it, then the view with its own part" {
+    assert link(Place { at: "17" }) == "#17" && link(Place { at: "17.2", message: "14" }) == "#17.2/m/14" && link(Place { at: "project/7" }) == "#project/7"
+    assert link(Place { view: "people" }) == "#-/people" && link(Place {}) == "#"
+    let files = Place { at: "17", message: "3" }.with("files", "/a b/é#%&\"'<.md")
+    assert link(files) == "#17/-/files//a%20b/%C3%A9%23%25%26%22%27%3C.md"
+}

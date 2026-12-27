@@ -45,7 +45,7 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 24 | 16 | 3 |
-| Their features, with the base | 109 | 40 | 224 | 7 |
+| Their features, with the base | 109 | 41 | 223 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
 Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.

@@ -156,17 +156,6 @@ pub fn safe(text: str) -> str {
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
-/// A path or name made fit for an address. Slashes stay.
-pub fn address(text: str) -> str {
-    let out = ""
-    std.enc.push_percent(mut out, text, .Path)
-    out
-}
-
-test "an address holds no character with a meaning of its own" {
-    assert address("/a b/é#%.md") == "/a%20b/%C3%A9%23%25.md"
-}
-
 /// Any value as JSON, for `state`, `args` and `given`.
 pub fn json<T: std.Json>(v: T) -> std.json.Value { std.json.Value.parse(std.json.encode(v)) ?? std.json.Value.Null }
 

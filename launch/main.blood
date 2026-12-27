@@ -55,7 +55,7 @@ tar --exclude=./.git --exclude=./.blood --exclude=./build.log -cf - . | tar -C "
 
 /// Starts the new version with an empty data folder of its own, opens its page and looks whether its plugins run.
 const TRY: str = """
-try=$$(mktemp -d); trap 'exec 9>&- || true; rm -rf "$$try"' EXIT
+try=$$(mktemp -d); trap 'exec 9>&- || true; wait || true; rm -rf "$$try"' EXIT
 mkfifo "$$try/in"
 ROAM_DATA="$$try/data" "$$1/bin/server" 0 "$$2" < "$$try/in" 2> "$$try/err" & exec 9> "$$try/in"
 for i in $$(seq 100); do [ -s "$$try/data/run/server" ] && break; sleep 0.1; done

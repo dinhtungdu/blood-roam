@@ -16,8 +16,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "starter/${a.happened.name}" }] } }
     if a.part == "link" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        let now = if place.kind == "view" && place.name == "starter" { " aria-current=\"page\"" } else { "" }
-        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/starter\"$now>${roam.icon(roam.icons.APPS)}<span class=\"name\">starter</span></a></div>" }
+        let now = roam.current(place.view == "starter")
+        return roam.Answer { html: "<div class=\"list\"><a href=\"${roam.link(roam.Place { view: "starter" })}\"$now>${roam.icon(roam.icons.APPS)}<span class=\"name\">starter</span></a></div>" }
     }
     let kept = roam.data<Kept>(a, "starter/look") ?? return roam.Answer {}
     // Text that someone wrote goes through `roam.safe` before it goes in here.

@@ -44,9 +44,9 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return happened(a, look) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
-        "tab" => "<a href=\"#${roam.safe(place.name)}/files\"${if place.pane == "files" { " aria-current=\"page\"" } else { "" }}>Files</a>"
-        "folder" => folder(roam.from<Folder>(a.given), place.name, look)
-        "file" => file(roam.from<File>(a.given), place.name, look)
+        "tab" => "<a href=\"${roam.link(place.with("files", ""))}\"${roam.current(place.view == "files")}>Files</a>"
+        "folder" => folder(roam.from<Folder>(a.given), place, look)
+        "file" => file(roam.from<File>(a.given), place.at, look)
         _ => pane(place, roam.data<roam.Session>(a, "session") ?? return roam.Answer {})
     }
     roam.Answer { html }
@@ -58,11 +58,8 @@ fn happened(a: roam.Asked, look: Look) -> roam.Answer {
     roam.state(Look { hidden: look.hidden, source: !look.source })
 }
 
-/// A path as it goes in an address.
-fn address(path: str) -> str { roam.safe(roam.address(path)) }
-
-fn crumbs(session: str, path: str) -> str {
-    let out = "<div class=\"crumbs\" role=\"navigation\" aria-label=\"Folder\"><a href=\"#$session/files//\">/</a>"
+fn crumbs(place: roam.Place, path: str) -> str {
+    let out = "<div class=\"crumbs\" role=\"navigation\" aria-label=\"Folder\"><a href=\"${roam.link(place.with("files", "/"))}\">/</a>"
     let so_far = "/"
     let parts = path.split("/").filter { p => !p.is_empty() }
     let i: u64 = 0
@@ -72,19 +69,18 @@ fn crumbs(session: str, path: str) -> str {
         i += 1
         let last_file = i == parts.len() && !path.ends_with("/")
         so_far.push(if last_file { p.clone() } else { "$p/" })
-        out.push("<a href=\"#$session/files/${address(so_far)}\">${roam.safe(p)}${if last_file { "" } else { "/" }}</a>")
+        out.push("<a href=\"${roam.link(place.with("files", so_far))}\">${roam.safe(p)}${if last_file { "" } else { "/" }}</a>")
     }
     "$out</div>"
 }
 
 fn pane(place: roam.Place, s: roam.Session) -> str {
     let path = if place.what.is_empty() { "${s.cwd}/" } else if place.what.starts_with("/") { place.what.clone() } else { "/${place.what}" }
-    let id = roam.safe(s.id)
     let inner = if path.ends_with("/") {
         let folder = if path == "/" { "/" } else { path[0..path.len() - 1].clone() }
         roam.slot_from("files.folder", path, "files/list/$folder")
     } else { roam.slot_from("files.file", path, "files/read/$path") }
-    "<style>$STYLE</style>${crumbs(id, path)}$inner"
+    "<style>$STYLE</style>${crumbs(place, path)}$inner"
 }
 
 fn size(n: u64) -> str {
@@ -96,7 +92,7 @@ fn size(n: u64) -> str {
 
 fn wrong(problem: str) -> str { "<p class=\"error center\" role=\"alert\">${roam.safe(problem)}</p>" }
 
-fn folder(got: Option<Folder>, session: str, look: Look) -> str {
+fn folder(got: Option<Folder>, place: roam.Place, look: Look) -> str {
     let f = got ?? return "<p class=\"note center\">Loading…</p>"
     if !f.problem.is_empty() { return wrong(f.problem) }
     let base = if f.path == "/" { "/" } else { "${f.path}/" }
@@ -109,8 +105,8 @@ fn folder(got: Option<Folder>, session: str, look: Look) -> str {
             if !look.hidden { continue }
         }
         any = true
-        let to = address("${base[1..base.len()]}${e.name}${if e.dir { "/" } else { "" }}")
-        out.push("<a class=\"entry\" key=\"${roam.safe(e.name)}\" href=\"#${roam.safe(session)}/files/$to\">${roam.icon(if e.dir { roam.icons.FOLDER } else { roam.icons.DRAFT })}<span class=\"name\">${roam.safe(e.name)}</span>${if e.dir { "" } else { "<small>${size(e.size)}</small>" }}</a>")
+        let to = roam.link(place.with("files", "${base[1..base.len()]}${e.name}${if e.dir { "/" } else { "" }}"))
+        out.push("<a class=\"entry\" key=\"${roam.safe(e.name)}\" href=\"$to\">${roam.icon(if e.dir { roam.icons.FOLDER } else { roam.icons.DRAFT })}<span class=\"name\">${roam.safe(e.name)}</span>${if e.dir { "" } else { "<small>${size(e.size)}</small>" }}</a>")
     }
     if !any { out.push("<p class=\"note center\">Nothing to show here</p>") }
     if f.more > 0 { out.push("<p class=\"note center\">${f.more} more are not listed</p>") }
@@ -128,7 +124,7 @@ fn file(got: Option<File>, session: str, look: Look) -> str {
     let f = got ?? return "<p class=\"note center\">Loading…</p>"
     if !f.problem.is_empty() { return wrong(f.problem) }
     // The session says where the person has the role that lets them read files.
-    let raw = "/api/raw${address(f.path)}?at=${roam.safe(session)}"
+    let raw = "/api/raw${roam.address(f.path)}?at=${roam.safe(session)}"
     let markdown = std.text.lower(f.path).ends_with(".md")
     let shown = if is_picture(f.path) { "<div class=\"shown\"><img src=\"$raw&amp;${f.size}\" alt=\"${roam.safe(f.path)}\"></div>" } else {
         match f.text {

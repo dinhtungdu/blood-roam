@@ -13,7 +13,7 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 24 | 16 | 3 |
-| Their features, with the base | 109 | 40 | 224 | 7 |
+| Their features, with the base | 109 | 41 | 223 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
 Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.
@@ -65,15 +65,17 @@ These get costlier with every plugin, because each plugin would build on what is
 - A plugin puts entries of its own in a chat with `host.add`: data, and words for the model if it wants. A part in `chat.entry.PLUGIN/NAME` draws them.
 - A tool's answer has its data next to its text, in the shape that the method says.
 
-**5. Tools: names, sets and code mode.** (B7, B8)
-- Now: every tool of every plugin goes to the model with each request, under a bare name such as `models`. A second plugin with that name takes its place. Nothing can be switched off.
-- Why first: names are in logs, hooks and the page's places. And with Pi's tools ported this way, each request would carry more than 80 of them.
-- Do now: names as `plugin__tool`, plugin names with `.` and `-`, a set of tools as a thing with switches (after 1), and the shape of each answer. Then wire in code mode, so the model gets one line for each set and looks up the rest. What it needs is under B8.
+**5. Tools: names, sets and code mode.** (B7, B8) The names and answers are done.
+- A tool is a method with words, called `PLUGIN__METHOD`, and so no plugin can take the place of another's tool or of Roam's own. A plugin's name can be `acme.reading-list`, and then its tools begin with `acme__reading_list__`.
+- A tool says the shape of its answer, and gives it as data next to the text that the model reads. Roam's own do too. One without a shape answers its text.
+- `run_call` in `agent/plugin_tools.blood` is the one way to a tool, with hooks, rights and the plugin's own check. So a script's call only has to go through it.
+- Left: a set of tools as a thing with switches, after 1. Then wire in code mode, so the model gets one line for each set and looks up the rest. A set is a plugin's tools, by `Tool.plugin`. What it needs is under B8.
 
-**6. Addresses.** (D4)
-- Now: `#CHAT/PANE/WHAT`, written by hand in nine plugins. There is no address for a document, a project, a message or a helper.
-- Why first: every plugin that shows something makes links. Links also go into messages, invites and the later app.
-- Do: Pi's order (place, thing or view, then the plugin's own part), and one function in `roam/` that makes them. Move the nine over.
+**6. Addresses.** (D4) Done.
+- Pi's order: the place, then a thing or a message in it, then after `-/` the view with its own part. `#SESSION.2/m/14` is a message of a helper, `#SESSION/-/files/home/me/a.md` a file next to the chat, `#project/7` a project, `#-/people` a view of all of Roam.
+- `roam.link` in `roam/address.blood` makes them, and `placeNow` in `server/web/app.js` reads them. No plugin writes one by hand.
+- `/t/THING` is there for 1. A project has an address and no page yet.
+- Left for the screens: a dialog as a step of Back, and an app around a view.
 
 **7. How each chat is doing, in lists.** (A9) Done.
 - Each chat has a small file with it, the list carries it, and what each person has seen is kept for them. `host/sessions.blood` (`Facts`, `read_by`), `roam.mood`.
@@ -136,7 +138,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B4.** Pi: a call sleeps for a time or a signal. We: the same, also for hooks. A new message wakes it too. Pi: `durable/src/{signals,timers}.ts`. We: `agent/waits.blood`.
 - **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same, or the call that started the helper waits for it. `host/sessions.blood` (`settled_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
-- **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: bare names, all on. `agent/plugin_tools.blood`.
+- **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, all on. `agent/plugin_tools.blood`.
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself. But scripts run already, in `codemode/`. See "Code mode" below.
 - **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: always at the next step. After Stop the agent reads it with the next message. `agent/log.blood`.
 - **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: one after the other. Only waiting ones overlap. `agent/main.blood` (`run_calls`).
@@ -184,7 +186,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **D1.** Pi: React components. We: WebAssembly that answers HTML, and a small core that changes only what differs. A plugin's page code can't reach the network, and a crash stays in its part. `LESSONS.md` has the reasons. `server/web/core.js`.
 - **D2.** Pi: replace a part, which gets a *model* of what it draws and the finished pieces; add at a place; or say in place what shows elsewhere. `docs/ui-extension-points.md`. We: the first two. But the sidebar draws every row itself, so nobody can add to a row or its menu. `roam/part.blood`, `plugins/sidebar`.
 - **D3.** Pi: the server sends each changed value to who holds it, and long lists by page. `chord/docs/design.md` sections 11 and 22. We: the page hears "something in this plugin changed" and asks for all of it again, on every open page. A chat's log is read from the start. `server/main.blood` (`Watch`), `server/web/app.js`.
-- **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: `#session`, `#view/NAME` and `#app/NAME`. Dialogs are no step of Back. `server/web/app.js` (`placeNow`).
+- **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: the same order after a `#`, without an app. Dialogs are no step of Back. `roam/address.blood`, `server/web/app.js` (`placeNow`).
 - **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: nothing.
 - **D6.** Pi: texts in catalogs. We: English in the code.
 - **D7.** Pi: every part draws with Elanor's names for colors, type and room. We: the same, with Studio's values and names, as far as Studio's CSS asks for them. `plugins/frame/page/style.blood`.
@@ -730,7 +732,7 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [ ] Stop puts what was queued back in the box
 - [ ] Shorten by hand, with `/compact`
 - [ ] How full the context is, the cache and the cost
-- [ ] A link to one message
+- [~] A link to one message works. Missing: a button that copies it
 - [x] A plugin's own kind of entry
 
 ### pi.translations · left out
@@ -869,7 +871,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 Each stage needs the one before it.
 
-**1. The base.** No new plugins yet.
+**1. The base.** Done.
 1. Who asks, and the lowest role of each method (A6, A7)
 2. What is stored of a message and an answer (B2)
 3. Several conversations in a session (B1), with room for branches

@@ -3,12 +3,19 @@ namespace plugin
 
 pub struct Refused { message: str }
 
-/// Names become folders and Blood package names, so only lowercase letters are allowed.
+/// Names become folders and parts of addresses: words of lowercase letters and digits, with dashes in them and dots between, as "notes" or "acme.reading-list".
+/// Someone who shares plugins begins them with a name of their own. A few names mean something else in an address.
 pub fn is_name(name: str) -> bool {
-    if name.is_empty() || name.len() > 40 { return false }
-    for b in std.bytes.of_str(name) { if b < 'a' || b > 'z' { return false } }
+    if name.is_empty() || name.len() > 40 || name == "roam" || name == "item" || name == "access" { return false }
+    for part in name.split(".") { for word in part.split("-") {
+        if word.is_empty() || word.byte(0) < 'a' { return false }
+        for b in std.bytes.of_str(word) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { return false } }
+    } }
     true
 }
+
+/// The same name in Blood's code, which has no dashes: "acme.reading-list" has the namespaces `acme.reading_list.page` and `acme.reading_list.server`.
+pub fn code_name(name: str) -> str { name.replace("-", "_") }
 
 /// Runs a program with `input` as its stdin and waits for it, but not longer than `seconds`.
 pub fn call(program: str, cwd: str, args: [str], input: [u8], seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
@@ -30,5 +37,6 @@ priv fn blood_program() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys
 }
 
 test "names can't leave the plugins folder" {
-    assert is_name("kanban") && !is_name("..") && !is_name("a/b") && !is_name("") && !is_name("A")
+    for good in ["kanban", "acme.reading-list", "a2"] { assert is_name(good) }
+    for bad in ["", "..", "a/b", "A", "a..b", "-a", "a-", ".a", "2a", "a b", "a@1", "a_b", "roam"] { assert !is_name(bad) }
 }
