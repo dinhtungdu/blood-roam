@@ -5,11 +5,11 @@ namespace server
 struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
-struct NewSession { cwd: str = "", project: str = "" }
+struct NewSession { cwd: str = "", project: str = "", on: str = "" }
 
-/// A session as the page gets it, with the role of whoever asks.
+/// A session as the page gets it, with the role of whoever asks. `on` is the name of the other computer it works on.
 @derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str }
+struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str, on: str }
 
 @derive(std.Json)
 struct Say { text: str }
@@ -85,8 +85,8 @@ priv fn picture(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
     file("$dir/images/$name", kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
 }
 
-/// Any file of this computer, to look at or to download. The sandbox keeps a program in it from running as Roam.
-priv fn raw(path: str) -> http.Response needs { std.sys.Fs } {
+/// Any file of a computer, to look at or to download. The sandbox keeps a program in it from running as Roam.
+priv fn raw(data: str, on: Option<host.Computer>, path: str) -> http.Response needs { std.sys.Fs, std.sys.Process } {
     let end = std.text.lower(std.path.extension(path) ?? "")
     let kind = match end {
         "png" | "gif" | "webp" | "avif" => "image/$end"
@@ -94,7 +94,14 @@ priv fn raw(path: str) -> http.Response needs { std.sys.Fs } {
         "svg" => "image/svg+xml"
         _ => "application/octet-stream"
     }
-    let out = file(path, kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
+    let found = match on {
+        .Some(c) => {
+            let bytes = host.read_there(data, c, path) catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
+            http.Response.bytes(200, bytes).with_content_type(kind).with_header("Cache-Control", "no-cache")
+        }
+        .None => file(path, kind)
+    }
+    let out = found.with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
     if kind == "application/octet-stream" { out.with_header("Content-Disposition", "attachment") } else { out }
 }
 
@@ -138,7 +145,9 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         a.need(places_of(setup.data, a.book, at), people.EDITOR)?
         let path = "/"
         std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
-        return raw(path)
+        let far = host.session_in(setup.data, at).map({ move s => s.on }) ?? ""
+        let on = try { host.computer_in(setup.data, far)? } catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
+        return raw(setup.data, on, path)
     }
     if req.route_id == VERSION { return http.Response.text(200, setup.home.clone()) }
     if req.route_id == PAGE_PLUGINS { return http.Response.json(200, plugin.page_plugins(setup.data, setup.home, true)?) }
@@ -163,10 +172,13 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     if req.route_id == SESSIONS {
         let out: Vec<Seen> = []
+        let computers = host.computers_in(setup.data)
         for s in host.sessions_in(setup.data)? {
             let role = a.role(host.places_in(setup.data, s.id))
             if role == people.NONE { continue }
-            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: role_name(role) })
+            let on = if s.on.is_empty() { "" } else { "a removed computer" }
+            for c in computers { if c.id == s.on { on = c.name.clone() } }
+            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: role_name(role), on })
         }
         return http.Response.json(200, out)
     }
@@ -177,11 +189,21 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
-        a.need(places_of(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" }), people.EDITOR)?
-        let cwd = if asked.cwd.is_empty() { std.sys.Env.var("HOME") ?? "/" } else { asked.cwd.clone() }
-        if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
+        let places = places_of(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" })
+        a.need(places, people.EDITOR)?
+        let on = try { host.computer_in(setup.data, asked.on)? } catch { host.Refused { message } => return http.Response.text(400, message.clone()) }
+        let cwd = asked.cwd.clone()
+        if on is .Some(c) {
+            if !places.contains(c.at) { return http.Response.text(400, "${c.name} isn't for sessions there.") }
+            // Its full name, as the computer itself writes it. Without one, the home folder.
+            let words = ["bash", "-c", "cd -- \"$${1:-$$HOME}\" && pwd", "roam", cwd.clone()]
+            cwd = try { host.run_there(setup.data, c, words, 20)?.trim().clone() } catch { host.Refused { message } => return http.Response.text(400, if message.contains("No such file") { "that folder does not exist on ${c.name}" } else { message.clone() }) }
+        } else {
+            if cwd.is_empty() { cwd = std.sys.Env.var("HOME") ?? "/" }
+            if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
+        }
         let last = last_choice(setup.data)
-        let made = host.begin_in(setup.data, host.Begin { text: "", cwd, model: last.model.clone(), level: last.level.clone(), project: asked.project.clone(), by: a.id.clone() })?
+        let made = host.begin_in(setup.data, host.Begin { text: "", cwd, model: last.model.clone(), level: last.level.clone(), project: asked.project.clone(), by: a.id.clone(), on: asked.on.clone() })?
         give_to_maker(setup.data, made.id, a.id)?
         return http.Response.json(201, made)
     }
@@ -255,26 +277,39 @@ priv fn let_in(setup: Setup, req: http.Request, j: Option<Joining>) -> http.Resp
     }
 }
 
-/// Runs what can be slow on other threads: plugins, and asking providers. The rest of the server goes on meanwhile.
-layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } {
+/// The answer, or what went wrong.
+priv fn reply(setup: Setup, a: Asker, mut req: http.Request) -> http.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    try { .Reply(answer(setup, a, mut req)?) } catch {
+        std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
+        std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
+        http.Answered { answer } => .Reply(answer.clone())
+        people.Refused { message } => .Reply(http.Response.text(400, message.clone()))
+        std.os.Errno { .. } => .Reply(http.Response.text(500, "This computer gave no random numbers."))
+    }
+}
+
+/// Runs what can be slow on other threads: plugins, other computers, and asking providers. The rest of the server goes on meanwhile.
+layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
+        if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
+        let data = setup.data.clone()
         if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
-            let a = try { who(req, data, token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+            let a = try { who(req, data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+            if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
             let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
             // Plugins reach files and terminals, and keys are everybody's.
             let lowest = if meta.route_id == ASK { people.EDITOR } else { people.ADMIN }
             if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
-                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)) }, 60)?)).with_content_type("application/json") } catch {
+                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)), role_in_all: role_name(a.role([people.ROOT.clone()])), session: if host.is_id(places[0]) { places[0].clone() } else { "" } }, 60)?)).with_content_type("application/json") } catch {
                     host.Refused { message } => http.Response.text(400, message.clone())
                     std.Malformed { .. } => http.Response.text(400, "that is not text")
                 }
                 return .Reply(asked.with_header("Cache-Control", "no-store"))
             }
             let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
-            let out = plugin.call(keys, data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
+            let out = plugin.call("${setup.home}/bin/keys", data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
             if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
             return .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
         }
@@ -298,7 +333,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Get, "/safe/app.js", SAFE_SCRIPT)?
         b.add(.Get, "/safe/core.js", SAFE_CORE)?
         b.add(.Get, "/api/version", VERSION)?
-        b.add(.Get, "/api/raw/*path", RAW)?
+        b.add_with_plan(.Get, "/api/raw/*path", RAW, http.BodyPlan.Worker {})?
         b.add(.Get, "/app.js", SCRIPT)?
         b.add(.Get, "/core.js", CORE)?
         b.add(.Get, "/api/page", PAGE_PLUGINS)?
@@ -308,7 +343,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Post, "/api/broke", BROKE)?
         b.add(.Post, "/api/drawn", DRAWN)?
         b.add(.Get, "/api/sessions", SESSIONS)?
-        b.add(.Post, "/api/sessions", NEW)?
+        b.add_with_plan(.Post, "/api/sessions", NEW, http.BodyPlan.Worker {})?
         b.add(.Get, "/api/sessions/{id}/log/{from}", LOG)?
         b.add(.Get, "/api/sessions/{id}/images/{name}", PICTURE)?
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
@@ -350,13 +385,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
             let _ = http.SseHub.subscribe(meta.conn_id, "changes")
             return .Sse { head: http.ResponseHead.sse() }
         }
-        try { .Reply(answer(setup, a, mut req)?) } catch {
-            std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
-            std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
-            http.Answered { answer } => .Reply(answer.clone())
-            people.Refused { message } => .Reply(http.Response.text(400, message.clone()))
-            std.os.Errno { .. } => .Reply(http.Response.text(500, "This computer gave no random numbers."))
-        }
+        reply(setup, a, mut req)
     }
 }
 
@@ -424,7 +453,7 @@ pub fn main() -> u8 {
             let home = root.clone()
             let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", shipped: std.sys.Env.arg(1) ?? root.clone() }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
-            provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(data, setup.host, setup.token, "$root/bin/keys"), std.tasks.PoolTasks } {
+            provide { http.SseHub.Memory(http.SseHubConfig {}), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
                 let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500 })?

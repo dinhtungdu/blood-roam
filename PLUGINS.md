@@ -126,7 +126,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `sidebar` | the sidebar | `sidebar/sidebar` |
 | `sidebar.header` | its top | `keys/keys`, `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
-| `sidebar.foot` | its end | `people/you` |
+| `sidebar.foot` | its end | `computers/link` (50), `people/you` (100) |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300) |
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane` |
 | `chat` | the main side of a session | `chat/chat` |
@@ -152,7 +152,7 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
 `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
-A file of this computer is at `/api/raw/PATH`, for an `<img>` or a download. `roam.address(path)` makes a path fit for an address.
+A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the computer that session works on. `roam.address(path)` makes a path fit for an address.
 
 `NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes.
 
@@ -166,7 +166,7 @@ A file of this computer is at `/api/raw/PATH`, for an `<img>` or a download. `ro
 | `NAME/METHOD` | anything: it goes to the server side of the plugin NAME |
 | `roam/say` | `session`, `text`: sends a message |
 | `roam/stop` | `session` |
-| `roam/new` | `cwd`, `project`: makes a session and opens it. The answer has its `id` |
+| `roam/new` | `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `session`, `model` ("provider/model"), `level` |
 | `roam/go` | `to`: what comes after `#` in the address |
@@ -180,7 +180,7 @@ Several people can use one Roam. Each has a role in all of Roam, in a project or
 and `admin` also decides who gets in. `session.role` says what the person may do in the session on screen, and `me.role` in all of Roam. Leave out what they can't use: `roam.may(s.role, "editor")`.
 The server checks every request, so forgetting it only shows a button that gets refused.
 
-A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id and `c.role` their role there. Both are empty when an agent, another plugin or a command asks.
+A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id, `c.role` their role there and `c.role_in_all` the one in all of Roam, for what isn't about one session. They are empty when an agent, another plugin or a command asks.
 Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.person`.
 
 ## The server side
@@ -275,6 +275,16 @@ A job is work that goes on after the call that started it: an import, a download
 
 A safe job that was cut off by a crash or new code runs again, and `j.state` is the progress it kept last, so go on from there. One that isn't safe goes to `finish` as `cut off`.
 After five crashes without progress it is given up. A `finish` that fails is tried again, so doing it twice must do no harm: with tables, write `e.id` in the same transaction as the result.
+
+### Other computers
+
+A session can work on another computer, which Roam reaches over SSH. `s.on` has its name on the page. The server side always runs here, so one that reads files or runs commands for a session must go there itself:
+
+- `host.computer(c)?` says which computer a call is about, or none for this one. It says no when agents may not work there, or when it was removed.
+- `host.command("../..", on, cwd, ["git", "status"])?` makes a command for either, to run with `std.sys.Process.run_status`. The words are never read by a shell. Stopping it, or its timeout, ends it there too.
+- `host.run_there("../..", computer, words, seconds)?` runs one there and answers what it printed. `host.read_there` and `host.write_there` move whole files.
+
+`plugins/files/server` and `plugins/changes/server` show all of it. The agent's own tools `read`, `write`, `edit` and `bash` do this by themselves.
 
 ### What it adds to the agent
 

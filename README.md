@@ -5,8 +5,8 @@
     ./build.sh
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
-It needs `clang` 16 or newer, `curl`, `git`, `ps`, `setsid` and `pkill`, so Linux only for now. It prints a sign-in link.
-The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh` and `test/roam.sh` test the built programs without a key.
+It needs `clang` 16 or newer, `curl`, `git`, `ps`, `setsid` and `pkill`, so Linux only for now. For other computers it needs `ssh`, and they need Bash and the GNU tools. It prints a sign-in link.
+The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh`, `test/computers.sh` (which needs `sshd`) and `test/roam.sh` test the built programs without a key.
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
   does not come up gives way to the one before it.
@@ -44,14 +44,15 @@ Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest
 | prompt (AGENTS.md, skills, templates) | no |
 | files | part: folders, text, Markdown and pictures next to the chat, which follow changes, and downloads. Missing: uploads, `@` mentions, sound, video and PDF |
 | git, vcs | part: what isn't committed, the branch's commits and their diffs, and comments on lines that go to the agent together. Missing: spans of commits, old and new side by side, colored code, comments the agent leaves or answers |
-| terminals | part: terminals next to the chat that outlive restarts and crashes of Roam, which the person and the agent both use, with a row of keys on a phone. Missing: mouse clicks in programs, terminals of other computers |
-| ports, ssh, shell-env, secrets | no |
+| terminals | part: terminals next to the chat that outlive restarts and crashes of Roam, which the person and the agent both use, with a row of keys on a phone. Missing: mouse clicks in programs |
+| ssh | part: a session can work on another computer, with its commands, files, Git and terminals there. Host keys are only trusted by a person, and agents can be kept off a computer. Roam signs in with its own key or with your SSH setup. Missing: passwords and pasted keys, moving a session to another computer |
+| ports, shell-env, secrets | no |
 | model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
 | subagents, agent-to-agent | no plugin of its own, but a plugin can start sessions that belong to another one and wait for them, so the agent can build it |
 | context, mentions, search, mcp, debug, docs | no |
 | things: people, groups, roles, invites | part: roles in all of Roam, a project or a session, with Pi Roam's rules, groups, private sessions, invite links, signed-in browsers and links for another one. Missing: roles for the agents of a session, and roles on single things such as a key |
 | preferences, commands, layout, home, chrome, onboarding, translations | no |
-| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Missing: other computers. Left out on purpose: plugins from npm, and versions of what one plugin gives another |
+| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Left out on purpose: plugins from npm, and versions of what one plugin gives another |
 | the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. A conversation that gets too long for the model is summed up by it, and the page keeps all of it. A plugin can write that summary instead, or refuse. Missing: branches of one conversation, and shortening one by hand |
 | canvas, markdown-documents, html-widgets | no |
 | auth, radius, public-address, host-bridge, backup | no |

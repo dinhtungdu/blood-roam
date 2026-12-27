@@ -368,6 +368,14 @@ export function createPage(root, { call, need, report, saved }) {
     },
     // The data in use whose name starts like this.
     names: (start) => [...asked].filter((name) => name.startsWith(start)),
+    // Drops what was asked with an argument, such as a folder.
+    forgetPlaces() {
+      for (const name of asked) {
+        if (name.split("/").length < 3) continue
+        asked.delete(name)
+        delete data[name]
+      }
+    },
     forget(start) {
       for (const name of Object.keys(data)) if (name.startsWith(start)) delete data[name]
     },

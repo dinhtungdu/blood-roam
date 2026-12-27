@@ -48,7 +48,7 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on }
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -160,6 +160,7 @@ function show() {
   const known = place.kind === "session" ? sessions.find((s) => s.id === place.name) : null
   if (current?.id !== known?.id) {
     page.forget("item/")
+    page.forgetPlaces() // the same path can be on another computer
     current = known ? { ...known, at: 0, next: 1, items: [], calls: new Map(), model: "", level: "", busy: false } : null
   } else if (current) Object.assign(current, known)
   document.title = known?.title ?? "Roam"
@@ -235,8 +236,8 @@ const ACTIONS = {
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
   stop: ({ session }) => ask(`/api/sessions/${session}/stop`),
   choose: ({ session, model, level }) => ask(`/api/sessions/${session}/model`, { model, level }),
-  async new({ cwd, project }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "" })
+  async new({ cwd, project, on }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "", on: on ?? "" })
     if (!made.ok) return made
     await refresh()
     location.hash = made.answer.id

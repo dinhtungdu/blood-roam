@@ -18,6 +18,8 @@ pub struct Session {
     /// The project it is in, and the id of the person who made it. Both can be empty.
     @std.Json(omit_empty: true) pub project: str = ""
     @std.Json(omit_empty: true) pub by: str = ""
+    /// The id of the computer it works on. Empty for the one Roam runs on.
+    @std.Json(omit_empty: true) pub on: str = ""
 }
 
 /// For `begin_session`. `text` is the first message. Without a `cwd` or `model` it gets the parent's.
@@ -34,6 +36,7 @@ pub struct Begin {
     pub level: str = ""
     pub project: str = ""
     pub by: str = ""
+    pub on: str = ""
 }
 
 /// How a session is doing. `how` is new, working, waiting, done, failed or stopped. `text` is its last reply, or what went wrong.
@@ -134,7 +137,7 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
         let at = now_ms()
         while std.sys.Fs.exists(session_dir(root, "$at"))? { at += 1 }
         let title = if b.title.is_empty() { title_of(b.text) } else { b.title.clone() }
-        let s = Session { id: "$at", title, cwd: b.cwd.clone(), created: at, parent: b.parent.clone(), call: b.call.clone(), key: b.key.clone(), project: b.project.clone(), by: b.by.clone() }
+        let s = Session { id: "$at", title, cwd: b.cwd.clone(), created: at, parent: b.parent.clone(), call: b.call.clone(), key: b.key.clone(), project: b.project.clone(), by: b.by.clone(), on: b.on.clone() }
         std.sys.Fs.make_dir_all(session_dir(root, s.id))?
         log_line(root, s.id, Line { kind: "start" })?
         if !b.model.is_empty() { log_line(root, s.id, Line { kind: "model", model: b.model.clone(), text: b.level.clone() })? }
@@ -245,12 +248,13 @@ pub fn begin_session(move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } f
     if !b.parent.is_empty() {
         let parent = known(b.parent)?
         if b.cwd.is_empty() { b.cwd = parent.cwd.clone() }
+        b.on = parent.on.clone()
         if b.model.is_empty() { for l in log_of(ROOT, b.parent) { if l.kind == "model" {
             b.model = l.model.clone()
             b.level = l.text.clone()
         } } }
     }
-    if !(std.sys.Fs.exists(b.cwd) ?? false) { fail Refused { message: "a session needs a folder to work in, as cwd, or a parent" } }
+    if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail Refused { message: "a session needs a folder to work in, as cwd, or a parent" } }
     try { begin_in(ROOT, b)?.id.clone() } catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
 

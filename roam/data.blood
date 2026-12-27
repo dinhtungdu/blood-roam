@@ -30,6 +30,8 @@ pub struct Session {
     /// The project it is in, and what the person may do here: viewer, participant, editor or admin.
     pub project: str = ""
     pub role: str = ""
+    /// The name of the other computer it works on. Empty for the one Roam runs on.
+    pub on: str = ""
 }
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.

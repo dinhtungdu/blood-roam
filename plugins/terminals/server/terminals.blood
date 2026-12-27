@@ -89,7 +89,8 @@ fn windows(session: str) -> Vec<(Info, State)> needs { std.sys.Clock, std.sys.Fs
 }
 
 /// Starts a keeper of its own and waits until it listens.
-fn open(session: str, cwd: str, name: str, agent: bool, shell: str) -> Info needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { host.Refused } {
+/// A terminal on another computer is ssh in one here, so it outlives restarts of Roam in the same way.
+fn open(session: str, on: Option<host.Computer>, cwd: str, name: str, agent: bool, shell: str) -> Info needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { host.Refused } {
     let number: u64 = 1
     let mine: u64 = 0
     for pair in windows(session) {
@@ -98,9 +99,9 @@ fn open(session: str, cwd: str, name: str, agent: bool, shell: str) -> Info need
         if !name.is_empty() && pair.0.name == name { fail wrong("there is a window with that name already") }
     }
     if agent && mine >= MOST_FOR_AGENTS { fail wrong("8 of your windows are running. Close one first.") }
-    if !(std.sys.Fs.exists(cwd) ?? false) { fail wrong("there is no folder $cwd") }
+    if on.is_none() && !(std.sys.Fs.exists(cwd) ?? false) { fail wrong("there is no folder $cwd") }
     let id = "${now_ms()}"
-    let info = Info { id: id.clone(), session: session.clone(), number, name: name.clone(), cwd: cwd.clone(), agent, shell: shell.clone() }
+    let info = Info { id: id.clone(), session: session.clone(), number, name: name.clone(), cwd: cwd.clone(), agent, shell: if on.is_some() { "ssh" } else { shell.clone() }, args: if on is .Some(c) { host.shell_words("../..", c, cwd) } else { [] } }
     try {
         std.sys.Fs.write_atomic("$id.json", std.bytes.of_str(std.json.encode(info)))?
         let cmd = std.sys.command(std.sys.Process.self_path()?)
@@ -228,11 +229,12 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method.starts_with("terminal_") {
             let a = std.json.decode<Asked>(c.input) catch { std.json.Bad { .. } => fail wrong("the input does not fit this tool") }
+            let on = host.computer(c)?
             let all = windows(c.session)
             match c.method {
                 "terminal_open" => {
                     let cwd = if a.cwd.is_empty() { c.cwd.clone() } else { std.path.join(c.cwd, a.cwd) }
-                    let info = opening.with { mut _o => open(c.session, cwd, a.name, true, shell)? }
+                    let info = opening.with { mut _o => open(c.session, on, cwd, a.name, true, shell)? }
                     let _ = keeper(info.id, "ready", "", 10)?
                     let r = reading(a, "quiet", 10.0)
                     if !a.command.is_empty() { r.keys = [Press { text: a.command.clone() }, Press { key: "Enter" }] }
@@ -284,7 +286,8 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
             "keys" | "size" => keeper((std.json.decode<Which>(c.input) ?? Which { id: "" }).id, c.method, c.input, 10)?
             "open" => {
                 let o = std.json.decode<Open>(c.input) catch { std.json.Bad { .. } => fail wrong("a terminal needs a session and a folder") }
-                std.json.encode(opening.with { mut _o => open(o.session, o.cwd, "", false, shell)? })
+                let on = host.computer(host.Call { method: "", session: o.session.clone(), person: c.person.clone() })?
+                std.json.encode(opening.with { mut _o => open(o.session, on, o.cwd, "", false, shell)? })
             }
             // What closing it would end.
             "job" => {

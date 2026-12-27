@@ -10,7 +10,8 @@ namespace host
 @derive(Show)
 pub struct Refused { pub message: str }
 
-/// One question. `input` is JSON. An agent's tool call also has the folder it works in and its session.
+/// One question. `input` is JSON. An agent's tool call also has the folder it works in.
+/// `session` is the one the agent works in, or the one on screen for a call from the page.
 @derive(std.Json)
 pub struct Call {
     pub method: str
@@ -27,6 +28,8 @@ pub struct Call {
     /// For a call from the page: the id of the person, and their role where they are: viewer, participant, editor or admin.
     pub person: str = ""
     pub role: str = ""
+    /// Their role in all of Roam, which can be another one. It is none for someone who was let into less.
+    pub role_in_all: str = ""
 }
 
 @derive(std.Json)

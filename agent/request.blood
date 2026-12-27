@@ -3,13 +3,15 @@ namespace agent
 
 priv fn object(fields: str, required: str) -> str { "{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}" }
 
-pub fn tools() -> Vec<ai.Tool> {
+/// `far` is for a session that works on another computer. Its agent can then also reach the one Roam runs on.
+pub fn tools(far: bool) -> Vec<ai.Tool> {
     let text = r#"{"type":"string"}"#
+    let here = if far { ",\"at_roam\":{\"type\":\"boolean\",\"description\":\"Do it on the computer Roam runs on, in your home folder there.\"}" } else { "" }
     [
-        ai.Tool { name: "read", description: "Read a text file, or look at a PNG, JPEG, GIF or WebP picture.", schema: object("\"path\":$text", "\"path\"") },
-        ai.Tool { name: "write", description: "Write a text file, replacing it if it exists.", schema: object("\"path\":$text,\"content\":$text", "\"path\",\"content\"") },
-        ai.Tool { name: "edit", description: "Replace one exact piece of text in a file. The old text must occur exactly once.", schema: object("\"path\":$text,\"old\":$text,\"new\":$text", "\"path\",\"old\",\"new\"") },
-        ai.Tool { name: "bash", description: "Run a shell command and return its output.", schema: object("\"command\":$text", "\"command\"") },
+        ai.Tool { name: "read", description: "Read a text file, or look at a PNG, JPEG, GIF or WebP picture.", schema: object("\"path\":$text$here", "\"path\"") },
+        ai.Tool { name: "write", description: "Write a text file, replacing it if it exists.", schema: object("\"path\":$text,\"content\":$text$here", "\"path\",\"content\"") },
+        ai.Tool { name: "edit", description: "Replace one exact piece of text in a file. The old text must occur exactly once.", schema: object("\"path\":$text,\"old\":$text,\"new\":$text$here", "\"path\",\"old\",\"new\"") },
+        ai.Tool { name: "bash", description: "Run a shell command and return its output.", schema: object("\"command\":$text$here", "\"command\"") },
         ai.Tool { name: "wait", description: "Do nothing for some seconds, up to a year, and then go on: to look at something again later, or to do something at a certain time (`date` in bash says what time it is now). Nothing runs meanwhile, so a long wait costs nothing, and it outlives restarts. The person sees `reason`, a few words such as \"to look at the build again\". When they write, you are woken early.", schema: object("\"seconds\":{\"type\":\"integer\"},\"reason\":$text", "\"seconds\",\"reason\"") },
     ]
 }

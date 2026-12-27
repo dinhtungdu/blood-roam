@@ -2,7 +2,7 @@
 /// Each session has its own process, so a crash here can't take the server down.
 namespace agent
 
-struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, home: str, dir: str, cwd: str }
+struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str, home: str, dir: str, cwd: str, on: str }
 
 /// The conversation's id.
 fn Settings.session(s: Settings) -> str { std.path.file_name(s.dir) ?? "" }
@@ -142,9 +142,10 @@ priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock
     true
 }
 
-priv fn system_prompt(home: str, cwd: str) -> str {
+priv fn system_prompt(home: str, cwd: str, far: str) -> str {
+    let there = if far.is_empty() { "" } else { " on the computer $far, which Roam reaches over SSH. Your tools work there. Roam itself, its guide and its commands are on another computer: for those, call `bash`, `read`, `write` and `edit` with `at_roam: true`" }
     """
-You are the agent inside Roam, working in $cwd. Use your tools to do what the person asks, then say briefly what you did.
+You are the agent inside Roam, working in $cwd$there. Use your tools to do what the person asks, then say briefly what you did.
 
 Roam is a program that people shape into whatever they need: a notebook, a dashboard, a tracker, a game, a place to write code. You are how it changes. You can change every part of it while it runs, and also build new apps on it.
 - Everything on the page, and every app, is a plugin: small programs in the Blood language, with a page side that draws and a server side that keeps running on this computer. That is the way to nearly every change. Read `$home/PLUGINS.md` first. It lists every part, place, tool and hook.
@@ -166,7 +167,10 @@ pub fn main() -> u8 {
         }
         let log = std.path.join(args[0], "log.jsonl")
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
-        let s = Settings { models: ai.models(), system: system_prompt(home, args[1]), home: home.clone(), dir: args[0].clone(), cwd: args[1].clone() }
+        let on = host.session_in(ai.data_dir(), std.path.file_name(args[0]) ?? "").map({ move s => s.on }) ?? ""
+        let far = if on.is_empty() { "" } else { "that was removed" }
+        for c in host.computers_in(ai.data_dir()) { if c.id == on { far = c.name.clone() } }
+        let s = Settings { models: ai.models(), system: system_prompt(home, args[1], far), home: home.clone(), dir: args[0].clone(), cwd: args[1].clone(), on }
         try {
             // One agent per session at a time. A second one waits, then exits if nothing is left to answer.
             std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {

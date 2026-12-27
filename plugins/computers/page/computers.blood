@@ -1,0 +1,111 @@
+/// The page of other computers: what they are, whether their key is trusted, and how to add one.
+namespace computers.page
+
+@derive(std.Json)
+struct Computer { pub id: str, pub name: str, pub at: str, pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true, pub known: bool = false, pub shown: str = "", pub seen: str = "" }
+
+@derive(std.Json)
+struct All { pub computers: Vec<Computer> = [], pub key: str = "" }
+
+/// `said` is what came of trying the computer `about`, and `form` counts the added ones, so the form comes back empty.
+@derive(std.Json)
+struct Look { pub about: str = "", pub said: str = "", pub failed: bool = false, pub busy: bool = false, pub form: u64 = 0 }
+
+@derive(std.Json)
+struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+
+@derive(std.Json)
+struct Text { pub text: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "link", slot: "sidebar.foot", order: 50, reads: ["me", "place"] },
+        roam.Part { name: "view", slot: "view.computers", reads: ["me", "computers/list"] },
+    ] } }
+    let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
+    if me.role != "admin" { return roam.Answer { html: if a.part == "view" { "<p class=\"note center\">Only someone who manages all of Roam can add computers</p>" } else { "" } } }
+    if a.part == "link" {
+        let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/computers\"${if place.kind == "view" && place.name == "computers" { " aria-current=\"page\"" } else { "" }}>Computers</a></div>" }
+    }
+    let look = roam.from<Look>(a.state) ?? Look {}
+    if a.what == "happened" { return happened(a.happened, look) }
+    roam.Answer { html: view(roam.data<All>(a, "computers/list") ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, me, look) }
+}
+
+fn act(look: Look, to: str, about: str, move d: Act) -> roam.Answer {
+    let out = roam.state(Look { about: about.clone(), busy: true, form: look.form })
+    out.calls = [roam.Call { to: "computers/$to", args: roam.json(d), then: if to == "add" { "added" } else { "done" } }]
+    out
+}
+
+fn happened(h: roam.Happened, look: Look) -> roam.Answer {
+    let id = h.value.clone()
+    match h.name {
+        "add" => act(look, "add", "", Act {
+            name: h.fields.lookup("name") ?? "", address: (h.fields.lookup("address") ?? "").trim().clone(), user: (h.fields.lookup("user") ?? "").trim().clone()
+            port: std.num.parse_u64(h.fields.lookup("port") ?? "") ?? 0, own: (h.fields.lookup("how") ?? "") == "own", at: h.fields.lookup("at") ?? "roam"
+        })
+        "added" | "done" => {
+            // Only trying one answers with a text to show.
+            let said = if !h.ok { h.value.clone() } else if h.name == "added" { "" } else { h.answer.as_str() ?? "" }
+            roam.state(Look { about: look.about.clone(), said, failed: !h.ok, form: look.form + if h.name == "added" && h.ok { 1 } else { 0 } })
+        }
+        "look" | "test" | "remove" => act(look, h.name, id, Act { id: id.clone() })
+        "agents-on" => act(look, "agents", id, Act { id: id.clone(), on: true })
+        "agents-off" => act(look, "agents", id, Act { id: id.clone() })
+        // The value is "ID FINGERPRINT".
+        "trust" => {
+            let parts = id.split(" ")
+            if parts.len() != 2 { return roam.Answer {} }
+            act(look, "trust", parts[0], Act { id: parts[0].clone(), seen: parts[1].clone() })
+        }
+        "copy" => roam.Answer { calls: [roam.Call { to: "roam/copy", args: roam.json(Text { text: id }) }] }
+        _ => roam.Answer {}
+    }
+}
+
+fn view(all: All, me: roam.Me, look: Look) -> str {
+    let out = "<header><a class=\"button back\" href=\"#\" aria-label=\"Sessions\">‹</a><strong>Computers</strong></header><div class=\"view people\"><p class=\"note\">A chat can work on another computer over SSH: its commands, files, Git and terminals are then there. Pick the computer when you make a chat.</p>"
+    for c in all.computers {
+        let id = roam.safe(c.id)
+        let where = "${if c.user.is_empty() { "" } else { "${c.user}@" }}${c.address}${if c.port == 22 { "" } else { ":${c.port}" }}"
+        let place = "all of Roam"
+        for p in me.projects { if c.at == "project/${p.id}" { place = p.name.clone() } }
+        out.push("<section class=\"invite\" key=\"$id\"><h3>${roam.safe(c.name)}</h3><p class=\"note\">${roam.safe(where)}, for ${roam.safe(place)}, ${if c.own { "with this computer's SSH setup" } else { "with Roam's key" }}</p>")
+        if !c.seen.is_empty() {
+            let warn = if c.known && c.seen != c.shown { "<p class=\"error\">It shows another key than the one you trusted, ${roam.safe(c.shown)}. That can be an attack. Only trust it when you know why it changed.</p>" } else { "" }
+            out.push("$warn<p>Its host key is <code>${roam.safe(c.seen)}</code>. Compare it with what this says on that computer:</p><pre>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</pre><div class=\"row\"><button class=\"primary\" on-click=\"trust\" data-value=\"$id ${roam.safe(c.seen)}\">It's the same, trust it</button></div>")
+        }
+        if c.known {
+            out.push("<label class=\"check\"><input type=\"checkbox\" on-click=\"${if c.agents { "agents-off" } else { "agents-on" }}\" data-value=\"$id\"${if c.agents { " checked" } else { "" }}> Agents may work there</label>")
+        }
+        out.push("<div class=\"row\">${if c.known { "<button on-click=\"test\" data-value=\"$id\">Try it</button>" } else { "" }}<button on-click=\"look\" data-value=\"$id\">Look at its key again</button><button on-click=\"remove\" data-value=\"$id\">Remove</button></div>${said(look, c.id)}</section>")
+    }
+    let places = "<option value=\"roam\">All of Roam</option>"
+    for p in me.projects { places.push("<option value=\"project/${roam.safe(p.id)}\">Only ${roam.safe(p.name)}</option>") }
+    let own = if me.owner { "<option value=\"own\">With this computer's SSH setup</option>" } else { "" }
+    let line = "echo '${all.key}' >> ~/.ssh/authorized_keys"
+    out.push("""
+<h3>Add a computer</h3>
+<p>1. Let Roam sign in there. Run this on that computer:</p>
+<pre>${roam.safe(line)}</pre>
+<div class="row"><button on-click="copy" data-value="${roam.safe(line)}">Copy</button></div>
+<p>2. Say where it is:</p>
+<form on-submit="add" key="add${look.form}">
+<div class="three" style="grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr))"><input name="name" aria-label="Name" placeholder="Name" maxlength="100" required><input name="address" aria-label="Address" placeholder="Address" autocapitalize="none" required><input name="user" aria-label="User" placeholder="User there" autocapitalize="none"><input name="port" aria-label="Port" value="22" inputmode="numeric" required><select name="how" aria-label="How Roam signs in"><option value="key">With Roam's key</option>$own</select><select name="at" aria-label="Who may use it">$places</select></div>
+<menu><button class="primary"${if look.busy { " disabled" } else { "" }}>Add</button></menu>
+</form>${said(look, "")}</div>
+""".trim())
+    out
+}
+
+fn said(look: Look, about: str) -> str {
+    if look.about != about { return "" }
+    if look.busy { return "<p class=\"note\" role=\"status\">One moment…</p>" }
+    if look.said.is_empty() { return "" }
+    "<p class=\"${if look.failed { "error" } else { "note" }}\" role=\"status\">${roam.safe(look.said)}</p>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

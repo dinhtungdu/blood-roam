@@ -17,7 +17,7 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let safe: Vec<str> = []
     for name in SAFE { safe.push(name.clone()) }
-    let out = Added { tools: tools(), owners: std.Map.new(), safe, prompt: "", before: [], after: [], shorten: [] }
+    let out = Added { tools: tools(!s.on.is_empty()), owners: std.Map.new(), safe, prompt: "", before: [], after: [], shorten: [] }
     for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
         for t in about.tools {

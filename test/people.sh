@@ -57,6 +57,8 @@ role "$one" "$kim" editor > /dev/null
 want "$(ask "$one")" '"entries"' "an editor of a session has files there"
 want "$(ask "$two")" "nothing here" "but not from another one"
 want "$(ask roam)" "nothing here" "or from everywhere"
+role "$one" "$kim" admin > /dev/null
+want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d '{"name":"x","address":"x"}' $url/api/ask/computers/add)" "manages all of Roam" "managing one session is not managing Roam"
 
 # Projects, and a private session in one.
 project=$(as owner POST /api/people/project '{"name":"Shop"}' | jq -r .)

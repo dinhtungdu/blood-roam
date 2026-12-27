@@ -46,7 +46,7 @@ fn chat(s: roam.Session, items: [roam.ItemLine], sessions: [roam.Session]) -> st
         log.push(roam.slot_from(names, i.key, "item/${i.key}"))
     }
     """
-<header>$back<strong class="title">${roam.safe(s.title)}</strong><span class="cwd">${roam.safe(s.cwd)}</span><span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
+<header>$back<strong class="title">${roam.safe(s.title)}</strong>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}<span class="cwd">${roam.safe(s.cwd)}</span><span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
 <div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div>
 ${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}
 """.trim()

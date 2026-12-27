@@ -1,0 +1,167 @@
+/// The other computers of this Roam: adding one, trusting its host key, and trying whether it can be reached.
+/// `host/computers.blood` does the work on them, from the list that this keeps.
+namespace computers.server
+
+/// `known` says that a person trusted its host key, `shown` is that key's fingerprint, and `seen` one that waits for a yes.
+/// Someone who doesn't manage all of Roam only gets `id`, `name` and `at`.
+@derive(std.Json)
+struct Listed { pub id: str, pub name: str, pub at: str, pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true, pub known: bool = false, pub shown: str = "", pub seen: str = "" }
+
+/// `key` is the line that lets this Roam sign in on another computer.
+@derive(std.Json)
+struct All { pub computers: Vec<Listed> = [], pub key: str = "" }
+
+@derive(std.Json)
+struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+
+const ROOT: str = "../.."
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn save(all: Vec<host.Computer>) needs { std.sys.Fs } fails { host.Refused } { host.save("computers", all)? }
+
+/// The words go to ssh, so nothing that it could read as an option gets through.
+fn is_word(text: str) -> bool {
+    if text.is_empty() || text.len() > 200 || text.starts_with("-") { return false }
+    for b in std.bytes.of_str(text) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_' || b == ':') { return false } }
+    true
+}
+
+fn print_of(file: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if !(std.sys.Fs.exists(file) ?? false) { return "" }
+    let cmd = std.sys.command("ssh-keygen")
+    for a in ["-l", "-f", file.clone()] { std.sys.arg(mut cmd, a) }
+    // "256 SHA256:… roam-1 (ED25519)"
+    let said = (try std.sys.Process.run_status(cmd)).ok().map({ move o => o.stdout.clone() }) ?? ""
+    said.split(" ").get_cloned(1) ?? ""
+}
+
+/// Roam's own key, made when it is first needed.
+fn public_key() -> str needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    if !(std.sys.Fs.exists("key.pub") ?? false) {
+        let cmd = std.sys.command("ssh-keygen")
+        for a in ["-q", "-t", "ed25519", "-N", "", "-C", "roam", "-f", "key"] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail no("ssh-keygen could not be started. Is SSH installed here?") }
+    }
+    (std.sys.Fs.read_text("key.pub") ?? fail no("Roam's key could not be made.")).trim().clone()
+}
+
+/// Asks a computer for its host key, without signing in. It is kept aside until a person says yes to it.
+fn look(c: host.Computer) needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let aside = "known-${c.id}.new"
+    std.sys.Fs.remove(aside) ?? ()
+    let cmd = std.sys.command("ssh")
+    // The first value of an option counts.
+    for a in ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=$aside", "-o", "PreferredAuthentications=none", "-S", "none"] { std.sys.arg(mut cmd, a) }
+    for a in host.ssh_options(ROOT, c) { std.sys.arg(mut cmd, a) }
+    for a in ["--", c.address.clone(), "true"] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail no("ssh could not be started. Is it installed here?") }
+    if !(std.sys.Fs.exists(aside) ?? false) { fail no(host.why_not(out.stderr)) }
+}
+
+fn list(all: Vec<host.Computer>, manages: bool) -> All needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let out = All {}
+    for c in all {
+        let one = Listed { id: c.id.clone(), name: c.name.clone(), at: c.at.clone() }
+        if manages {
+            one.address = c.address.clone()
+            one.user = c.user.clone()
+            one.port = c.port
+            one.own = c.own
+            one.agents = c.agents
+            one.shown = print_of("known-${c.id}")
+            one.known = !one.shown.is_empty()
+            one.seen = print_of("known-${c.id}.new")
+        }
+        out.computers.push(one)
+    }
+    if manages { out.key = public_key()? }
+    out
+}
+
+fn find(all: Vec<host.Computer>, id: str) -> host.Computer fails { host.Refused } {
+    for c in all { if c.id == id { return c.clone() } }
+    fail no("That computer isn't in the list any more.")
+}
+
+fn next_id(all: Vec<host.Computer>) -> str needs { std.sys.Clock } {
+    // Never one that was used before, because a session may still name it.
+    "${std.sys.Clock.wall().ns / 1_000_000}"
+}
+
+fn change(mut all: Vec<host.Computer>, c: host.Call, d: Act) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    if c.method == "add" {
+        if d.name.trim().is_empty() || d.name.len() > 100 { fail no("Give the computer a name.") }
+        if !is_word(d.address) { fail no("That isn't an address, such as box.example.com or 192.168.1.20.") }
+        if !d.user.is_empty() && !is_word(d.user) { fail no("That isn't a user's name.") }
+        if d.port == 0 || d.port > 65535 { fail no("A port is a number from 1 to 65535.") }
+        if d.own && !c.person.is_empty() && c.person != "1" { fail no("Only the owner of this computer can use its SSH setup.") }
+        let new = host.Computer { id: next_id(all), name: d.name.trim().clone(), address: d.address.clone(), user: d.user.clone(), port: d.port, own: d.own, at: d.at.clone() }
+        // One that can't be reached isn't kept.
+        look(new)?
+        all.push(new.clone())
+        save(all)?
+        return std.json.encode(new.id)
+    }
+    let one = find(all, d.id)?
+    let known = "known-${one.id}"
+    match c.method {
+        "look" => look(one)?
+        "trust" => {
+            // The one the person compared, not one that came after it.
+            if d.seen.is_empty() || print_of("$known.new") != d.seen { fail no("The key changed since you looked. Look again.") }
+            std.sys.Fs.rename("$known.new", known) catch { std.sys.IoError { kind, path } => fail no("$kind: $path") }
+            host.disconnect(ROOT, one.id)
+        }
+        "agents" => {
+            let i: u64 = 0
+            while i < all.len() {
+                if all[i].id == d.id { all[i].agents = d.on }
+                i += 1
+            }
+            save(all)?
+        }
+        "remove" => {
+            all.retain { x => x.id != d.id }
+            save(all)?
+            host.disconnect(ROOT, one.id)
+            for file in [known.clone(), "$known.new"] { std.sys.Fs.remove(file) ?? () }
+        }
+        _ => fail no("there is no ${c.method}")
+    }
+    "null"
+}
+
+fn open_list() -> std.sync.Mutex<Vec<host.Computer>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("computers", [])? }
+
+layer Computers: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let all: std.sync.Mutex<Vec<host.Computer>> = open_list()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        // A command on this computer has no person.
+        let manages = c.person.is_empty() || c.role_in_all == "admin"
+        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, manages)?) }
+        if !manages { fail no("Only someone who manages all of Roam can do that.") }
+        let d = std.json.decode<Act>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
+        if c.method == "test" {
+            let one = find(all.with { mut a => a.clone() }, d.id)?
+            host.disconnect(ROOT, one.id)
+            let began = std.sys.Clock.wall().ns
+            let said = host.run_there(ROOT, one, ["uname", "-sm"], 20)?
+            return std.json.encode("It works: ${said.trim()}, connected in ${(std.sys.Clock.wall().ns - began) / 1_000_000} ms.")
+        }
+        all.with { mut a => change(mut a, c, d)? }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Computers } { host.serve()? } }? }
+}
+
+test "an address can't become an option of ssh" {
+    assert is_word("box.example.com") && is_word("192.168.1.20") && is_word("fe80::1")
+    assert !is_word("-oProxyCommand=x") && !is_word("a b") && !is_word("") && !is_word("a;b") && !is_word("u@h")
+}

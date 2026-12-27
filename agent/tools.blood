@@ -19,26 +19,36 @@ priv fn field(input: str, name: str) -> str fails { ToolFailed } {
     }
 }
 
-priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { ToolFailed } {
-    try { std.sys.Fs.read_text(path)? } catch {
+/// Where a tool works: this computer when `on` is none.
+struct Spot { root: str, on: Option<host.Computer>, cwd: str }
+
+priv fn read_file(at: Spot, path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    try {
+        if at.on is .Some(c) { return std.bytes.to_str(host.read_there(at.root, c, path)?.view_of())?.clone() }
+        std.sys.Fs.read_text(path)?
+    } catch {
         std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" }
         std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
+        host.Refused { message } => fail ToolFailed { message }
     }
 }
 
-priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { ToolFailed } {
-    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+priv fn write_file(at: Spot, path: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    try {
+        if at.on is .Some(c) { return host.write_there(at.root, c, path, std.bytes.of_str(text))? }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch {
         std.sys.IoError { .. } => fail ToolFailed { message: "could not write $path" }
+        host.Refused { message } => fail ToolFailed { message }
     }
 }
 
-pub fn run_tool(cwd: str, name: str, input: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+pub fn run_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     if name == "bash" {
-        let cmd = std.sys.command("bash")
-        std.sys.arg(mut cmd, "-c")
         // The agent works on plugins with these, and a server started at boot may not have them in its PATH.
-        std.sys.arg(mut cmd, "export PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n${field(input, "command")?}")
-        std.sys.in_dir(mut cmd, cwd)
+        let paths = if at.on.is_none() { "export PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n" } else { "" }
+        let script = "$paths${field(input, "command")?}"
+        let cmd = host.command(at.root, at.on, at.cwd, ["bash", "-c", script]) catch { host.Refused { message } => fail ToolFailed { message } }
         std.sys.timeout(mut cmd, BASH_TIMEOUT_NS)
         let out = std.sys.Process.run_status(cmd) catch {
             std.sys.IoError { .. } => fail ToolFailed { message: "could not start bash" }
@@ -48,22 +58,33 @@ pub fn run_tool(cwd: str, name: str, input: str) -> str needs { std.sys.Fs, std.
         if out.status is std.sys.Exit.Code { code: 0 } { return text }
         fail ToolFailed { message: "$text\ncommand failed: ${out.status}" }
     }
-    let path = std.path.join(cwd, field(input, "path")?)
-    if name == "read" { return tail(read_file(path)?) }
+    let path = std.path.join(at.cwd, field(input, "path")?)
+    if name == "read" { return tail(read_file(at, path)?) }
     if name == "write" {
-        write_file(path, field(input, "content")?)?
+        write_file(at, path, field(input, "content")?)?
         return "wrote $path"
     }
     if name == "edit" {
         let old = field(input, "old")?
-        let text = read_file(path)?
+        let text = read_file(at, path)?
         if old.is_empty() { fail ToolFailed { message: "the old text is empty" } }
         let parts = text.split(old)
         if parts.len() != 2 { fail ToolFailed { message: "the old text occurs ${parts.len() - 1} times, not once" } }
-        write_file(path, "${parts[0]}${field(input, "new")?}${parts[1]}")?
+        write_file(at, path, "${parts[0]}${field(input, "new")?}${parts[1]}")?
         return "edited $path"
     }
     fail ToolFailed { message: "no such tool: $name" }
+}
+
+/// Where this call works. Looked up each time, so a computer that agents may no longer use stops them at the next call.
+priv fn spot(s: Settings, input: str) -> Spot needs { std.sys.Env, std.sys.Fs } fails { ToolFailed } {
+    let root = ai.data_dir()
+    if s.on.is_empty() { return Spot { root, on: .None, cwd: s.cwd.clone() } }
+    let at_roam = (try std.json.Value.parse(input)).ok().map({ move v => (v.get("at_roam") ?? std.json.Value.Null).as_bool() ?? false }) ?? false
+    if at_roam { return Spot { root, on: .None, cwd: std.sys.Env.var("HOME") ?? "/" } }
+    let on = host.computer_in(root, s.on) catch { host.Refused { message } => fail ToolFailed { message } }
+    if on is .Some(c) { host.may_agents(c) catch { host.Refused { message } => fail ToolFailed { message } } }
+    Spot { root, on, cwd: s.cwd.clone() }
 }
 
 /// Runs any tool. The answer still lacks the call it belongs to. `owners` says which tools are a plugin's, and `o` why it goes on when it waited.
@@ -80,22 +101,37 @@ priv fn call_tool(s: Settings, owners: std.Map<str, str>, name: str, input: str,
         let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }
         return wait_tool(a, o)?
     }
+    let at = spot(s, input)?
     if name == "read" {
-        let path = std.path.join(s.cwd, field(input, "path")?)
+        let path = std.path.join(at.cwd, field(input, "path")?)
         try {
-            if ai.picture(path)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.dir, "read", b)?] } }
-        } catch { ai.CallFailed { message } => fail ToolFailed { message } }
+            let file = path.clone()
+            if at.on is .Some(c) {
+                // Its first bytes would do to tell what it is, but then a picture would be fetched twice.
+                file = std.path.join(s.dir, "fetched")
+                std.sys.Fs.write_atomic(file, host.read_there(at.root, c, path)?.view_of())?
+            }
+            defer if file != path { std.sys.Fs.remove(file) ?? () }
+            if ai.picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.dir, "read", b)?] } }
+            if file != path { return Event { kind: "result", text: tail(std.sys.Fs.read_text(file)?) } }
+        } catch {
+            ai.CallFailed { message } => fail ToolFailed { message: message.replace(std.path.join(s.dir, "fetched"), path) }
+            host.Refused { message } => fail ToolFailed { message }
+            std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" }
+            std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
+        }
     }
-    Event { kind: "result", text: run_tool(s.cwd, name, input)? }
+    Event { kind: "result", text: run_tool(at, name, input)? }
 }
 
 test "edit refuses text that occurs twice" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/w")?
         std.sys.write_text("/w/a", "x y x")?
-        let refused = try { run_tool("/w", "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
+        let w = Spot { root: "/", on: .None, cwd: "/w" }
+        let refused = try { run_tool(w, "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
         assert refused == "the old text occurs 2 times, not once"
-        assert run_tool("/w", "edit", r#"{"path":"a","old":"y","new":"z"}"#)? == "edited /w/a"
+        assert run_tool(w, "edit", r#"{"path":"a","old":"y","new":"z"}"#)? == "edited /w/a"
         assert std.sys.Fs.read_text("/w/a")? == "x z x"
     }
 }

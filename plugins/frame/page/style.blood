@@ -55,9 +55,13 @@ h3 { font-size: 15px; font-weight: 600; margin: 22px 0 6px }
 .check { display: flex; gap: 10px; align-items: center }
 .invite { padding: 4px 0 12px; border-bottom: 1px solid var(--line) }
 .invite p { margin: 8px 0 0; overflow-wrap: anywhere }
-.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-top: 8px }
+.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 8px }
 .three select, .people select { min-width: 0 }
 .group { padding: 8px 0; border-bottom: 1px solid var(--line) }
+.invite h3 { margin-top: 14px }
+.people pre { overflow-wrap: anywhere }
+.on { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px }
+code { overflow-wrap: anywhere }
 .thinking { margin: 6px 0 0; padding-left: 12px; border-left: 2px solid var(--line); color: var(--quiet); font-size: 14px }
 .error { color: var(--bad) }
 .note { color: var(--quiet); font-size: 13px }

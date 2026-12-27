@@ -1,0 +1,181 @@
+/// Other computers a session can work on, over SSH. Roam's server, its agents and plugins stay here: only commands and files go there.
+///
+/// The plugin `computers` keeps the list in its folder, with a host key for each that a person trusted. All programs share
+/// one connection to each computer, `run/ssh-ID`, which ends after ten minutes without use. The other side needs bash.
+namespace host
+
+/// `at` is the place it can be used in: "roam" or "project/ID". With `own`, it is reached with the SSH setup of the person who runs Roam,
+/// otherwise with Roam's own key. `agents` says whether agents may work there too.
+@derive(std.Json)
+pub struct Computer { pub id: str, pub name: str, pub address: str, pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub agents: bool = true }
+
+pub fn computers_in(root: str) -> Vec<Computer> needs { std.sys.Fs } {
+    std.json.decode<Vec<Computer>>(std.sys.Fs.read_text("$root/plugin-data/computers/computers.json") ?? "[]") ?? []
+}
+
+/// The computer with this id, or none for the one Roam runs on, whose id is empty.
+/// One that was removed is refused, so its work never lands on this computer by mistake.
+pub fn computer_in(root: str, id: str) -> Option<Computer> needs { std.sys.Fs } fails { Refused } {
+    if id.is_empty() { return .None }
+    for c in computers_in(root) { if c.id == id { return .Some(c.clone()) } }
+    fail Refused { message: "The computer this session works on was removed from Roam." }
+}
+
+pub fn may_agents(c: Computer) fails { Refused } { if !c.agents { fail Refused { message: "Agents may not work on the computer ${c.name}. A person can change that under Computers." } } }
+
+/// For a plugin: the computer that a call is about, by its session. None is the one Roam runs on.
+pub fn computer(c: Call) -> Option<Computer> needs { std.sys.Fs } fails { Refused } {
+    let s = session_in(ROOT, c.session) ?? return .None
+    let out = computer_in(ROOT, s.on)?
+    // Only a call from the page has a person.
+    if c.person.is_empty() { if out is .Some(one) { may_agents(one)? } }
+    out
+}
+
+/// A text as one word for a shell.
+pub fn quote(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+/// The options for reaching a computer. Only a host key that a person trusted is accepted, and nothing is ever asked.
+pub fn ssh_options(root: str, c: Computer) -> Vec<str> {
+    let keep = "$root/plugin-data/computers"
+    let out: Vec<str> = []
+    if !c.own { for a in ["-F", "/dev/null", "-i", "$keep/key", "-o", "IdentitiesOnly=yes"] { out.push(a.clone()) } }
+    for a in ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=3", "StrictHostKeyChecking=yes", "HostKeyAlias=roam-${c.id}", "UserKnownHostsFile=\"$keep/known-${c.id}\"", "GlobalKnownHostsFile=/dev/null", "UpdateHostKeys=no", "ForwardAgent=no"] {
+        out.push("-o")
+        out.push(a.clone())
+    }
+    if !c.user.is_empty() { out.push("-l"); out.push(c.user.clone()) }
+    if c.port != 22 { out.push("-p"); out.push("${c.port}") }
+    out
+}
+
+/// Ends the shared connection, for when its settings changed.
+pub fn disconnect(root: str, id: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("ssh")
+    for a in ["-S", "$root/run/ssh-$id", "-O", "exit", "roam"] { std.sys.arg(mut cmd, a) }
+    let _ = (try std.sys.Process.run_status(cmd)).ok()
+}
+
+priv fn connected(root: str, id: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("ssh")
+    for a in ["-S", "$root/run/ssh-$id", "-O", "check", "roam"] { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) ?? return false
+    out.status is std.sys.Exit.Code { code: 0 }
+}
+
+/// Makes sure the shared connection is there.
+pub fn connect(root: str, c: Computer) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    if connected(root, c.id) { return }
+    let socket = "$root/run/ssh-${c.id}"
+    let why = try { std.sys.Fs.with_lock("$socket.lock", .Exclusive) {
+        // Another program may have made it meanwhile.
+        if connected(root, c.id) { return "" }
+        std.sys.Fs.remove(socket) ?? ()
+        // It stays in the background, so it must not hold on to our pipes.
+        let cmd = std.sys.command("bash")
+        for a in ["-c", "said=$$1; shift; exec ssh \"$$@\" </dev/null >/dev/null 2>\"$$said\"", "roam", "$socket.log"] { std.sys.arg(mut cmd, a) }
+        for a in ssh_options(root, c) { std.sys.arg(mut cmd, a) }
+        for a in ["-f", "-N", "-M", "-S", socket.clone(), "-o", "ControlPersist=600", "--", c.address.clone()] { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, 30_000_000_000)
+        if std.sys.Process.run_status(cmd)?.status is std.sys.Exit.Code { code: 0 } { return "" }
+        let said = (std.sys.Fs.read_text("$socket.log") ?? "").trim().clone()
+        if said.is_empty() { "It said nothing." } else { said }
+    }? } catch { std.sys.IoError { kind, path } => "$kind: $path" }
+    if !why.is_empty() { fail Refused { message: "${c.name} can't be reached. ${why_not(why)}" } }
+}
+
+/// What SSH said, in words that help.
+pub fn why_not(said: str) -> str {
+    let text = said.trim().clone()
+    if text.contains("HOST IDENTIFICATION HAS CHANGED") { return "It shows another host key than the one that was trusted. That can be an attack, or it was set up again. Look at its key under Computers." }
+    if text.contains("Host key verification failed") || text.contains("host key is known") { return "Its host key isn't trusted yet. Look at it under Computers." }
+    if text.contains("Permission denied") { return "It doesn't let Roam sign in. Add Roam's key to ~/.ssh/authorized_keys there, and check the user's name." }
+    if text.contains("Could not resolve") { return "There is no computer with that address." }
+    if text.contains("Connection refused") { return "Nothing answers at that port. Is SSH on there?" }
+    if text.contains("timed out") { return "It didn't answer within 10 seconds." }
+    text
+}
+
+/// Runs the words after the folder there, in a group of its own. When this side ends, which closes stdin, all of it is killed.
+const RUN: str = "cd -- \"$$1\" || exit 1; shift; exec 3<&0; set -m; \"$$@\" </dev/null 3<&- & p=$$!; set +m; (while read -r _ <&3; do :; done; kill -KILL -- -$$p) >/dev/null 2>&1 & w=$$!; exec 3<&-; wait $$p; r=$$?; kill $$w 2>/dev/null; exit $$r"
+
+/// A command to run on a computer, or here when it is none. The words are passed on as they are, never read by a shell.
+/// Stopping it, or a timeout, also ends what it started there.
+pub fn command(root: str, on: Option<Computer>, cwd: str, words: [str]) -> std.sys.Command needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let c = match on {
+        .Some(c) => c.clone()
+        .None => {
+            let cmd = std.sys.command(words[0])
+            let i: u64 = 1
+            while i < words.len() {
+                std.sys.arg(mut cmd, words[i])
+                i += 1
+            }
+            std.sys.in_dir(mut cmd, cwd)
+            return cmd
+        }
+    }
+    connect(root, c)?
+    let there = "exec bash -c ${quote(RUN)} roam ${quote(cwd)}"
+    for w in words { there.push(" ${quote(w)}") }
+    let cmd = std.sys.command("bash")
+    // A pipe that only ssh itself holds open, so it closes exactly when ssh is gone.
+    for a in ["-c", "exec 9<> <(:); exec ssh \"$$@\" <&9 9<&-", "roam"] { std.sys.arg(mut cmd, a) }
+    for a in ssh_options(root, c) { std.sys.arg(mut cmd, a) }
+    for a in ["-S", "$root/run/ssh-${c.id}", "-T", "--", c.address.clone(), there] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+/// What `ssh` gets for a shell in a terminal there. It has a connection of its own, so it goes on when the shared one ends.
+pub fn shell_words(root: str, c: Computer, cwd: str) -> Vec<str> {
+    let out = ssh_options(root, c)
+    for a in ["-S", "none", "-t", "--", c.address.clone(), "cd -- ${quote(cwd)}; exec \"$${SHELL:-/bin/sh}\" -l"] { out.push(a.clone()) }
+    out
+}
+
+/// Runs a command there and answers what it printed.
+pub fn run_there(root: str, c: Computer, words: [str], seconds: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let cmd = command(root, .Some(c.clone()), "/", words)?
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Refused { message: "ssh could not be started" } }
+    if out.timed_out { fail Refused { message: "${c.name} took longer than $seconds seconds." } }
+    if out.status is std.sys.Exit.Code { code: 0 } { return out.stdout.clone() }
+    fail Refused { message: if out.stderr.trim().is_empty() { "That failed on ${c.name}." } else { out.stderr.trim().clone() } }
+}
+
+/// A whole file from there.
+pub fn read_there(root: str, c: Computer, path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let text = run_there(root, c, ["base64", "-w0", "--", path.clone()], 120)?
+    std.enc.base64_decode_vec(std.bytes.of_str(text.trim()), .Standard) ?? fail Refused { message: "$path did not arrive whole" }
+}
+
+/// Writes a file there in one step. One that was there keeps its rights.
+pub fn write_there(root: str, c: Computer, path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    connect(root, c)?
+    let script = "f=$$1; [ ! -L \"$$f\" ] || f=$$(readlink -f -- \"$$f\"); t=\"$$f.roam-$$$$\"; trap 'rm -f -- \"$$t\"' EXIT; [ ! -e \"$$f\" ] || cp -p -- \"$$f\" \"$$t\"; head -c \"$$2\" > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq \"$$2\" ] && mv -f -- \"$$t\" \"$$f\""
+    let cmd = std.sys.command("ssh")
+    for a in ssh_options(root, c) { std.sys.arg(mut cmd, a) }
+    for a in ["-S", "$root/run/ssh-${c.id}", "-T", "--", c.address.clone(), "exec bash -c ${quote(script)} roam ${quote(path)} ${bytes.len()}"] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    let out = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        child.write_all(bytes) ?? ()
+        child.close_stdin()
+        std.sys.IoChild.close(move child)?
+    } catch { std.sys.IoError { .. } => fail Refused { message: "ssh could not be started" } }
+    if out.status is std.sys.Exit.Code { code: 0 } { return }
+    fail Refused { message: "could not write $path on ${c.name}. ${out.stderr.trim()}" }
+}
+
+test "a text stays one word in a shell" {
+    assert quote("it's $$HOME") == "'it'\\''s $$HOME'"
+}
+
+test "a session whose computer was removed never works here instead" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/plugin-data/computers")?
+        std.sys.write_text("/r/plugin-data/computers/computers.json", "[{\"id\":\"1\",\"name\":\"box\",\"address\":\"box.example\"}]")?
+        assert computer_in("/r", "")?.is_none() && computer_in("/r", "1")?.map({ move c => c.name }) == .Some("box")
+        assert (try computer_in("/r", "2")) is .Err(_)
+    }
+}

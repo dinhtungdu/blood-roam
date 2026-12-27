@@ -1,4 +1,4 @@
-/// Folders and files of this computer, for the page. `list` and `read` take a full path.
+/// Folders and files of the computer the session on screen works on, for the page. `list` and `read` take a full path.
 namespace files.server
 
 @derive(std.Json)
@@ -11,7 +11,7 @@ struct Folder { pub path: str, pub entries: Vec<Entry>, pub more: u64 = 0 }
 struct File { pub path: str, pub size: u64, pub text: Option<str> = Option.None }
 
 /// A place the page shows, and what it looked like when it was last asked for.
-struct Shown { path: str, print: str, asked: i64 }
+struct Shown { on: Option<host.Computer>, path: str, print: str, asked: i64 }
 
 const MOST_ENTRIES: u64 = 1_000
 const MOST_TEXT: u64 = 1_048_576
@@ -22,8 +22,11 @@ fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { host.Refused } {
     std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail host.Refused { message: "There is no $path, or it may not be opened." } }
 }
 
+const ROOT: str = "../.."
+
 /// Changes when the file does, or when something is added to or taken from the folder.
-fn print(path: str) -> str needs { std.sys.Fs } {
+fn print(on: Option<host.Computer>, path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if on is .Some(c) { return host.run_there(ROOT, c, ["stat", "-L", "-c", "%s %y", "--", path.clone()], 15) ?? "gone" }
     let s = (try std.sys.Fs.stat(path)).ok() ?? return "gone"
     "${s.len} ${s.modified.ns}"
 }
@@ -44,8 +47,41 @@ fn list(path: str) -> Folder needs { std.sys.Fs } fails { host.Refused } {
             .None => Entry { name: f.name.clone(), dir: false, size: 0 }
         })
     }
-    entries.sort_by({ a, b => if a.dir != b.dir { b.dir.cmp(a.dir) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } })
+    sort(mut entries)
     Folder { path: path.clone(), entries, more }
+}
+
+fn sort(mut entries: Vec<Entry>) {
+    entries.sort_by({ a, b => if a.dir != b.dir { b.dir.cmp(a.dir) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } })
+}
+
+/// The same for another computer.
+fn list_there(c: host.Computer, path: str) -> Folder needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let said = host.run_there(ROOT, c, ["find", "$path/", "-mindepth", "1", "-maxdepth", "1", "-printf", "%Y\\t%s\\t%f\\0"], 30)?
+    let entries: Vec<Entry> = []
+    let more: u64 = 0
+    for one in said.split("\0") {
+        let p = one.split("\t")
+        if p.len() < 3 { continue }
+        if entries.len() >= MOST_ENTRIES {
+            more += 1
+            continue
+        }
+        // A name can have a tab in it.
+        entries.push(Entry { name: one[p[0].len() + p[1].len() + 2..one.len()].clone(), dir: p[0] == "d", size: std.num.parse_u64(p[1]) ?? 0 })
+    }
+    sort(mut entries)
+    Folder { path: path.clone(), entries, more }
+}
+
+fn read_there(c: host.Computer, path: str) -> File needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let size = std.num.parse_u64(host.run_there(ROOT, c, ["stat", "-L", "-c", "%s", "--", path.clone()], 30)?.trim()) ?? 0
+    let out = File { path: path.clone(), size }
+    if size > MOST_TEXT { return out }
+    let bytes = host.read_there(ROOT, c, path)?
+    let text: Option<str> = try { std.bytes.to_str(bytes.view_of())?.clone() }
+    if text is .Some(t) { if !t.contains("\0") { out.text = .Some(t.clone()) } }
+    out
 }
 
 fn read(path: str) -> File needs { std.sys.Fs } fails { host.Refused } {
@@ -58,28 +94,29 @@ fn read(path: str) -> File needs { std.sys.Fs } fails { host.Refused } {
     out
 }
 
-fn note(mut all: Vec<Shown>, path: str, now: i64) needs { std.sys.Fs } {
-    all.retain { s => s.path != path && now - s.asked < FORGET_MS }
-    all.push(Shown { path: path.clone(), print: print(path), asked: now })
+fn id_of(on: Option<host.Computer>) -> str { if on is .Some(c) { c.id.clone() } else { "" } }
+
+fn note(mut all: Vec<Shown>, on: Option<host.Computer>, path: str, print: str, now: i64) {
+    all.retain { s => (s.path != path || id_of(s.on) != id_of(on)) && now - s.asked < FORGET_MS }
+    all.push(Shown { on: on.clone(), path: path.clone(), print: print.clone(), asked: now })
 }
 
-fn changed(mut all: Vec<Shown>) -> bool needs { std.sys.Fs } {
-    let out = false
+fn seen(mut all: Vec<Shown>, one: Shown, now: str) -> bool {
     let i: u64 = 0
     while i < all.len() {
-        let now = print(all[i].path)
-        if now != all[i].print {
-            out = true
-            all[i].print = now
+        if all[i].path == one.path && id_of(all[i].on) == id_of(one.on) {
+            let changed = all[i].print != now
+            all[i].print = now.clone()
+            return changed
         }
         i += 1
     }
-    out
+    false
 }
 
 fn no_places() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
 
-layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
+layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let shown: std.sync.Mutex<Vec<Shown>> = no_places()
 
     fn call(c: host.Call) -> str fails { host.Refused } {
@@ -87,13 +124,23 @@ layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
         let path = std.json.decode<str>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is not a path" } }
         if !path.starts_with("/") { fail host.Refused { message: "the path must be a full one" } }
         let now = std.sys.Clock.wall().ns / 1_000_000
-        shown.with { mut all => note(mut all, path, now) }
+        let on = host.computer(c)?
+        let print = print(on, path)
+        shown.with { mut all => note(mut all, on, path, print, now) }
+        if on is .Some(far) { return if c.method == "list" { std.json.encode(list_there(far, path)?) } else { std.json.encode(read_there(far, path)?) } }
         if c.method == "list" { std.json.encode(list(path)?) } else { std.json.encode(read(path)?) }
     }
 
     /// Looks every second whether something the page shows has changed.
     fn work() -> Option<i64> {
-        if (shown.with { mut all => changed(mut all) }) { host.tell() }
+        let changed = false
+        // The lock isn't held while it looks, because another computer can be slow.
+        let places = shown.with { mut all => all.clone() }
+        for one in places {
+            let now = print(one.on, one.path)
+            if (shown.with { mut all => seen(mut all, one, now) }) { changed = true }
+        }
+        if changed { host.tell() }
         .Some(1_000)
     }
 }
