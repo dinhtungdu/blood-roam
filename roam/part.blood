@@ -70,8 +70,9 @@ pub struct Asked {
 
 /// Something to do outside the part: `to` is "plugin/method" for a plugin's server side, or "roam/action" for the page itself.
 /// With `then`, the part hears how it went as something that happened with that name.
+/// With `again` the page makes the call again and again while the server or the plugin can't be reached. It may then arrive twice, so its method has to count it once.
 @derive(std.Json, Shape)
-pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
+pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "", pub again: bool = false }
 
 /// Who does something: `kind` is person, agent, plugin or roam, which is Roam itself. An agent's `id` is its session, and a plugin's its name.
 /// A message can also be from a `subagent`, another conversation of the same session, with the conversation as its `id`.
@@ -299,6 +300,12 @@ pub fn chat(conversation: str) -> str { "<roam-slot name=\"chat\" key=\"${safe(c
 
 /// The same for data that is asked for with a struct: `roam.slot_with("page.text", id, "notes/read", roam.json(Which { thing: id }))`.
 pub fn slot_with(name: str, key: str, method: str, args: std.json.Value) -> str { slot_from(name, key, "$method/${args.encode()}") }
+
+/// The same with something that its parts should know besides the data, such as the thing it is about. They read that with `roam.beside<T>(a)`.
+pub fn slot_about(name: str, key: str, method: str, args: std.json.Value, given: std.json.Value) -> str { slot_with(name, key, method, args).replace("<roam-slot ", "<roam-slot given=\"${safe(given.encode())}\" ") }
+
+/// What `slot_about` says besides the data.
+pub fn beside<T: std.Json>(a: Asked) -> Option<T> { data<T>(a, "with") }
 
 /// The part this one is drawn instead of, for a replacement that only adds something around it.
 pub fn built_in(part: str, given: std.json.Value) -> str { slot("part:$part", "", given.encode()) }

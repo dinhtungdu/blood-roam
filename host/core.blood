@@ -159,6 +159,7 @@ pub fn core() -> roam.About {
         asks("page/commands", none.clone(), roam.shape<Vec<roam.KnownCommand>>())
         asks("page/narrow", none.clone(), roam.shape<bool>())
         asks("page/choice", none.clone(), roam.shape<Choice>())
+        asks("page/visit", none.clone(), text.clone())
         asks("page/offset", none.clone(), roam.shape<i64>())
         asks("page/minute", none.clone(), roam.shape<i64>())
         asks("page/done", none.clone(), roam.shape<roam.Done>())

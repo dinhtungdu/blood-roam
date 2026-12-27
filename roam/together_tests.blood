@@ -1,0 +1,174 @@
+namespace roam.together
+
+/// Numbers that look random and are the same each time.
+struct Dice { seed: u64 }
+
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.seed = (d.seed * 1103515245 + 12345) % 2147483648
+    (d.seed / 65536) % sides
+}
+
+fn both(text: str, a: [Piece], b: [Piece]) -> Option<str> { made(made(text, a)?, b) }
+
+const SOME: [str; 8] = ["a", "é", "word ", "\n", "🙂", "# T\n", "two words", " "]
+
+/// A place between two letters.
+fn Dice.place(mut d: Dice, text: str) -> u64 { text.floor_char_boundary(d.roll(text.len() + 1)) }
+
+/// The same, but never inside a mark such as "<12>".
+fn Dice.outside(mut d: Dice, text: str) -> u64 {
+    let at = d.place(text)
+    let open = text[0..at].rfind("<") ?? return at
+    if text[open..at].contains(">") { at } else { open }
+}
+
+/// What a person makes of a text: puts something in, cuts, or both.
+fn Dice.edit(mut d: Dice, text: str, sign: str) -> str {
+    let a = d.place(text)
+    let b = if d.roll(3) == 0 { text.floor_char_boundary(less(a + d.roll(12), text.len())) } else { a }
+    if b < a { b = a }
+    let put = if a < b && d.roll(2) == 0 { "" } else { "${SOME[d.roll(8)]}$sign" }
+    "${text[0..a]}$put${text[b..text.len()]}"
+}
+
+test "a change is made, taken back, and joined with the next" {
+    let d = Dice { seed: 7 }
+    let text = "One line.\nTwo é lines 🙂."
+    for _i in 0..400 {
+        let next = d.edit(text, "")
+        let last = d.edit(next, "")
+        let a = stretch(text, next)
+        let b = between(next, last)
+        assert made(text, a) == .Some(next.clone()) && made(next, back(a)) == .Some(text.clone())
+        assert made(text, joined(a, b)) == .Some(last.clone())
+        text = if last.len() > 200 { "x é" } else { last }
+    }
+    assert made("abc", [Piece { cut: "b" }]).is_none() && made("é", [Piece { keep: 1 }]).is_none() && made("a", [Piece { keep: 5 }]).is_none()
+}
+
+test "two changes on one text end the same, whichever comes first" {
+    let d = Dice { seed: 11 }
+    for _i in 0..1000 {
+        let text = d.edit(d.edit("A few words, é and 🙂 more.", ""), "")
+        let a = joined(stretch(text, d.edit(text, "1")), [])
+        let b = between(text, d.edit(d.edit(text, "2"), "3"))
+        let one = both(text, a, after(b, a, false))
+        assert one.is_some() && one == both(text, b, after(a, b, true))
+    }
+}
+
+test "what is written where another one cuts stays" {
+    let text = "Start. A sentence that goes. End."
+    let cut = stretch(text, "Start. End.")
+    let put = stretch(text, "Start. A new sentence that goes. End.")
+    assert both(text, cut, after(put, cut, false)) == .Some("Start. new End.")
+}
+
+test "a text that was written anew leaves what others wrote in it where it was" {
+    let text = "# Plan\n\n- buy milk\n- call Kim\n- go home\n"
+    let anew = between(text, "# The plan\n\n- buy oat milk\n- call Kim\n- walk home\n")
+    let typed = stretch(text, "# Plan\n\n- buy milk\n- call Kim today\n- go home\n")
+    assert both(text, typed, after(anew, typed, false)) == .Some("# The plan\n\n- buy oat milk\n- call Kim today\n- walk home\n")
+}
+
+test "a place moves with the words around it" {
+    let c = stretch("one two three", "one 2 two three")
+    assert moved(4, c, true) == 6 && moved(4, c, false) == 4 && moved(13, c, false) == 15
+    let gone = stretch("one two three", "one three")
+    assert moved(4, gone, true) == 4 && moved(7, gone, false) == 5 && moved(9, gone, true) == 5
+}
+
+test "a place on words stays on them when more is written behind" {
+    let c = between("- call Kim\n- go home\n", "- call Kim today\n- walk home\n")
+    assert moved(2, c, true) == 2 && moved(10, c, false) == 10
+}
+
+/// Something on its way between a page and the server. `to` is the page it goes to, or none for the server.
+struct Letter { to: Option<u64>, sent: Sent, news: Text }
+
+/// Three pages and an agent write at random. Letters come late and in another order, some are lost, some come twice, and pages are away for long.
+fn play(seed: u64, steps: u64) -> bool {
+    let d = Dice { seed }
+    let server = Text { text: "Begin é.\n", version: 1 }
+    let pages: Vec<Mine> = []
+    for _i in 0..3 {
+        let m = Mine {}
+        m.learn(server)
+        pages.push(m)
+    }
+    let letters: Vec<Letter> = []
+    // Every mark that is put in is one of its own, so a lost or doubled one shows.
+    let marks: Vec<str> = []
+    let step: u64 = 0
+    while step < steps || !letters.is_empty() || pages[0].waits() || pages[1].waits() || pages[2].waits() {
+        step += 1
+        if step > steps * 20 { return false }
+        let who = d.roll(3)
+        let what = d.roll(8)
+        let calm = step >= steps
+        if what < 3 && !calm {
+            let m = pages[who].clone()
+            let was = m.shown()
+            let mark = "<$step>"
+            let at = d.outside(was)
+            m.write(was, "${was[0..at]}$mark${was[at..was.len()]}")
+            marks.push(mark)
+            pages[who] = m
+        } else if what == 3 && !calm {
+            let mark = "<$step>"
+            let at = d.outside(server.text)
+            if !server.make(between(server.text, "${server.text[0..at]}$mark${server.text[at..server.text.len()]}")) { return false }
+            marks.push(mark)
+        } else if what < 6 && !letters.is_empty() {
+            let i = d.roll(letters.len())
+            let l = letters[i].clone()
+            // One in six is lost, and one in six comes again.
+            let fate = d.roll(6)
+            if fate != 1 { let _ = letters.remove(i) ?? l.clone() }
+            if fate == 0 { continue }
+            if l.to is .Some(p) {
+                let m = pages[p].clone()
+                m.learn(l.news)
+                pages[p] = m
+            } else {
+                let _ = server.take(l.sent)
+                letters.push(Letter { to: .Some(std.num.parse_u64(l.sent.page) ?? 0), sent: l.sent.clone(), news: server.clone() })
+            }
+        } else {
+            let m = pages[who].clone()
+            // Trying again, also when the first one is still on its way.
+            let next = m.next("$who")
+            if next.is_none() { next = m.again() }
+            if next is .Some(s) { letters.push(Letter { to: .None, sent: s.clone(), news: Text {} }) }
+            pages[who] = m
+        }
+    }
+    for i in 0..3 {
+        let m = pages[i].clone()
+        m.learn(server)
+        if m.shown() != server.text { return false }
+    }
+    for mark in marks { if server.text.split(mark).len() != 2 { return false } }
+    true
+}
+
+test "all end at the same text, with every word in it once" {
+    for seed in 1..60 { assert play(seed, 150) }
+}
+
+test "also when more was written than is kept" {
+    for seed in 1..4 { assert play(seed, 1500) }
+}
+
+test "what comes in while a field shows an older text moves what is typed there" {
+    let server = Text { text: "ab", version: 1 }
+    let m = Mine {}
+    m.learn(server)
+    let _ = server.make(stretch("ab", "Xab"))
+    m.learn(server)
+    // The field still shows "ab", because the person is in the middle of a letter that takes several keys.
+    m.write("ab", "aéb")
+    assert m.shown() == "Xaéb"
+    m.write("aéb", "aéüb")
+    assert m.shown() == "Xaéüb"
+}

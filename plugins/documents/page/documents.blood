@@ -1,0 +1,565 @@
+/// A document on the page: read as Markdown, or written in a field that shows what others write at once. What the person typed is theirs until the server
+/// says that it has it (`roam/together.blood`). Comments stand on words of the text, and go to the agent of the chat it is open in.
+namespace documents.page
+
+@derive(std.Json)
+struct Word { pub by: roam.Who, pub at: i64, pub text: str, pub sent: bool = false }
+
+@derive(std.Json)
+struct Comment { pub id: u64, pub from: u64, pub to: u64, pub quote: str, pub words: Vec<Word> = [], pub done: bool = false }
+
+/// What `documents/now` answers.
+@derive(std.Json)
+struct Now { pub thing: str, pub body: roam.together.Text, pub comments: Vec<Comment> = [], pub earlier: u64 = 0 }
+
+/// Words that were selected, as they stand in the text of `version`.
+@derive(std.Json)
+struct Pick { pub version: u64 = 0, pub from: u64 = 0, pub to: u64 = 0, pub words: str = "" }
+
+/// `visit` is the page that sends, as the server knows it. `sheet` is what lies over the document: new, history, or a comment's id.
+@derive(std.Json)
+struct State { pub mine: roam.together.Mine = roam.together.Mine {}, pub visit: str = "", pub writes: bool = false, pub problem: str = "", pub pick: Option<Pick> = Option.None, pub sheet: str = "", pub says: str = "" }
+
+@derive(std.Json)
+struct Which { pub thing: str }
+
+@derive(std.Json)
+struct Put { pub thing: str, pub sent: roam.together.Sent }
+
+@derive(std.Json)
+struct Took { pub body: roam.together.Text, pub refused: str = "" }
+
+@derive(std.Json)
+struct RemarkAt { pub thing: str, pub version: u64, pub from: u64, pub to: u64, pub text: str }
+
+@derive(std.Json)
+struct Reply { pub thing: str, pub comment: u64, pub text: str }
+
+@derive(std.Json)
+struct Resolve { pub thing: str, pub comment: u64, pub done: bool }
+
+@derive(std.Json)
+struct One { pub thing: str, pub id: u64 }
+
+@derive(std.Json)
+struct Earlier { pub id: u64, pub at: i64, pub by: roam.Who }
+
+/// What the list of them knows besides.
+@derive(std.Json)
+struct Look { pub thing: str, pub may: bool }
+
+@derive(std.Json)
+struct Old { pub text: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Row { pub id: str, pub name: str, pub at: str, pub touched: i64 }
+
+/// A row of Home.
+@derive(std.Json)
+struct Home { pub id: str, pub name: str, pub line: str = "", pub at: i64 = 0, pub icon: str = "", pub to: str = "" }
+
+@derive(std.Json)
+struct Said { pub by: str, pub text: str }
+
+@derive(std.Json)
+struct Open { pub id: u64, pub quote: str, pub deleted: bool = false, pub words: Vec<Said> = [] }
+
+@derive(std.Json)
+struct Told { pub thing: str, pub name: str, pub comments: Vec<Open> = [] }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct Done { pub said: str }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "document", slot: "thing.documents/document" },
+        roam.Part { name: "text", slot: "documents.text", reads: ["me", "visit", "place", "session"] },
+        roam.Part { name: "history", slot: "documents.history" },
+        roam.Part { name: "earlier", slot: "documents.earlier" },
+        roam.Part { name: "home", slot: "home.rows", reads: ["documents/list"] },
+        roam.Part { name: "comments", slot: "chat.entry.documents/comments" },
+        roam.Part { name: "shown", slot: "chat.entry.documents/shown" },
+    ] } }
+    match a.part {
+        "document" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            roam.Answer { html: "<style>$STYLE</style>${roam.slot_about("documents.text", t.id, "documents/now", roam.json(Which { thing: t.id.clone() }), roam.json(t))}" }
+        }
+        "text" => text_part(a)
+        "history" => history(a)
+        "earlier" => {
+            let old = roam.from<Old>(a.given) ?? return roam.Answer {}
+            roam.Answer { html: if old.problem.is_empty() { roam.markdown(old.text) } else { "<p class=\"error\">${roam.safe(old.problem)}</p>" } }
+        }
+        "home" => {
+            let rows: Vec<Home> = []
+            for r in roam.data<Vec<Row>>(a, "documents/list") ?? [] { rows.push(Home { id: r.id.clone(), name: r.name.clone(), line: "Document", at: r.touched, icon: roam.icons.DESCRIPTION.clone(), to: roam.link(roam.Place { at: r.at.clone(), thing: r.id.clone() }) }) }
+            roam.Answer { gives: .Some(roam.json(rows)) }
+        }
+        _ => in_chat(a)
+    }
+}
+
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: "documents/$to", args, then: then.clone() } }
+
+fn with_calls(s: State, move calls: Vec<roam.Call>) -> roam.Answer {
+    let out = roam.state(s)
+    out.calls = calls
+    out
+}
+
+// ---- The document
+
+fn text_part(a: roam.Asked) -> roam.Answer {
+    if a.given.is_null() { return roam.Answer {} }
+    let d = roam.from<Now>(a.given) ?? return roam.Answer { html: "<p class=\"note\">It can't be shown now.</p>" }
+    let t = roam.beside<roam.Thing>(a) ?? return roam.Answer {}
+    let s = roam.from<State>(a.state) ?? State {}
+    s.mine.learn(d.body)
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let me = (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).id.clone()
+    let session = roam.data<roam.Session>(a, "session")
+    let visit = roam.data<str>(a, "visit") ?? ""
+    // The same document can be open in two places of the page, each with a count of its own.
+    if !visit.is_empty() { visit = "$visit.${place.at}" }
+    if a.what == "happened" {
+        let out = happened(a.happened, mut s, d, t.id, visit)
+        // What everybody has needs no copy here.
+        if !s.mine.waits() && s.mine.version <= d.body.version { s.mine = roam.together.Mine { number: s.mine.number } }
+        return with_calls(s, out)
+    }
+    let may = roam.may(t.role, "participant") && t.archived == 0
+    let to_agent = if session.clone().map({ move x => roam.may(x.role, "participant") }) ?? false { unsent(d, me) } else { 0 }
+    roam.Answer { html: drawn(s, d, t, may, to_agent, me, visit) }
+}
+
+/// Sends what waits, when nothing is on its way.
+fn sends(mut s: State, thing: str) -> Vec<roam.Call> {
+    let sent = s.mine.next(s.visit) ?? return []
+    [roam.Call { to: "documents/put", args: roam.json(Put { thing: thing.clone(), sent }), then: "kept", again: true }]
+}
+
+/// Sends what is on its way once more. It counts once.
+fn sends_again(mut s: State, thing: str) -> Vec<roam.Call> {
+    let sent = s.mine.again() ?? return sends(mut s, thing)
+    [roam.Call { to: "documents/put", args: roam.json(Put { thing: thing.clone(), sent }), then: "kept", again: true }]
+}
+
+fn happened(h: roam.Happened, mut s: State, d: Now, thing: str, visit: str) -> Vec<roam.Call> {
+    match h.name {
+        "write" => s.writes = true
+        "read" => {
+            s.writes = false
+            s.pick = .None
+        }
+        "wrote" => {
+            s.mine.write(h.fields.lookup("was") ?? "", h.value)
+            // Another visit may have something on its way still, which then goes first.
+            let new = s.visit != visit
+            s.visit = visit.clone()
+            return if new || !s.problem.is_empty() { sends_again(mut s, thing) } else { sends(mut s, thing) }
+        }
+        // What this page had when it was opened again.
+        "here" | "again" => {
+            s.visit = visit.clone()
+            return sends_again(mut s, thing)
+        }
+        "kept" => {
+            if !h.ok {
+                s.problem = h.value.clone()
+                return []
+            }
+            let took = roam.from<Took>(h.answer) ?? return []
+            s.mine.learn(took.body)
+            // Seen already, by the data of the page.
+            if s.mine.sent.clone() is .Some(one) { if took.body.has(one.page, one.number) { s.mine.sent = .None } }
+            s.problem = took.refused.clone()
+            // It wasn't taken, so it goes again as a new one, on today's text.
+            s.mine.refused()
+            return if s.problem.is_empty() { sends(mut s, thing) } else { [] }
+        }
+        "chosen" => if s.sheet.is_empty() {
+            s.pick = .None
+            if !h.value.is_empty() {
+                let text = s.mine.shown()
+                let (from, to) = place_of(text, number(h.fields.lookup("from")), number(h.fields.lookup("to")), h.fields.lookup("before") ?? "", h.value)
+                if from < to { s.pick = .Some(Pick { version: s.mine.version, from: at_server(s.mine, from), to: at_server(s.mine, to), words: h.value.clone() }) }
+            }
+        }
+        "comment" => {
+            s.sheet = "new"
+            s.says = ""
+        }
+        "open" | "history" => {
+            s.sheet = if h.name == "history" { "history" } else { h.value.clone() }
+            s.says = ""
+        }
+        "close" => {
+            s.sheet = ""
+            s.says = ""
+        }
+        "add" => {
+            let p = s.pick.clone() ?? return []
+            return [call("comment-at", roam.json(RemarkAt { thing: thing.clone(), version: p.version, from: p.from, to: p.to, text: h.fields.lookup("text") ?? "" }), "added")]
+        }
+        "reply" => return [call("reply", roam.json(Reply { thing: thing.clone(), comment: number(.Some(s.sheet.clone())), text: h.fields.lookup("text") ?? "" }), "did")]
+        "resolve" | "reopen" => {
+            let id = number(.Some(s.sheet.clone()))
+            return [call("resolve", roam.json(Resolve { thing: thing.clone(), comment: id, done: h.name == "resolve" }), if h.name == "resolve" { "added" } else { "did" })]
+        }
+        // Its sheet closes when that worked, and says why when it didn't.
+        "added" => if h.ok {
+            s.sheet = ""
+            s.pick = .None
+        } else { s.says = h.value.clone() }
+        "did" => s.says = if h.ok { "" } else { h.value.clone() }
+        "send" => return [call("send", roam.json(Which { thing: thing.clone() }), "")]
+        _ => ()
+    }
+    let _ = d
+    []
+}
+
+fn number(text: Option<str>) -> u64 { std.num.parse_u64(text ?? "") ?? 0 }
+
+/// A place in what the person sees, as it is in the text of the server.
+fn at_server(m: roam.together.Mine, at: u64) -> u64 {
+    let out = roam.together.moved(at, roam.together.back(m.typed), false)
+    if m.sent.clone() is .Some(s) { out = roam.together.moved(out, roam.together.back(s.change), false) }
+    out
+}
+
+/// A text without the marks for bold, code and so on, and with one space for each gap, and where each of its letters stands.
+fn bare(text: str) -> (str, Vec<u64>) {
+    let out = ""
+    let at: Vec<u64> = []
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    let gap = false
+    while i < b.len() {
+        let c = b[i]
+        if c == ' ' || c == '\n' || c == '\t' {
+            if !gap && !out.is_empty() {
+                out.push(" ")
+                at.push(i)
+            }
+            gap = true
+        } else if c != '*' && c != '_' && c != '`' && c != '~' {
+            gap = false
+            let end = i + 1
+            while end < b.len() && !text.is_char_boundary(end) { end += 1 }
+            out.push(text[i..end])
+            while i < end {
+                at.push(i)
+                i += 1
+            }
+            continue
+        }
+        i += 1
+    }
+    (out, at)
+}
+
+/// Where words that were selected on the page stand in the text between `from` and `to`, the blocks they are in. `before` is what the page shows before them in the first one.
+/// When they can't be found, as with a link in them, it is all of the blocks.
+fn place_of(text: str, from: u64, to: u64, before: str, words: str) -> (u64, u64) {
+    let end = text.floor_char_boundary(if to < text.len() { to } else { text.len() })
+    let start = text.floor_char_boundary(if from < end { from } else { end })
+    let (all, at) = bare(text[start..end])
+    let (find, _a) = bare(words)
+    let (first, _b) = bare(before)
+    find = find.trim().clone()
+    if find.is_empty() { return (start, end) }
+    // The same words can stand there more than once.
+    let skip = first.split(find).len() - 1
+    let i: u64 = 0
+    loop {
+        let found = all.find_from(find, i) ?? return (start, end)
+        if skip == 0 { return (start + at[found], start + at[found + find.len() - 1] + 1) }
+        skip -= 1
+        i = found + find.len()
+    }
+}
+
+/// How many comments of this person the agent doesn't know yet.
+fn unsent(d: Now, me: str) -> u64 {
+    let n: u64 = 0
+    for c in d.comments {
+        let new = false
+        for w in c.words { if !w.sent && w.by.kind == "person" && w.by.id == me { new = true } }
+        if new && !c.done { n += 1 }
+    }
+    n
+}
+
+fn count(n: u64, word: str) -> str { "$n $word${if n == 1 { "" } else { "s" }}" }
+
+fn drawn(s: State, d: Now, t: roam.Thing, may: bool, to_agent: u64, me: str, visit: str) -> str {
+    let text = s.mine.shown()
+    let writes = s.writes && may
+    let bar = ""
+    if s.mine.waits() {
+        bar.push(if s.problem.is_empty() { "<span class=\"doc-state\" key=\"on${s.mine.number}\">Not saved yet</span>" } else { "<span class=\"doc-state error\" key=\"no\" role=\"alert\">Not saved: ${roam.safe(s.problem)}</span><button class=\"quiet\" key=\"again\" on-click=\"again\">Try again</button>" })
+        if !visit.is_empty() && s.visit != visit { bar.push("<i class=\"doc-here\" key=\"here$visit\" on-seen=\"here\"></i>") }
+    }
+    if d.earlier > 0 { bar.push("<button class=\"quiet sign\" key=\"history\" on-click=\"history\" aria-label=\"Earlier texts\" title=\"Earlier texts\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.HISTORY)}</button>") }
+    if writes { bar.push("<button class=\"primary\" key=\"done\" on-click=\"read\">Done</button>") } else if may { bar.push("<button key=\"write\" on-click=\"write\" focuses=\"doc-field\">${if text.trim().is_empty() { "Write" } else { "Edit" }}</button>") }
+    let note = if to_agent == 0 || writes { "" } else { "<div class=\"doc-send\" key=\"send\"><span>${count(to_agent, "comment")} the agent doesn't know yet</span><button on-click=\"send\">Send</button></div>" }
+    let inside = if writes { "<textarea id=\"doc-field\" class=\"doc-field\" key=\"field\" on-write=\"wrote\" value=\"${roam.safe(text)}\" aria-label=\"${roam.safe(t.name)}\" placeholder=\"Write in Markdown\"></textarea>" } else if text.trim().is_empty() { "<p class=\"note\" key=\"empty\">Nothing is written yet.</p>" } else { "<div class=\"doc-text\" key=\"text\"${if may { " on-select=\"chosen\"" } else { "" }}>${blocks(text, places(s.mine, d.comments))}</div>" }
+    let pick = if s.pick.is_some() && may && !writes && s.sheet.is_empty() { "<div class=\"doc-pick\" key=\"pick\"><button class=\"primary\" on-click=\"comment\" keep-focus aria-haspopup=\"dialog\">Comment</button></div>" } else { "" }
+    "<div class=\"doc\"><div class=\"doc-bar\">$bar</div>$note$inside${if writes { "" } else { comments(d) }}$pick</div>${sheet(s, d, may, me)}"
+}
+
+const BEGINS: str = "\u{E000}"
+const ENDS: str = "\u{E001}"
+
+/// Where the open comments are in what the person sees, one after the other. Of two on the same words the first one is marked.
+fn places(m: roam.together.Mine, all: [Comment]) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    for c in all { if !c.done && c.from < c.to {
+        let from = m.place(c.from, true)
+        let to = m.place(c.to, false)
+        if from < to { out.push((from, to, c.id)) }
+    } }
+    out.sort_by({ a, b => a.0.cmp(b.0) })
+    let kept: Vec<(u64, u64, u64)> = []
+    for one in out { if kept.is_empty() || kept[kept.len() - 1].1 <= one.0 { kept.push(one) } }
+    kept
+}
+
+/// The text as HTML, with what each block stands for, and the words that have a comment marked.
+fn blocks(text: str, all: [(u64, u64, u64)]) -> str {
+    let out = ""
+    for b in roam.markdown_blocks(text) {
+        let html = b.html.clone()
+        let whole = ""
+        let ids: Vec<u64> = []
+        let with = ""
+        let at = b.from
+        for (from, to, id) in all {
+            if to <= b.from || from >= b.to { continue }
+            // One that is as large as the block, or larger, is a mark at its side.
+            if from <= b.from && to >= b.to || from < b.from || to > b.to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+                whole = " class=\"doc-marked\" on-click=\"open\" data-value=\"$id\""
+                continue
+            }
+            with.push("${text[at..from]}$BEGINS${text[from..to]}$ENDS")
+            at = to
+            ids.push(id)
+        }
+        if !ids.is_empty() {
+            with.push(text[at..b.to])
+            html = marked(roam.markdown(with), ids)
+        }
+        out.push("<div data-from=\"${b.from}\" data-to=\"${b.to}\"$whole>$html</div>")
+    }
+    out
+}
+
+/// Puts the marks where the signs for them came out. One that came out in a tag, such as in a link's address, is left out.
+fn marked(html: str, ids: [u64]) -> str {
+    let out = ""
+    let n: u64 = 0
+    let open = false
+    let tag = false
+    let i: u64 = 0
+    while i < html.len() {
+        let next = i + std.text.decode_char(html, i).len
+        let c = html[i..next].clone()
+        i = next
+        if c == BEGINS {
+            if !tag && n < ids.len() {
+                out.push("<mark on-click=\"open\" data-value=\"${ids[n]}\">")
+                open = true
+            }
+            n += 1
+            continue
+        }
+        if c == ENDS {
+            if open && !tag { out.push("</mark>") }
+            open = false
+            continue
+        }
+        if c == "<" { tag = true }
+        if c == ">" { tag = false }
+        out.push(c)
+    }
+    out
+}
+
+fn name_of(by: roam.Who) -> str { if by.kind == "person" { roam.safe(by.name) } else { "Agent" } }
+
+/// What was said, on one line each.
+fn row(c: Comment) -> str {
+    let last = c.words[c.words.len() - 1]
+    "<button on-click=\"open\" data-value=\"${c.id}\" key=\"c${c.id}\" aria-haspopup=\"dialog\"><span class=\"doc-row\"><span class=\"name\">${roam.safe(last.text.replace("\n", " "))}</span><span class=\"doc-about\">${name_of(last.by)} on “${roam.safe(roam.words_of(c.quote))}”</span></span></button>"
+}
+
+fn comments(d: Now) -> str {
+    let open = ""
+    let done = ""
+    let n: u64 = 0
+    for c in d.comments { if !c.words.is_empty() { if c.done {
+        done.push(row(c))
+        n += 1
+    } else { open.push(row(c)) } } }
+    let out = if open.is_empty() { "" } else { "<section class=\"doc-comments\" key=\"open\"><h3>Comments</h3><div class=\"list\">$open</div></section>" }
+    if n > 0 { out.push("<details class=\"doc-comments\" key=\"done\"><summary>$n resolved</summary><div class=\"list\">$done</div></details>") }
+    out
+}
+
+// ---- What lies over it
+
+fn head(title: str) -> str { "<header><span>$title</span><button class=\"quiet sign\" on-click=\"close\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</button></header>" }
+
+fn quote_of(words: str) -> str {
+    let all = roam.words_of(words)
+    "<blockquote class=\"doc-quote\">“${roam.safe(all)}”</blockquote>"
+}
+
+fn sheet(s: State, d: Now, may: bool, me: str) -> str {
+    let _ = me
+    let says = if s.says.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(s.says)}</p>" }
+    if s.sheet == "history" { return "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Earlier texts\">${head("Earlier texts")}${roam.slot_about("documents.history", d.thing, "documents/history", roam.json(Which { thing: d.thing.clone() }), roam.json(Look { thing: d.thing.clone(), may }))}</dialog>" }
+    if s.sheet == "new" {
+        let p = s.pick.clone() ?? return ""
+        return "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Comment\">${head("Comment")}${quote_of(p.words)}<form class=\"doc-form\" on-submit=\"add\"><textarea name=\"text\" aria-label=\"Your comment\" placeholder=\"Your comment\" maxlength=\"4000\" required enter-sends autofocus></textarea>$says<button class=\"primary\">Comment</button></form></dialog>"
+    }
+    for c in d.comments { if "${c.id}" == s.sheet {
+        let words = ""
+        for w in c.words { words.push("<li><small>${name_of(w.by)} · <time at=\"${w.at}\"></time></small><p>${roam.safe(w.text)}</p></li>") }
+        let ends = if !may { "" } else { "<form class=\"doc-form\" on-submit=\"reply\"><textarea name=\"text\" key=\"r${c.words.len()}\" aria-label=\"Your answer\" placeholder=\"Answer\" maxlength=\"4000\" required enter-sends></textarea>$says<div class=\"row\"><button class=\"primary\">Answer</button><button type=\"button\" on-click=\"${if c.done { "reopen" } else { "resolve" }}\">${if c.done { "Open again" } else { "Resolve" }}</button></div></form>" }
+        return "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Comment\">${head("Comment")}${quote_of(c.quote)}${if c.from >= c.to { "<p class=\"note\">These words are gone.</p>" } else { "" }}<ul class=\"doc-words\">$words</ul>$ends</dialog>"
+    } }
+    ""
+}
+
+/// The earlier texts, and one of them to look at.
+fn history(a: roam.Asked) -> roam.Answer {
+    let all = roam.from<Vec<Earlier>>(a.given) ?? return roam.Answer {}
+    let look = roam.beside<Look>(a) ?? return roam.Answer {}
+    let open = roam.from<u64>(a.state) ?? 0
+    if a.what == "happened" {
+        let h = a.happened
+        return match h.name {
+            "look" => roam.state(number(.Some(h.value.clone())))
+            "restore" => roam.Answer { calls: [call("restore", roam.json(One { thing: look.thing.clone(), id: open }), "restored")] }
+            "restored" => if h.ok { roam.Answer { state: .Some(roam.json(0u64)), calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: "documents/text", name: "close" }) }] } } else { roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: h.value.clone() }) }] } }
+            _ => roam.state(0u64)
+        }
+    }
+    for e in all { if e.id == open {
+        return roam.Answer { html: "<button class=\"quiet up\" key=\"up\" on-click=\"up\">${roam.icon(roam.icons.CHEVRON_LEFT)}All</button><p class=\"note\" key=\"who\">Until <time at=\"${e.at}\"></time>, by ${name_of(e.by)}</p><div class=\"doc-old\" key=\"old\">${roam.slot_with("documents.earlier", "$open", "documents/earlier", roam.json(One { thing: look.thing.clone(), id: open }))}</div>${if look.may { "<button class=\"primary\" key=\"back\" on-click=\"restore\">Bring this back</button>" } else { "" }}" }
+    } }
+    let rows = ""
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        rows.push("<button on-click=\"look\" data-value=\"${all[i].id}\" key=\"e${all[i].id}\"><span class=\"name\">Until <time at=\"${all[i].at}\"></time></span><span class=\"time\">${name_of(all[i].by)}</span></button>")
+    }
+    roam.Answer { html: "<div class=\"list card\">$rows</div>" }
+}
+
+// ---- In the chat
+
+fn in_chat(a: roam.Asked) -> roam.Answer {
+    let i = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
+    let d = roam.from<Told>(i.data) ?? return roam.Answer {}
+    let to = roam.link(roam.Place { at: i.session.clone(), thing: d.thing.clone() })
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/go", args: roam.json(Go { to }) }] } }
+    let name = "<a class=\"quiet-line doc-link\" href=\"$to\">${roam.icon(roam.icons.DESCRIPTION)}<span class=\"words\">${roam.safe(d.name)}</span></a>"
+    if a.part == "shown" { return roam.Answer { html: "<div class=\"item\">$name<i hidden on-fresh=\"show\" key=\"${roam.safe("${i.conversation} ${i.id}")}\" data-at=\"${i.at}\"></i></div>" } }
+    let out = ""
+    for c in d.comments {
+        out.push("<blockquote>${roam.safe(roam.words_of(c.quote))}</blockquote>")
+        for w in c.words { out.push("<p>${roam.safe(if c.words.len() > 1 { "${w.by}: ${w.text}" } else { w.text.clone() })}</p>") }
+    }
+    roam.Answer { html: "<style>.doc-sent > p { margin: 0 0 8px }.doc-sent > p:last-of-type { margin: 0 }</style><div class=\"item user doc-sent\">$name$out<time at=\"${i.at}\"></time></div>" }
+}
+
+const STYLE: str = """
+.doc { display: flex; flex-direction: column; min-height: 100% }
+/* In the row of the name, left of what can be done with any thing. */
+.doc-bar { position: sticky; top: -4px; z-index: 3; display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 32px; margin: -44px 40px 12px auto; max-width: 60% }
+.thing:has(.doc-bar) > .head > button { margin-left: auto }
+.thing:has(.doc-bar) > .head > h1 { flex: 0 1 auto; max-width: calc(100% - 150px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* Under a thumb, and over the text while words are selected. */
+.doc-pick { position: sticky; bottom: 0; z-index: 1; display: flex; justify-content: center; margin-top: 24px; pointer-events: none }
+.doc-pick > button { border-radius: 22px; padding: 0 20px; box-shadow: var(--studio-float); pointer-events: auto }
+.doc-state { color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* What is saved in a moment says nothing. */
+.doc-state:not(.error) { animation: doc-late 1ms 2s both }
+.doc-state.error { color: var(--studio-failed) }
+@keyframes doc-late { from { visibility: hidden } to { visibility: visible } }
+.doc-here { width: 1px; height: 1px }
+.doc-text { max-width: 720px; user-select: text; -webkit-user-select: text }
+.doc-text > div:first-child > :first-child { margin-top: 0 }
+.doc-text mark { background: light-dark(#fbeccb, #4a3a17); color: inherit; border-radius: 3px; cursor: pointer }
+.doc-marked { margin-left: -12px; padding-left: 10px; border-left: 2px solid var(--studio-amber); cursor: pointer }
+.doc-field { flex: 1 0 auto; width: 100%; max-width: 720px; min-height: 60dvh; max-height: none; padding: 0; border-radius: 0; background: none; font: 400 var(--studio-work)/1.6 var(--semantic-font-family-ui); overflow-wrap: anywhere }
+/* It grows with its text, and the page scrolls. Where a browser can't do that it scrolls by itself. */
+@supports (field-sizing: content) { .doc-field { overflow: hidden } }
+.doc-field:focus-visible { outline: 0 }
+.doc-send { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 720px; margin: 0 0 16px; padding: 8px 8px 8px 16px; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.doc-comments { max-width: 720px; margin-top: 24px }
+.doc-comments > h3 { margin: 0 0 4px }
+.doc-comments > .list { margin: 0 -12px }
+.doc-comments .list > button { height: auto; min-height: 52px; padding: 6px 12px }
+.doc-row { display: grid; gap: 1px; min-width: 0; text-align: start }
+.doc-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.doc-row > .name { color: var(--studio-ink); font: 500 var(--studio-work)/21px var(--semantic-font-family-ui) }
+.doc-about { color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/18px var(--semantic-font-family-ui) }
+.doc-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; margin: 12px 0 0; padding: 0; border: 0; overflow: hidden; color: var(--semantic-color-text-secondary) }
+.doc-words { display: grid; gap: 12px; margin: 16px 0 0; padding: 0; list-style: none }
+.doc-words p { margin: 2px 0 0; overflow-wrap: anywhere; white-space: pre-wrap }
+.doc-words small { color: var(--semantic-color-text-secondary) }
+.doc-form { display: grid; gap: 12px; margin-top: 16px }
+.doc-form > button { justify-self: end }
+.doc-form textarea { min-height: 64px }
+.doc + dialog .up { margin: 8px 0 0 -8px; padding: 0 12px 0 4px }
+.doc + dialog .note.note { margin: 4px 0 0; padding: 0 }
+.doc-old { max-height: 50dvh; margin: 12px 0; padding: 12px 16px; overflow: auto; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); overflow-wrap: anywhere }
+@media (width < 48rem) {
+  .doc-form > button, .doc-form .row > button { min-height: 44px }
+  .doc-bar { top: -8px; height: 44px; margin: -52px 44px 8px auto }
+  .doc-bar button, .doc-pick > button { min-height: 44px }
+  .doc-bar .sign { width: 44px }
+}
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+/// The words that a selection stands for, where `block` says which block of the text it is in.
+fn found(text: str, block: u64, before: str, words: str) -> str {
+    let b = roam.markdown_blocks(text)[block]
+    let (from, to) = place_of(text, b.from, b.to, before, words)
+    text[from..to].clone()
+}
+
+test "words that were selected are found in the Markdown" {
+    let text = "# Plan é\n\nBuy **oat milk** and\nmilk, or `milk`.\n\nSee [the list](https://x.y) now."
+    assert found(text, 0, "", "é") == "é" && found(text, 1, "", "oat milk and") == "oat milk** and"
+    assert found(text, 1, "Buy oat milk and ", "milk, or") == "milk, or"
+    let b = roam.markdown_blocks(text)[1]
+    let (from, _t) = place_of(text, b.from, b.to, "Buy oat ", "milk")
+    let (last, _u) = place_of(text, b.from, b.to, "Buy oat milk and milk, or ", "milk")
+    assert text[from..from + 6] == "milk**" && text[last - 1..last + 5] == "`milk`"
+    // With a link in it, it is the whole block.
+    assert found(text, 2, "", "See the list now") == "See [the list](https://x.y) now."
+}
+
+test "words with a comment are marked, and never inside a tag" {
+    let text = "Buy <b> milk\n\n- one\n- two\n\n[a](https://x.y/a)"
+    let html = blocks(text, [(8, 12, 3), (14, 25, 4)])
+    assert html.contains("<p>Buy &lt;b&gt; <mark on-click=\"open\" data-value=\"3\">milk</mark></p>") && html.contains("class=\"doc-marked\" on-click=\"open\" data-value=\"4\"")
+    // The mark falls in the address.
+    let at = text.find("y/a") ?? 0
+    assert !blocks(text, [(at, at + 3, 5)]).contains("<mark") && !blocks(text, [(at, at + 3, 5)]).contains(BEGINS)
+}

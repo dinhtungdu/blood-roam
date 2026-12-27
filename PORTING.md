@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 28 | 12 | 3 |
-| Their features, with the base | 166 | 51 | 159 | 7 |
+| Pi's 44 plugins | 1 | 29 | 11 | 3 |
+| Their features, with the base | 170 | 52 | 156 | 7 |
 | Studio's features | 30 | 9 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 15 differ and 3 are missing here.
@@ -273,6 +273,26 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 
 **Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat.
 
+### Texts that several write at once
+
+The design for `documents`, and for any other plugin with such a text. It is in `roam/together.blood`.
+
+**What Pi does.** Every letter has an id that lives on when others write around it, and a server in the middle that puts all changes in one order (`src/things/text-*.ts`, 2400 lines with the npm package `articulated`). A page shows its own typing at once, and sends it as "after letter X".
+
+**What we do.** The same server in the middle, without ids for letters. A change is a list of keep, cut and put, over the whole text. Each change that was taken makes the text one version newer.
+
+- A page sends its change with the version it was made on. The server moves it over what others wrote since, and takes it. So nobody waits, and nobody is refused because someone else was faster.
+- The page does the same with what comes in: it moves it under what its person typed and didn't send yet. Both sides use one function, in the library, and end at the same text.
+- What someone puts in always stays. When one cuts a sentence while another writes in it, the new words stay where the sentence was.
+- One change of a page is on its way at a time. What is typed meanwhile is one next change. Each has the page's name and a number, so one that is sent twice counts once.
+- The server writes a change to its file before it says yes. The page keeps what it has no yes for, also over a reload, and sends it again until there is one. So a crash of either loses nothing that was on the screen a moment before.
+- The last changes are kept, 200 at most. A page that was away for longer compares its last text with today's and goes on from there.
+- An agent's `edit` replaces words in the text as it is now. Its `write` names the version it read, and only what differs from that version changes. In Pi, `write` takes away what a person typed in that stretch since.
+
+**Why not Pi's way.** Ids for letters are needed when there is no server that sees everything, or when a change has to find its place after a year. We have the server, and the ids cost memory for each letter, their own shape on disk and a step that makes them new. Our way is about 250 lines, works on plain text, and one test with random writers, delays and lost answers shows that all end the same.
+
+**What it costs.** A page asks for the whole text at each change, so a document has at most 500 KB. Pi has 2 MB. Finer live data (D3) would change that.
+
 ### Code mode
 
 The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and `codemode`. All that plugins give is for scripts. A request has one line for each plugin, and the model looks up the rest with `api()`. So a request with our plugins is 9 kB where it was 25 kB, and one more app costs 40 bytes.
@@ -328,7 +348,9 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
 | Run a command on the page | people only | It is the person's own browser. The agent calls the methods behind it | none |
 | Change their own shortcuts | yes, for the person who asks | `commands__set`, `commands__list` | their settings |
-| Open a view on the person's page | no | It links to it in its answer. Later, with addresses (D4) and tabs | `open` |
+| Open a view on the person's page | a document | `documents__show`: it opens next to the chat on a desk, unless the person is writing, and a phone has a line to press. Other views it links to in its answer. Later, with tabs | `open` |
+| Write in a document, comment on it, answer, bring an earlier text back | yes | `documents__edit`, `write`, `comment`, `reply`, `resolve`, `restore` | tools of the kind |
+| Send comments on a document to the agent | people only | It tells the agent what a person said | `send` |
 | Make a project | with a role | `chats__make_project` | `pi.coding` |
 | Give roles, invite, make groups, make private | with a role: admin there | `things__share`, `things__invite`, `things__private`, `things__group` and others | Share tools |
 | Take a person out of Roam, sign out a browser, make a link for another one | people only | It is about who someone is. Pi keeps it for people too | none |
@@ -564,13 +586,17 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [ ] One view at a time on a phone, with chips
 - [ ] Keys for all of it
 
-### pi.markdown-documents · missing
+### pi.markdown-documents · part
 
-- [ ] A document in a chat or a place
-- [ ] Several people and the agent write at once, with cursors
-- [ ] The agent makes, reads, edits and writes it
-- [ ] Comments on selected text, sent to the agent together
+- [x] A document in a chat or a place, also in New…, in lists and on Home
+- [~] Several people and the agent write at once. Missing: the others' cursors, and undo after someone else wrote
+- [x] The agent makes, reads, edits and writes it, and shows it next to the chat
+- [x] Comments on selected text, sent to the agent together
+- [x] Named with `@`, and the agent reads its text
 - [ ] Formulas and diagrams
+- [ ] A switch for each tool, in each place
+- Differs: a comment is in the document as soon as it is written, for everyone, and sending tells the agent of it. In Pi it is in one browser until it is sent. At most 500 KB, where Pi has 2 MB
+- More here: agents comment too, a comment has answers and can be closed, and earlier texts are kept: when another one goes on writing, after ten minutes, and before much of the text goes. The last 50 of each document
 
 ### pi.mcp · missing
 
@@ -914,7 +940,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 - [x] The message box on top, and New chat with its aurora
 - [x] Needs you, Working, Next, Earlier. What is empty isn't there
-- [~] Everything in one list, at most three of a kind. Missing: documents, boards and widgets, which aren't here
+- [~] Everything in one list, at most three of a kind. Missing: boards and widgets, which aren't here
 - [x] Rows from plugins, such as what comes up today
 - [x] The list holds still while you point at it
 - [x] Cmd+J goes there and back

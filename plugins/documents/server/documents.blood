@@ -1,0 +1,614 @@
+/// Documents: Markdown that people and agents write together, such as a plan, a report or notes. Each is a thing in a place.
+/// Its text is one that several write at once (`roam/together.blood`). Comments stand on words of it and move with them. Earlier texts are kept.
+namespace documents.server
+
+/// Something that was said about the document: a comment, or an answer to one. `sent` says that the agent was told.
+@derive(std.Json, roam.Shape)
+struct Word { pub by: roam.Who, pub at: i64, pub text: str, pub sent: bool = false }
+
+/// A comment on the words from `from` to `to`. When both are the same, the words are gone. `quote` is what they were.
+@derive(std.Json, roam.Shape)
+struct Comment { pub id: u64, pub from: u64, pub to: u64, pub quote: str, pub words: Vec<Word>, pub done: bool = false }
+
+/// An earlier text. It was there until `at`, and `by` wrote in it last. The text is in `earlier/THING-ID.md`.
+@derive(std.Json, roam.Shape)
+struct Earlier { pub id: u64, pub at: i64, pub by: roam.Who }
+
+/// What is kept of a document. `by` wrote in it last, at `at`, and began at `since`. `wrote` has the version that each agent made last.
+@derive(std.Json)
+struct Doc { pub body: roam.together.Text = roam.together.Text { version: 1 }, pub by: roam.Who = roam.Who {}, pub at: i64 = 0, pub since: i64 = 0, pub earlier: Vec<Earlier> = [], pub comments: Vec<Comment> = [], pub last: u64 = 0, pub wrote: Vec<roam.together.Last> = [] }
+
+/// What it begins with.
+@derive(std.Json, roam.Shape)
+struct Begin {
+    /// The first text, in Markdown.
+    pub text: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Which {
+    /// The document's id.
+    pub thing: str
+}
+
+/// What the page shows and goes on from. `earlier` says how many there are.
+@derive(std.Json, roam.Shape)
+struct Now { pub thing: str, pub body: roam.together.Text, pub comments: Vec<Comment> = [], pub earlier: u64 = 0, pub at: i64 = 0, pub by: roam.Who = roam.Who {} }
+
+@derive(std.Json, roam.Shape)
+struct Put { pub thing: str, pub sent: roam.together.Sent }
+
+/// `refused` says why a change wasn't taken, and then the page still has it.
+@derive(std.Json, roam.Shape)
+struct Took { pub body: roam.together.Text, pub refused: str = "" }
+
+/// What an agent reads.
+@derive(std.Json, roam.Shape)
+struct Said { pub by: str, pub text: str }
+
+@derive(std.Json, roam.Shape)
+struct Open { pub id: u64, pub quote: str, pub deleted: bool = false, pub words: Vec<Said> }
+
+@derive(std.Json, roam.Shape)
+struct Read { pub version: u64, pub text: str, pub comments: Vec<Open> = [] }
+
+@derive(std.Json, roam.Shape)
+struct Replace {
+    /// Words that are in the text exactly once.
+    pub old: str
+    pub new: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Edit {
+    /// The document's id.
+    pub thing: str
+    /// They are made one after the other, all or none.
+    pub edits: Vec<Replace>
+}
+
+@derive(std.Json, roam.Shape)
+struct Write {
+    /// The document's id.
+    pub thing: str
+    /// The `version` that documents__read answered.
+    pub version: u64
+    /// All of the new text.
+    pub text: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Remark {
+    /// The document's id.
+    pub thing: str
+    /// The words it is about, as they stand in the text, and long enough to be there only once.
+    pub quote: str
+    pub text: str
+}
+
+/// The same for the page, where the same words can stand in several places. The place counts in the text of `version`.
+@derive(std.Json, roam.Shape)
+struct RemarkAt { pub thing: str, pub version: u64, pub from: u64, pub to: u64, pub text: str }
+
+@derive(std.Json, roam.Shape)
+struct Reply {
+    /// The document's id.
+    pub thing: str
+    /// The comment's id.
+    pub comment: u64
+    pub text: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Resolve {
+    /// The document's id.
+    pub thing: str
+    /// The comment's id.
+    pub comment: u64
+    /// False opens it again.
+    pub done: bool = true
+}
+
+@derive(std.Json, roam.Shape)
+struct One {
+    /// The document's id.
+    pub thing: str
+    /// The id of the earlier text, from documents__history.
+    pub id: u64
+}
+
+@derive(std.Json, roam.Shape)
+struct Text { pub text: str }
+
+/// A document as Home lists it. `touched` is when it was written in.
+@derive(std.Json, roam.Shape)
+struct Row { pub id: str, pub name: str, pub at: str, pub touched: i64 }
+
+/// What the chat shows of comments that were sent, and of a document that was shown.
+@derive(std.Json, roam.Shape)
+struct Told { pub thing: str, pub name: str, pub comments: Vec<Open> = [] }
+
+/// A page asks for the whole text at each change, so it can't be of any length.
+const LONGEST: u64 = 500_000
+const REMARK: u64 = 4_000
+const QUOTE: u64 = 2_000
+const EDITS: u64 = 100
+/// Who goes on writing makes one earlier text in this time.
+const STRETCH_MS: i64 = 600_000
+/// When two write in turns, a text is kept once in this time.
+const TURNS_MS: i64 = 60_000
+/// One is kept in any case when so many letters go at once.
+const MANY: u64 = 200
+const KEPT: u64 = 50
+const ROWS: u64 = 30
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") } }
+
+fn time() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Texts here have only `\n` at a line's end, because a field in a browser has.
+fn plain(text: str) -> str { text.replace("\r\n", "\n").replace("\r", "\n") }
+
+fn fits(size: u64) fails { host.Refused } { if size > LONGEST { fail no("The document would be larger than ${LONGEST / 1000} KB.") } }
+
+fn short(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
+
+fn file_of(thing: str, id: u64) -> str { "earlier/$thing-$id.md" }
+
+/// How a name is told to a model and shown on the page.
+fn name_of(by: roam.Who) -> str { if by.kind == "person" { by.name.clone() } else { "Agent" } }
+
+// ---- Writing
+
+/// Keeps the text as it is before someone else writes in it, or the same one for longer, or before much of it goes. `apart` keeps it in any case.
+fn keep_earlier(thing: str, mut d: Doc, change: [roam.together.Piece], by: roam.Who, now: i64, apart: bool) needs { std.sys.Fs } fails { host.Refused } {
+    let first = d.by.kind.is_empty()
+    let gone: u64 = 0
+    for p in change { gone += p.cut.len() }
+    let other = d.by.id != by.id || d.by.kind != by.kind
+    let new = first || gone > MANY || other && (d.earlier.is_empty() || now - d.since > TURNS_MS) || now - d.since > STRETCH_MS
+    if (new || apart) && !first && !d.body.text.trim().is_empty() {
+        let id = if d.earlier.is_empty() { 1 } else { d.earlier[d.earlier.len() - 1].id + 1 }
+        try {
+            std.sys.Fs.make_dir_all("earlier")?
+            std.sys.Fs.write_atomic(file_of(thing, id), std.bytes.of_str(d.body.text))?
+        } catch { std.sys.IoError { kind, path } => fail no("$kind: $path") }
+        d.earlier.push(Earlier { id, at: d.at, by: d.by.clone() })
+        if d.earlier.len() > KEPT {
+            std.sys.Fs.remove(file_of(thing, d.earlier[0].id)) ?? ()
+            d.earlier = d.earlier.slice(1, d.earlier.len())
+        }
+    }
+    if new || apart { d.since = now }
+}
+
+/// What follows a change that was made: where the comments are, and who wrote last.
+fn wrote(mut d: Doc, change: [roam.together.Piece], by: roam.Who, now: i64) {
+    for c in mut d.comments {
+        if c.from >= c.to { continue }
+        c.from = roam.together.moved(c.from, change, true)
+        c.to = roam.together.moved(c.to, change, false)
+        if c.from > c.to { c.from = c.to }
+    }
+    d.by = by.clone()
+    d.at = now
+    if by.kind == "agent" {
+        let all: Vec<roam.together.Last> = []
+        for w in d.wrote { if w.page != by.id { all.push(w.clone()) } }
+        all.push(roam.together.Last { page: by.id.clone(), number: d.body.version })
+        d.wrote = if all.len() > KEPT { all.slice(1, all.len()) } else { all }
+    }
+}
+
+/// Makes a change on today's text for someone without a page.
+fn change(thing: str, mut d: Doc, change: [roam.together.Piece], by: roam.Who, now: i64, apart: bool) needs { std.sys.Fs } fails { host.Refused } {
+    if change.is_empty() { return }
+    fits((roam.together.made(d.body.text, change) ?? fail no("that doesn't fit the text")).len())?
+    keep_earlier(thing, mut d, change, by, now, apart)?
+    let _ = d.body.make(change)
+    wrote(mut d, change, by, now)
+}
+
+/// Takes what a person typed. The change is answered in the way the page can go on from, also when it isn't taken.
+fn take(mut d: Doc, p: Put, by: roam.Who, now: i64) -> Took needs { std.sys.Fs } fails { host.Refused } {
+    if d.body.has(p.sent.page, p.sent.number) { return Took { body: d.body.clone() } }
+    // From too long ago: the page goes on from today's text, and sends it again.
+    let here = d.body.moved(p.sent.version, p.sent.change) ?? return Took { body: d.body.clone() }
+    let size = (roam.together.made(d.body.text, here) ?? "").len()
+    if size > LONGEST { return Took { body: d.body.clone(), refused: "The document would be larger than ${LONGEST / 1000} KB." } }
+    keep_earlier(p.thing, mut d, here, by, now, false)?
+    if d.body.take(p.sent) is .Some(done) { wrote(mut d, done, by, now) }
+    Took { body: d.body.clone() }
+}
+
+fn put(p: Put, by: roam.Who) -> Took needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    host.with_thing<Doc, Took, host.Refused>(p.thing, Doc {}, { mut d => take(mut d, p, by, now)? })?
+}
+
+/// The change that some replacements are together. Each has to be there exactly once in what the ones before it left.
+fn edits_of(text: str, edits: [Replace]) -> Vec<roam.together.Piece> fails { host.Refused } {
+    if edits.is_empty() || edits.len() > EDITS { fail no("give 1 to $EDITS edits") }
+    let out: Vec<roam.together.Piece> = []
+    let now = text.clone()
+    let n: u64 = 0
+    for e in edits {
+        n += 1
+        let old = plain(e.old)
+        if old.is_empty() { fail no("edit $n: `old` is empty") }
+        let at = now.find(old) ?? fail no("edit $n: its `old` is not in the text. Nothing was changed. Read the document again")
+        if now[at + 1..now.len()].contains(old) { fail no("edit $n: its `old` is in the text more than once. Nothing was changed. Give more of what stands around it") }
+        // Only what differs in it, so that what someone types in the rest of it stays where it is.
+        let one: Vec<roam.together.Piece> = if at == 0 { [] } else { [roam.together.Piece { keep: at }] }
+        for p in roam.together.between(old, plain(e.new)) { one.push(p.clone()) }
+        now = roam.together.made(now, one) ?? fail no("edit $n does not fit")
+        out = roam.together.joined(out, one)
+    }
+    out
+}
+
+fn edit(e: Edit, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    host.with_thing<Doc, (), host.Refused>(e.thing, Doc {}, { mut d => change(e.thing, mut d, edits_of(d.body.text, e.edits)?, by, now, false)? })?
+}
+
+/// A text that was written anew from an older one. What others wrote since stays.
+fn write_in(mut d: Doc, w: Write, by: roam.Who, now: i64) needs { std.sys.Fs } fails { host.Refused } {
+    for x in d.wrote { if x.page == by.id && x.number > w.version { fail no("You changed the document after you read version ${w.version}, so this text is made from an old one. Read it again, then write") } }
+    let old = d.body.at(w.version) ?? fail no("Version ${w.version} is too long ago, or there is none. Read the document again, then write")
+    let new = plain(w.text)
+    fits(new.len())?
+    let here = d.body.moved(w.version, roam.together.between(old, new)) ?? fail no("that doesn't fit the text")
+    change(w.thing, mut d, here, by, now, true)?
+}
+
+fn write(w: Write, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    host.with_thing<Doc, (), host.Refused>(w.thing, Doc {}, { mut d => write_in(mut d, w, by, now)? })?
+}
+
+// ---- Earlier texts
+
+fn earlier(o: One) -> str needs { std.sys.Fs } fails { host.Refused } {
+    for e in host.thing(o.thing, Doc {}).earlier { if e.id == o.id { return std.sys.Fs.read_text(file_of(o.thing, e.id)) ?? fail no("that text can't be read") } }
+    fail no("there is no earlier text ${o.id}")
+}
+
+fn restore(o: One, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    let text = earlier(o)?
+    host.with_thing<Doc, (), host.Refused>(o.thing, Doc {}, { mut d => change(o.thing, mut d, roam.together.between(d.body.text, text), by, now, true)? })?
+}
+
+// ---- Comments
+
+fn said(text: str) -> str fails { host.Refused } {
+    let out = plain(text).trim().clone()
+    if out.is_empty() { fail no("the comment is empty") }
+    if out.len() > REMARK { fail no("a comment has at most $REMARK letters") }
+    out
+}
+
+fn add_comment(mut d: Doc, from: u64, to: u64, text: str, by: roam.Who, now: i64) -> u64 fails { host.Refused } {
+    let words = said(text)?
+    if from >= to || to > d.body.text.len() || !d.body.text.is_char_boundary(from) || !d.body.text.is_char_boundary(to) { fail no("The words it is about are gone. Select them again.") }
+    d.last += 1
+    d.comments.push(Comment { id: d.last, from, to, quote: short(d.body.text[from..to].clone(), QUOTE), words: [Word { by: by.clone(), at: now, text: words, sent: by.kind != "person" }] })
+    d.last
+}
+
+fn remark(r: Remark, by: roam.Who) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    host.with_thing<Doc, u64, host.Refused>(r.thing, Doc {}, { mut d =>
+        let quote = plain(r.quote)
+        if quote.is_empty() { fail no("`quote` is empty") }
+        let at = d.body.text.find(quote) ?? fail no("`quote` is not in the text")
+        if d.body.text[at + 1..d.body.text.len()].contains(quote) { fail no("`quote` is in the text more than once. Give more words") }
+        add_comment(mut d, at, at + quote.len(), r.text, by, now)?
+    })?
+}
+
+fn remark_at(r: RemarkAt, by: roam.Who) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    host.with_thing<Doc, u64, host.Refused>(r.thing, Doc {}, { mut d =>
+        let _ = d.body.at(r.version) ?? fail no("The text changed too much since. Select the words again.")
+        let from = r.from
+        let to = r.to
+        for i in d.body.changes.len() - (d.body.version - r.version)..d.body.changes.len() {
+            from = roam.together.moved(from, d.body.changes[i].change, true)
+            to = roam.together.moved(to, d.body.changes[i].change, false)
+        }
+        add_comment(mut d, from, to, r.text, by, now)?
+    })?
+}
+
+fn reply(r: Reply, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let now = time()
+    let text = said(r.text)?
+    host.with_thing<Doc, (), host.Refused>(r.thing, Doc {}, { mut d =>
+        for c in mut d.comments { if c.id == r.comment {
+            c.words.push(Word { by: by.clone(), at: now, text: text.clone(), sent: by.kind != "person" })
+            // Whoever answers has not done with it.
+            c.done = false
+            return ()
+        } }
+        fail no("there is no comment ${r.comment}")
+    })?
+}
+
+fn resolve(r: Resolve) needs { std.sys.Fs } fails { host.Refused } {
+    host.with_thing<Doc, (), host.Refused>(r.thing, Doc {}, { mut d =>
+        for c in mut d.comments { if c.id == r.comment {
+            c.done = r.done
+            return ()
+        } }
+        fail no("there is no comment ${r.comment}")
+    })?
+}
+
+/// A comment as it is read now, with the words as they stand there today.
+fn open(d: Doc, c: Comment) -> Open {
+    let words: Vec<Said> = []
+    for w in c.words { words.push(Said { by: name_of(w.by), text: w.text.clone() }) }
+    Open { id: c.id, quote: if c.from < c.to { short(d.body.text[c.from..c.to].clone(), QUOTE) } else { c.quote.clone() }, deleted: c.from >= c.to, words }
+}
+
+/// What this person said and the agent wasn't told yet.
+fn unsent(d: Doc, by: roam.Who) -> Vec<Comment> {
+    let out: Vec<Comment> = []
+    for c in d.comments {
+        let new = false
+        for w in c.words { if !w.sent && w.by.id == by.id { new = true } }
+        if new && !c.done { out.push(c.clone()) }
+    }
+    out
+}
+
+fn told(thing: str, name: str, all: [Open]) -> str {
+    let out = "<document-comments document=\"${roam.safe(thing)}\" name=\"${roam.safe(name)}\">\n"
+    for c in all {
+        out.push("<comment id=\"${c.id}\"><quote${if c.deleted { " deleted=\"true\"" } else { "" }}>${roam.safe(c.quote)}</quote>")
+        for w in c.words { out.push("<text by=\"${roam.safe(w.by)}\">${roam.safe(w.text)}</text>") }
+        out.push("</comment>\n")
+    }
+    "$out</document-comments>"
+}
+
+/// Tells the agent of the chat that the document is open in what a person said about it. The message has a key, so after a crash in between it is sent once.
+fn send(c: host.Call, thing: str) needs { host.Reach } fails { host.Refused } {
+    if c.session.is_empty() { fail no("Comments go to the agent of the chat that the document is open in. Open it from a chat.") }
+    if !host.may(c, c.session, "participant") { fail no("You may not write to the agent of this chat.") }
+    let d = host.thing(thing, Doc {})
+    let new = unsent(d, c.by)
+    if new.is_empty() { return }
+    let all: Vec<Open> = []
+    let key = "documents/$thing/${c.by.id}"
+    for one in new {
+        all.push(open(d, one))
+        key.push("/${one.id}.${one.words.len()}")
+    }
+    let name = host.thing_of(c, thing)?.name.clone()
+    host.add(c.session, host.Said { entry: "comments", key, text: "${c.by.name} commented on a document.\n${told(thing, name, all)}", data: roam.json(Told { thing: thing.clone(), name: name.clone(), comments: all.clone() }) })?
+    mark_sent(thing, c.by, new)?
+}
+
+fn mark_sent(thing: str, by: roam.Who, new: [Comment]) needs { std.sys.Fs } fails { host.Refused } {
+    host.with_thing<Doc, (), host.Refused>(thing, Doc {}, { mut d => for one in mut d.comments {
+        for x in new { if x.id == one.id {
+            let i: u64 = 0
+            for w in mut one.words {
+                // What was added since is still to be sent.
+                if i < x.words.len() && w.by.id == by.id { w.sent = true }
+                i += 1
+            }
+        } }
+    } })?
+}
+
+// ---- What is asked
+
+/// The documents that someone sees, the one that was written in last first.
+fn list(c: host.Call) -> Vec<Row> needs { host.Reach } fails { host.Refused } {
+    let out: Vec<Row> = []
+    for t in host.own_things()? { if t.archived == 0 {
+        let touched = (try std.sys.Fs.stat("things/${t.id}.json")).ok().map({ move s => s.modified.ns / 1_000_000 }) ?? t.made
+        out.push(Row { id: t.id.clone(), name: t.name.clone(), at: t.at.clone(), touched })
+    } }
+    out.sort_by({ a, b => b.touched.cmp(a.touched) })
+    let seen: Vec<Row> = []
+    for r in out {
+        if seen.len() == ROWS { break }
+        if host.may(c, r.id, "viewer") { seen.push(r.clone()) }
+    }
+    seen
+}
+
+/// What the agent reads of a document that a message names.
+fn expand(c: host.Call, e: roam.Expand) -> roam.Expanded needs { host.Reach } {
+    let thing = (std.json.decode<Which>(e.of.encode()) ?? Which { thing: "" }).thing.clone()
+    let there = false
+    for t in host.things_at(c, c.from()) ?? [] { if t.id == thing && !t.hidden && t.kind == "documents/document" { there = true } }
+    if !there { if (try host.thing_of(c, thing)) is .Ok(t) { there = t.kind == "documents/document" } }
+    if !there { return roam.Expanded { closed: "the agents of this chat can't see that document" } }
+    let d = host.thing(thing, Doc {})
+    let (text, left) = first_lines(d.body.text, e.bytes, e.lines)
+    let version: Vec<str> = ["version", "${d.body.version}"]
+    roam.Expanded { has: [version], text, cut: if left == 0 { "" } else { "$left more lines, all of it with documents__read" } }
+}
+
+/// As many whole lines as there is room for, and how many are left.
+fn first_lines(text: str, bytes: u64, most: u64) -> (str, u64) {
+    let lines = text.split("\n")
+    let out = ""
+    let n: u64 = 0
+    while n < lines.len() && n < most && out.len() + lines[n].len() + 1 <= bytes {
+        if n > 0 { out.push("\n") }
+        out.push(lines[n])
+        n += 1
+    }
+    (out, lines.len() - n)
+}
+
+fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    match c.method {
+        "list" => std.json.encode(list(c)?)
+        "now" => {
+            let thing = args<Which>(c)?.thing.clone()
+            let d = host.thing(thing, Doc {})
+            std.json.encode(Now { thing, body: d.body.clone(), comments: d.comments.clone(), earlier: d.earlier.len(), at: d.at, by: d.by.clone() })
+        }
+        "expand" => std.json.encode(expand(c, args<roam.Expand>(c)?))
+        "put" => std.json.encode(put(args<Put>(c)?, c.by)?)
+        "read" => {
+            let d = host.thing(args<Which>(c)?.thing, Doc {})
+            let out = Read { version: d.body.version, text: d.body.text.clone() }
+            for one in d.comments { if !one.done { out.comments.push(open(d, one)) } }
+            std.json.encode(out)
+        }
+        "edit" => {
+            edit(args<Edit>(c)?, c.by)?
+            "\"changed\""
+        }
+        "write" => {
+            write(args<Write>(c)?, c.by)?
+            "\"written\""
+        }
+        "comment" => std.json.encode(remark(args<Remark>(c)?, c.by)?)
+        "comment-at" => std.json.encode(remark_at(args<RemarkAt>(c)?, c.by)?)
+        "reply" => {
+            reply(args<Reply>(c)?, c.by)?
+            "\"answered\""
+        }
+        "resolve" => {
+            resolve(args<Resolve>(c)?)?
+            "\"done\""
+        }
+        "send" => {
+            send(c, args<Which>(c)?.thing)?
+            "\"sent\""
+        }
+        "history" => std.json.encode(host.thing(args<Which>(c)?.thing, Doc {}).earlier)
+        "earlier" => std.json.encode(Text { text: earlier(args<One>(c)?)? })
+        "restore" => {
+            restore(args<One>(c)?, c.by)?
+            "\"restored\""
+        }
+        "show" => {
+            let thing = args<Which>(c)?.thing.clone()
+            if c.conversation.is_empty() { fail no("there is no chat to show it in") }
+            host.add(c.conversation, host.Said { entry: "shown", key: "documents/shown/${c.call}", data: roam.json(Told { thing: thing.clone(), name: host.thing_of(c, thing)?.name.clone() }) })?
+            "\"shown\""
+        }
+        _ => fail no("there is no ${c.method}")
+    }
+}
+
+fn begin(n: host.New) needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let text = plain((std.json.decode<Begin>(n.input.encode()) ?? Begin {}).text)
+    fits(text.len())?
+    let now = time()
+    host.save_thing(n.thing, Doc { body: roam.together.Text { text, version: 1 }, by: n.by.clone(), at: now, since: now })?
+}
+
+fn forget(thing: str) needs { std.sys.Fs } {
+    for f in std.sys.Fs.list("earlier") ?? [] { if f.name.starts_with("$thing-") { std.sys.Fs.remove("earlier/${f.name}") ?? () } }
+}
+
+layer Documents: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } { answer(c)? }
+
+    fn work() -> Option<i64> { .None }
+
+    fn make(n: host.New) fails { host.Refused } { begin(n)? }
+
+    fn step(s: host.Step) fails { host.Refused } { if s.what == "gone" { forget(s.thing) } }
+}
+
+/// For a method about one document that agents have as a tool.
+fn tool(name: str, takes: std.json.Value, answers: std.json.Value, least: str, safe: bool, words: str) -> roam.Method {
+    roam.Method { name: name.clone(), takes: takes.clone(), answers: answers.clone(), people: least.clone(), agents: least.clone(), kind: "document", safe, tool: words.clone() }
+}
+
+fn about() -> roam.About {
+    let which = roam.shape<Which>()
+    let text = roam.shape<str>()
+    roam.About { version: 1, tools: "Documents: Markdown that a person keeps or works on with you, such as a plan, a report or notes. Make, show, read and change them, comment on them, and answer comments.", kinds: [
+        roam.Kind { name: "document", icon: roam.icons.DESCRIPTION, takes: roam.shape<Begin>(), tool: "Make a document: Markdown that a person keeps or works on with you, such as a plan, a report or notes. `input.text` is its first text. The person doesn't see it before you call documents__show with the id that this answers. What they only need to read once belongs in your answer instead." }
+    ], methods: [
+        tool("read", which.clone(), roam.shape<Read>(), "viewer", true, "Read a document: its text now, its version, and the open comments on it.")
+        tool("edit", roam.shape<Edit>(), text.clone(), "participant", false, "Change parts of a document as it is now. People may be writing in it at the same time, and what they write stays. The way to change anything less than the whole text.")
+        tool("write", roam.shape<Write>(), text.clone(), "participant", false, "Write a document anew. Read it first and give that version, so that what others wrote since then stays.")
+        tool("show", which.clone(), text.clone(), "viewer", true, "Show a document to the person, next to this chat.")
+        tool("comment", roam.shape<Remark>(), roam.shape<u64>(), "participant", false, "Comment on words of a document without changing them. Answers the comment's id.")
+        tool("reply", roam.shape<Reply>(), text.clone(), "participant", false, "Answer a comment on a document, where people read it.")
+        tool("resolve", roam.shape<Resolve>(), text.clone(), "participant", true, "Close a comment on a document once what it asks for is done.")
+        tool("history", which.clone(), roam.shape<Vec<Earlier>>(), "viewer", true, "The earlier texts of a document that are kept: until when each was there, in milliseconds, and who wrote in it last.")
+        tool("earlier", roam.shape<One>(), roam.shape<Text>(), "viewer", true, "Read an earlier text of a document.")
+        tool("restore", roam.shape<One>(), text.clone(), "participant", false, "Bring an earlier text of a document back. The one it has now is kept too.")
+        roam.Method { name: "list", answers: roam.shape<Vec<Row>>(), people: "viewer", people_only: "it is what Home lists, and things__list has the documents of a place" }
+        roam.Method { name: "now", takes: which.clone(), answers: roam.shape<Now>(), people: "viewer", kind: "document", people_only: "it is what the page goes on from, and documents__read says the same" }
+        roam.Method { name: "put", takes: roam.shape<Put>(), answers: roam.shape<Took>(), people: "participant", kind: "document", people_only: "it takes what is typed on a page, and documents__edit and documents__write do it for agents" }
+        roam.Method { name: "comment-at", takes: roam.shape<RemarkAt>(), answers: roam.shape<u64>(), people: "participant", kind: "document", people_only: "it is for words that were selected on a page, and documents__comment names them" }
+        roam.Method { name: "expand", takes: roam.shape<roam.Expand>(), answers: roam.shape<roam.Expanded>(), agents: "viewer" }
+        roam.Method { name: "send", takes: which.clone(), answers: text.clone(), people: "viewer", kind: "document", people_only: "it tells the agent what a person said" }
+    ], adds: [roam.Add { to: "mentions@1/types", value: roam.json(roam.MentionType { kind: "document", expand: "expand" }) }] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Documents } { host.serve()? } }? }
+}
+
+test "replacements are one change, and each has to be there once" {
+    let text = "one two three two"
+    let c = edits_of(text, [Replace { old: "one", new: "1" }, Replace { old: "1 two", new: "1 deux" }])?
+    assert roam.together.made(text, c) == .Some("1 deux three two")
+    let twice: Option<Vec<roam.together.Piece>> = (try edits_of(text, [Replace { old: "two" }])).ok()
+    let none: Option<Vec<roam.together.Piece>> = (try edits_of(text, [Replace { old: "four" }])).ok()
+    // Two that overlap are two as well.
+    let over: Option<Vec<roam.together.Piece>> = (try edits_of("aaa", [Replace { old: "aa" }])).ok()
+    assert twice.is_none() && none.is_none() && over.is_none()
+}
+
+test "an agent's new text keeps what a person typed since, and not one made from an old text of its own" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let agent = roam.Who { kind: "agent", id: "7" }
+        let kim = roam.Who { kind: "person", id: "1", name: "Kim" }
+        begin(host.New { thing: "5", kind: "documents/document", at: "roam", name: "Plan", input: roam.json(Begin { text: "a b c\r\n" }), by: agent.clone() })?
+        let _ = put(Put { thing: "5", sent: roam.together.Sent { version: 1, page: "p", number: 1, change: roam.together.stretch("a b c\n", "a b Kim c\n") } }, kim)?
+        write(Write { thing: "5", version: 1, text: "A b c d\n" }, agent)?
+        let d = host.thing("5", Doc {})
+        assert d.body.text == "A b Kim c d\n" && d.earlier.len() == 2 && earlier(One { thing: "5", id: 1 })? == "a b c\n"
+        let again: Option<()> = (try write(Write { thing: "5", version: 1, text: "A b c d e\n" }, agent)).ok()
+        assert again.is_none()
+        restore(One { thing: "5", id: 1 }, kim)?
+        assert host.thing("5", Doc {}).body.text == "a b c\n" && host.thing("5", Doc {}).earlier.len() == 3
+        forget("5")
+        assert (std.sys.Fs.list("earlier") ?? []).is_empty()
+    }
+}
+
+test "a comment stays on its words" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let kim = roam.Who { kind: "person", id: "1", name: "Kim" }
+        host.save_thing("5", Doc { body: roam.together.Text { text: "buy milk and bread", version: 1 } })?
+        assert remark(Remark { thing: "5", quote: "milk", text: "Oat?" }, kim)? == 1
+        edit(Edit { thing: "5", edits: [Replace { old: "buy", new: "go and buy" }] }, kim)?
+        let d = host.thing("5", Doc {})
+        assert open(d, d.comments[0]).quote == "milk" && unsent(d, kim).len() == 1
+        // Selected on the first text, and said after it changed.
+        assert remark_at(RemarkAt { thing: "5", version: 1, from: 13, to: 18, text: "Rye" }, kim)? == 2
+        let now = host.thing("5", Doc {})
+        assert open(now, now.comments[1]).quote == "bread"
+        edit(Edit { thing: "5", edits: [Replace { old: "milk and " }] }, kim)?
+        let last = host.thing("5", Doc {})
+        assert open(last, last.comments[0]).deleted && open(last, last.comments[0]).quote == "milk" && !open(last, last.comments[1]).deleted
+        assert told("5", "<b>", [open(last, last.comments[0])]).contains("name=\"&lt;b&gt;\">\n<comment id=\"1\"><quote deleted=\"true\">milk</quote><text by=\"Kim\">Oat?</text></comment>")
+    }
+}
+
+test "a message that names a document has as much of it as fits" {
+    assert first_lines("a\nbé\nc", 100, 10) == ("a\nbé\nc", 0) && first_lines("a\nbé\nc", 6, 10) == ("a\nbé", 1) && first_lines("a\nb", 100, 1) == ("a", 1)
+    assert first_lines("a long line", 4, 9) == ("", 1)
+}

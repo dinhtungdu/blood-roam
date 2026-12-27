@@ -37,6 +37,7 @@ async function load(bytes) {
 
 // What the person sees of these is a property, which stops following the attribute once they touched the field.
 function follow(el, name, value) {
+  if (name === "value" && el.hasAttribute("on-write")) return refill(el, value ?? "")
   if (name === "value" && el.type !== "file" && el.value !== undefined && el.value !== value) {
     el.value = value ?? ""
     // Where the cursor goes when a part wrote in the middle of a text.
@@ -45,6 +46,36 @@ function follow(el, name, value) {
   }
   if (name === "selected") el.selected = value !== null
   if (name === "checked") el.checked = value !== null
+}
+
+// A field with `on-write` that others write in too gets a new text around the cursor. Not while a letter is made of several keys, which that would break off.
+// `el.told` is the text in it that its part knows of.
+let composing = null
+function refill(el, value) {
+  if (el === composing || el.value === value) return
+  const old = el.value
+  const most = Math.min(old.length, value.length)
+  let start = 0
+  while (start < most && old[start] === value[start]) start++
+  let end = 0
+  while (end < most - start && old.at(-1 - end) === value.at(-1 - end)) end++
+  const last = value.length - end
+  // Between two changes it is found by the words after it, or else by those before it.
+  const find = (at) => {
+    for (let size = 32; size; size >>= 1) for (const [from, to] of [[at, at + size], [at - size, at]]) {
+      if (from < 0 || to > old.length) continue
+      const words = old.slice(from, to)
+      let best = -1
+      for (let i = value.indexOf(words, Math.max(0, start - size)); i >= 0 && i <= last; i = value.indexOf(words, i + 1)) if (best < 0 || Math.abs(i - from) < Math.abs(best - from)) best = i
+      if (best >= 0) return best + at - from
+    }
+    return Math.min(at, last)
+  }
+  const put = (at) => (at <= start ? at : at >= old.length - end ? at + value.length - old.length : find(at))
+  const [from, to, way, top] = [put(el.selectionStart), put(el.selectionEnd), el.selectionDirection, el.scrollTop]
+  el.value = el.told = value
+  el.setSelectionRange(from, to, way)
+  el.scrollTop = top
 }
 
 // When something was, on the person's own clock: "14:05", "Yesterday 14:05", "Monday 14:05", "3 Dec, 14:05".
@@ -333,6 +364,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   function question(part, box, rest) {
     const known = reading(part, box.scope)
     const slot = box.parentNode
+    // What the slot's owner says besides the data that it gives.
+    if (slot.hasAttribute("from") && slot.hasAttribute("given")) known.with = JSON.parse(slot.getAttribute("given"))
     const given = as(part, slot.getAttribute("from") ?? `given/${slot.getAttribute("name")}`, box.given)
     box.told = given === box.given ? null : JSON.stringify(given)
     return { part: part.name, given, data: known, state: states.get(box.place) ?? null, ...rest }
@@ -564,6 +597,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     el.animate([{ background: "var(--semantic-color-background-fill-secondary)" }, { background: "transparent" }], 2500)
   }
 
+  const FRESH = 10_000
+  const fresh = new Set()
   // What only the browser can do once everything is drawn.
   function settle() {
     if (revealing) reveal()
@@ -595,6 +630,15 @@ export function createPage(root, { call, need, report, saved, version: today, ol
         happened(box, { name: el.getAttribute("on-seen") })
       }, { root: el.closest("[keep-end]"), rootMargin: "600px" })
       seen.observe(el)
+    }
+    // Something that came just now, told once for each `key`, so that it can be opened. Not on a phone, where it would take the place of what is read,
+    // and not under someone who writes.
+    for (const el of root.querySelectorAll("[on-fresh]")) {
+      const key = el.getAttribute("key")
+      if (fresh.has(key)) continue
+      fresh.add(key)
+      const writing = document.activeElement?.matches("input, textarea") && document.activeElement.value
+      if (Date.now() - Number(el.dataset.at) < FRESH && !phone.matches && !writing && document.visibilityState === "visible") setTimeout(() => el.isConnected && happened(el.closest("roam-part"), { name: el.getAttribute("on-fresh") }))
     }
     for (const el of root.querySelectorAll("[high-as]")) {
       if (el.measured) continue
@@ -744,7 +788,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     for (const one of answer.calls ?? []) {
       const why = unversioned(box.entry.plugin, one.to)
       const knows = plugins.get(box.entry.plugin).knows
-      const done = why ? Promise.resolve({ ok: false, value: why }) : call(one.to, newer(knows, one.to, one.args), box.scope)
+      const done = why ? Promise.resolve({ ok: false, value: why }) : call(one.to, newer(knows, one.to, one.args), box.scope, one.again)
       done.then((result) => {
         if (result.ok) result = { ...result, answer: older(knows, one.to, result.answer) }
         if (one.then && plugins.has(box.entry.plugin)) happened(box, { name: one.then, ...result })
@@ -946,6 +990,59 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     if (el) takeFiles(el, [...event.dataTransfer.items].filter((one) => one.kind === "file" && !one.webkitGetAsEntry?.()?.isDirectory).map((one) => one.getAsFile()))
   })
 
+  // A field with `on-write` tells what the person wrote as the text it had before, `was`, and the one it has now. Its part can know of more
+  // by then, which came in while a letter was being made.
+  function wrote(el) {
+    const was = el.told ?? el.getAttribute("value") ?? ""
+    if (was === el.value) return
+    el.told = el.value
+    happened(el.closest("roam-part"), { name: el.getAttribute("on-write"), value: el.value, fields: { was } })
+  }
+  const writes = ({ target }) => (target.hasAttribute?.("on-write") ? target : null)
+  root.addEventListener("compositionstart", (event) => {
+    composing = writes(event)
+    if (composing) composing.told ??= composing.value
+  })
+  root.addEventListener("input", (event) => writes(event) && wrote(event.target))
+  root.addEventListener("compositionend", (event) => {
+    composing = null
+    const el = writes(event)
+    if (!el) return
+    wrote(el)
+    refill(el, el.getAttribute("value") ?? "")
+  })
+
+  // An element with `on-select` tells which words in it are selected, and "" once none are. Those in it with `data-from` and `data-to` say what they stand for:
+  // it gets the `from` of the first one, the `to` of the last one, and the words `before` in the first one.
+  let choosing
+  document.addEventListener("selectionchange", () => {
+    clearTimeout(choosing)
+    choosing = setTimeout(() => {
+      const chosen = getSelection()
+      const range = chosen.rangeCount && !chosen.isCollapsed ? chosen.getRangeAt(0).cloneRange() : null
+      const at = (node) => (node.nodeType === 1 ? node : node.parentElement)
+      for (const el of root.querySelectorAll("[on-select]")) {
+        // Three presses select up to the start of what comes next.
+        const inside = range && el.contains(range.startContainer)
+        if (inside && !el.contains(range.endContainer)) range.setEndAfter(el.lastElementChild)
+        const words = inside ? range.toString().trim() : ""
+        const first = words && at(range.startContainer).closest("[data-from]")
+        const last = words && at(range.endContainer).closest("[data-to]")
+        const now = first && last ? words : ""
+        if (now === (el.chosen ?? "") && !now) continue
+        el.chosen = now
+        const fields = {}
+        if (now) {
+          const before = document.createRange()
+          before.setStart(first, 0)
+          before.setEnd(range.startContainer, range.startOffset)
+          Object.assign(fields, { from: first.dataset.from, to: last.dataset.to, before: before.toString() })
+        }
+        happened(el.closest("roam-part"), { name: el.getAttribute("on-select"), value: now, fields })
+      }
+    }, 250)
+  })
+
   // A field with `on-keys` gives every key, typed text and paste to its part and keeps nothing itself.
   // It holds a mark no one sees, because a phone says nothing when a letter is deleted from an empty field.
   const MARK = "\u200b"
@@ -1130,6 +1227,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       return out
     },
     // The data in use whose name starts like this.
+    knows: (name) => data[name] != null,
     names: (start) => [...asked].filter((name) => name.startsWith(start)),
     // Drops what was asked with an argument, such as a folder.
     forgetPlaces() {

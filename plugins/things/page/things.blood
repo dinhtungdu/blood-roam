@@ -229,7 +229,7 @@ fn around(one: One) -> str {
     let t = one.thing.clone()
     let name = roam.safe(t.name)
     let note = if t.archived > 0 { "<p class=\"note\">It is in the archive, so it can only be read.</p>" } else { "" }
-    "<style>$STYLE</style><div class=\"thing\"><div class=\"head\"><h1>$name</h1><button class=\"quiet sign\" on-click=\"menu\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>$note<div class=\"inside\">${roam.slot("thing.${t.kind} thing-missing", t.id, roam.json(t).encode())}</div></div>"
+    "<style>$STYLE</style><div class=\"thing\"><div class=\"head\"><h1>$name</h1><button class=\"quiet sign\" on-click=\"menu\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>$note<div class=\"within\">${roam.slot("thing.${t.kind} thing-missing", t.id, roam.json(t).encode())}</div></div>"
 }
 
 // ---- The menu of a thing or a project
@@ -329,7 +329,9 @@ const STYLE: str = """
 }
 .holds .entry.idle .name { color: var(--semantic-color-text-secondary) }
 .thing { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding: 16px max(16px, calc(50% - 400px)) 24px }
-.thing > .inside { flex: 1; min-height: 0; margin-top: 12px; overflow-wrap: anywhere }
+/* The name stays while what is in it goes by. A plugin can lay its own buttons in the same row, left of the last one. */
+.thing > .head { position: sticky; top: -16px; z-index: 2; margin: -16px 0 0; padding: 12px 0 8px; background: var(--studio-pane) }
+.thing > .within { flex: 1 0 auto; margin-top: 4px; overflow-wrap: anywhere }
 """
 
 @export("part")

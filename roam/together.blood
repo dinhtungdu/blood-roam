@@ -1,0 +1,434 @@
+/// A text that several people and agents write at the same time, and where nobody's words are lost.
+///
+/// A change is a list of pieces over the whole text: keep so much, cut this, put that. A server side has the text (`Text`) and takes one change after the other.
+/// A page has what its person typed on top of the last text it knows (`Mine`). Both move changes over each other with the same function, `after`, and so end at the same text.
+/// `PORTING.md` has why it is made like this, and `plugins/documents` uses it. Places in a text are counted in bytes.
+namespace roam.together
+
+/// One of the three. A change ends where its last piece does, and the rest of the text stays.
+@derive(std.Json, roam.Shape)
+pub struct Piece {
+    pub keep: u64 = 0
+    @std.Json(omit_empty: true) pub cut: str = ""
+    @std.Json(omit_empty: true) pub put: str = ""
+}
+
+/// A change that was taken. `page` and `number` say which one of whom it is.
+@derive(std.Json, roam.Shape)
+pub struct Taken { @std.Json(omit_empty: true) pub page: str = "", pub number: u64 = 0, pub change: Vec<Piece> = [] }
+
+/// The number of the last change that was taken of a page.
+@derive(std.Json, roam.Shape)
+pub struct Last { pub page: str, pub number: u64 }
+
+/// What a server side keeps. Each change makes `version` one more. `changes` are the last ones, up to this version.
+@derive(std.Json, roam.Shape)
+pub struct Text { pub text: str = "", pub version: u64 = 0, pub changes: Vec<Taken> = [], pub pages: Vec<Last> = [] }
+
+/// What a page sends: a change that it made on `version`.
+@derive(std.Json, roam.Shape)
+pub struct Sent { pub version: u64, pub page: str, pub number: u64, pub change: Vec<Piece> = [] }
+
+/// What a page keeps: the last text it knows, the change on its way, and what was typed since.
+@derive(std.Json, roam.Shape)
+pub struct Mine { pub version: u64 = 0, pub text: str = "", pub sent: Option<Taken> = Option.None, pub typed: Vec<Piece> = [], pub number: u64 = 0 }
+
+/// So many of the last changes are kept, and as long as they are not longer than this together.
+const CHANGES: u64 = 200
+const LONGEST: u64 = 100_000
+const PAGES: u64 = 100
+
+// ---- Changes
+
+/// Adds a piece, together with the one before it when they are of one kind.
+priv fn add(mut out: Vec<Piece>, keep: u64, cut: str, put: str) {
+    if keep == 0 && cut.is_empty() && put.is_empty() { return }
+    let n = out.len()
+    if n > 0 {
+        let last = out[n - 1].clone()
+        if keep > 0 && last.keep > 0 || !cut.is_empty() && !last.cut.is_empty() || !put.is_empty() && !last.put.is_empty() {
+            last.keep += keep
+            last.cut.push(cut)
+            last.put.push(put)
+            out[n - 1] = last
+            return
+        }
+    }
+    out.push(Piece { keep, cut: cut.clone(), put: put.clone() })
+}
+
+/// What it keeps at its end says nothing.
+priv fn ended(move all: Vec<Piece>) -> Vec<Piece> {
+    while all.len() > 0 && all[all.len() - 1].keep > 0 { let _ = (try all.pop()).ok() }
+    all
+}
+
+/// Goes through a change piece by piece, and through a part of one. After its end it keeps everything.
+struct Walk { at: u64 = 0, from: u64 = 0 }
+
+const ALL: u64 = 1 << 40
+
+/// What stands next, as what is left of a piece.
+priv fn Walk.now(w: Walk, all: [Piece]) -> Piece {
+    if w.at >= all.len() { return Piece { keep: ALL } }
+    let p = all[w.at]
+    if p.keep > 0 { return Piece { keep: p.keep - w.from } }
+    if !p.cut.is_empty() { return Piece { cut: p.cut[w.from..p.cut.len()].clone() } }
+    Piece { put: p.put[w.from..p.put.len()].clone() }
+}
+
+priv fn Piece.size(p: Piece) -> u64 { p.keep + p.cut.len() + p.put.len() }
+
+priv fn Walk.go(mut w: Walk, all: [Piece], size: u64) {
+    if w.at >= all.len() { return }
+    w.from += size
+    if w.from >= all[w.at].size() {
+        w.at += 1
+        w.from = 0
+    }
+}
+
+priv fn less(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// `mine` as it is to be made after `theirs`, when both were made on the same text. Of two that put something in the same place, `first` says that mine stands first.
+pub fn after(mine: [Piece], theirs: [Piece], first: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let a = Walk {}
+    let b = Walk {}
+    while a.at < mine.len() {
+        let m = a.now(mine)
+        let t = b.now(theirs)
+        if !t.put.is_empty() && !(first && !m.put.is_empty()) {
+            add(mut out, t.put.len(), "", "")
+            b.go(theirs, t.put.len())
+            continue
+        }
+        if !m.put.is_empty() {
+            add(mut out, 0, "", m.put)
+            a.go(mine, m.put.len())
+            continue
+        }
+        let n = less(m.size(), t.size())
+        // What they cut is gone already, whether I keep it or cut it too.
+        if t.cut.is_empty() { if m.keep > 0 { add(mut out, n, "", "") } else { add(mut out, 0, m.cut[0..n].clone(), "") } }
+        a.go(mine, n)
+        b.go(theirs, n)
+    }
+    ended(move out)
+}
+
+/// Two changes as one: `b` was made on what came of `a`.
+pub fn joined(a: [Piece], b: [Piece]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let x = Walk {}
+    let y = Walk {}
+    while x.at < a.len() || y.at < b.len() {
+        let p = x.now(a)
+        let q = y.now(b)
+        if !p.cut.is_empty() {
+            add(mut out, 0, p.cut, "")
+            x.go(a, p.cut.len())
+            continue
+        }
+        if !q.put.is_empty() {
+            add(mut out, 0, "", q.put)
+            y.go(b, q.put.len())
+            continue
+        }
+        let n = less(p.size(), q.size())
+        if p.keep > 0 { if q.keep > 0 { add(mut out, n, "", "") } else { add(mut out, 0, q.cut[0..n].clone(), "") } } else if q.keep > 0 { add(mut out, 0, "", p.put[0..n].clone()) }
+        x.go(a, n)
+        y.go(b, n)
+    }
+    ended(move out)
+}
+
+/// The change that takes this one back.
+pub fn back(change: [Piece]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for p in change { out.push(Piece { keep: p.keep, cut: p.put.clone(), put: p.cut.clone() }) }
+    out
+}
+
+/// The text with a change made. None when the change isn't one of this text.
+pub fn made(text: str, change: [Piece]) -> Option<str> {
+    let out = ""
+    let at: u64 = 0
+    for p in change {
+        if p.keep > text.len() - at { return .None }
+        let to = at + p.keep
+        if !text.is_char_boundary(to) { return .None }
+        out.push(text[at..to])
+        at = to
+        if !p.cut.is_empty() {
+            if !std.text.matches_at(text, at, p.cut) { return .None }
+            at += p.cut.len()
+        }
+        out.push(p.put)
+    }
+    out.push(text[at..text.len()])
+    .Some(out)
+}
+
+/// Where a place in the text is after a change. What is put right there stands behind the place, or with `past` before it.
+pub fn moved(at: u64, change: [Piece], past: bool) -> u64 {
+    let old: u64 = 0
+    let new: u64 = 0
+    for p in change {
+        if !p.put.is_empty() {
+            if old > at || old == at && !past { return new }
+            new += p.put.len()
+        } else if p.keep > 0 {
+            if at < old + p.keep { return new + at - old }
+            old += p.keep
+            new += p.keep
+        } else {
+            // In what was cut, it is where that stood.
+            if at < old + p.cut.len() { return new }
+            old += p.cut.len()
+        }
+    }
+    new + at - old
+}
+
+/// The one stretch in which two texts differ, for what a person typed.
+pub fn stretch(old: str, new: str) -> Vec<Piece> {
+    let a = std.bytes.of_str(old)
+    let b = std.bytes.of_str(new)
+    let most = less(a.len(), b.len())
+    let start: u64 = 0
+    while start < most && a[start] == b[start] { start += 1 }
+    start = old.floor_char_boundary(start)
+    let end: u64 = 0
+    while end < most - start && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    while end > 0 && !old.is_char_boundary(a.len() - end) { end -= 1 }
+    let out: Vec<Piece> = []
+    add(mut out, start, "", "")
+    add(mut out, 0, old[start..a.len() - end].clone(), "")
+    add(mut out, 0, "", new[start..b.len() - end].clone())
+    ended(move out)
+}
+
+/// A table for finding what two texts share has at most so many fields.
+const FIELDS: u64 = 2_000_000
+
+/// All that differs between two texts, word by word, for a text that was written anew. What others wrote meanwhile in between then stays in its place.
+pub fn between(old: str, new: str) -> Vec<Piece> {
+    let whole = stretch(old, new)
+    let start: u64 = 0
+    let cut = ""
+    let put = ""
+    for p in whole {
+        start += p.keep
+        cut.push(p.cut)
+        put.push(p.put)
+    }
+    if cut.is_empty() || put.is_empty() { return whole }
+    let a = words(cut, false)
+    let b = words(put, false)
+    if a.len() * b.len() > FIELDS {
+        a = words(cut, true)
+        b = words(put, true)
+    }
+    if a.len() * b.len() > FIELDS { return whole }
+    // How many words the rest of both share, from each pair of words on.
+    let wide = b.len() + 1
+    let same: Vec<u32> = []
+    for _i in 0..(a.len() + 1) * wide { same.push(0) }
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        let j = b.len()
+        while j > 0 {
+            j -= 1
+            let down = same[(i + 1) * wide + j]
+            let right = same[i * wide + j + 1]
+            same[i * wide + j] = if a[i] == b[j] { same[(i + 1) * wide + j + 1] + 1 } else if down > right { down } else { right }
+        }
+    }
+    let out: Vec<Piece> = []
+    add(mut out, start, "", "")
+    let x: u64 = 0
+    let y: u64 = 0
+    while x < a.len() || y < b.len() {
+        if x < a.len() && y < b.len() && a[x] == b[y] {
+            add(mut out, a[x].len(), "", "")
+            x += 1
+            y += 1
+        } else if x < a.len() && (y >= b.len() || same[(x + 1) * wide + y] >= same[x * wide + y + 1]) {
+            add(mut out, 0, a[x], "")
+            x += 1
+        } else {
+            add(mut out, 0, "", b[y])
+            y += 1
+        }
+    }
+    ended(move out)
+}
+
+/// A text as its words and the gaps between them, or as its lines.
+priv fn words(text: str, lines: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(text)
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        let ends = if lines || c == '\n' { c == '\n' } else { i < b.len() && (b[i] == '\n' || (c == ' ') != (b[i] == ' ')) }
+        if ends {
+            out.push(text[from..i].clone())
+            from = i
+        }
+    }
+    if from < b.len() { out.push(text[from..b.len()].clone()) }
+    out
+}
+
+// ---- The server side
+
+/// The text as it was at an older version. None when its changes aren't kept any more.
+pub fn Text.at(t: Text, version: u64) -> Option<str> {
+    if version > t.version || t.version - version > t.changes.len() { return .None }
+    let out = t.text.clone()
+    let i = t.changes.len()
+    while i > t.changes.len() - (t.version - version) {
+        i -= 1
+        out = made(out, back(t.changes[i].change))?
+    }
+    .Some(out)
+}
+
+priv fn Text.keep(mut t: Text, move one: Taken) -> bool {
+    let next = made(t.text, one.change) ?? return false
+    t.text = next
+    t.version += 1
+    t.changes.push(one)
+    let size: u64 = 0
+    let from = t.changes.len()
+    while from > 0 && t.changes.len() - from < CHANGES {
+        for p in t.changes[from - 1].change { size += p.cut.len() + p.put.len() + 16 }
+        // The last one always stays, so that who sent it finds it.
+        if size > LONGEST && from < t.changes.len() { break }
+        from -= 1
+    }
+    if from > 0 { t.changes = t.changes.slice(from, t.changes.len()) }
+    true
+}
+
+/// A change made on an older version, as it is on today's. None when it isn't one of that text, or that version is too long ago.
+pub fn Text.moved(t: Text, version: u64, change: [Piece]) -> Option<Vec<Piece>> {
+    let _ = made(t.at(version)?, change)?
+    let out = change.to_vec()
+    for i in t.changes.len() - (t.version - version)..t.changes.len() { out = after(out, t.changes[i].change, false) }
+    .Some(out)
+}
+
+/// Whether a change of a page was taken already.
+pub fn Text.has(t: Text, page: str, number: u64) -> bool {
+    for p in t.pages { if p.page == page { return p.number >= number } }
+    false
+}
+
+/// Takes a change of a page, once, and answers what it was here. None changes nothing: the page asks for `news` and sends it again.
+pub fn Text.take(mut t: Text, s: Sent) -> Option<Vec<Piece>> {
+    if t.has(s.page, s.number) { return .Some([]) }
+    let change = t.moved(s.version, s.change)?
+    if !t.keep(Taken { page: s.page.clone(), number: s.number, change: change.clone() }) { return .None }
+    let pages: Vec<Last> = []
+    for p in t.pages { if p.page != s.page { pages.push(p.clone()) } }
+    pages.push(Last { page: s.page.clone(), number: s.number })
+    if pages.len() > PAGES { pages = pages.slice(pages.len() - PAGES, pages.len()) }
+    t.pages = pages
+    .Some(change)
+}
+
+/// Makes a change of someone who has no page, such as an agent, on today's text.
+pub fn Text.make(mut t: Text, change: [Piece]) -> bool { t.keep(Taken { change: change.to_vec() }) }
+
+// ---- The page
+
+/// What the person sees: the last text the page knows, with what they typed since.
+pub fn Mine.shown(m: Mine) -> str {
+    let out = m.text.clone()
+    if m.sent is .Some(s) { out = made(out, s.change) ?? out }
+    made(out, m.typed) ?? out
+}
+
+/// A place in the text of the server as it is in what the person sees.
+pub fn Mine.place(m: Mine, at: u64, past: bool) -> u64 {
+    let out = at
+    if m.sent is .Some(s) { out = moved(out, s.change, past) }
+    moved(out, m.typed, past)
+}
+
+/// Whether something of the person isn't kept yet.
+pub fn Mine.waits(m: Mine) -> bool { m.sent.is_some() || !m.typed.is_empty() }
+
+/// One change that the server took.
+priv fn Mine.follow(mut m: Mine, one: Taken) -> bool {
+    let next = made(m.text, one.change) ?? return false
+    if m.sent.clone() is .Some(s) {
+        if s.page == one.page && s.number == one.number { m.sent = .None } else {
+            let under = after(one.change, s.change, true)
+            m.sent = .Some(Taken { page: s.page.clone(), number: s.number, change: after(s.change, one.change, false) })
+            m.typed = after(m.typed, under, false)
+        }
+    } else { m.typed = after(m.typed, one.change, false) }
+    m.text = next
+    true
+}
+
+/// Takes in what the server has. What is older than what the page knows changes nothing.
+pub fn Mine.learn(mut m: Mine, t: Text) {
+    if t.version <= m.version { return }
+    let new = t.version - m.version
+    if m.version > 0 && new <= t.changes.len() {
+        let try_all = m.clone()
+        let fits = true
+        for i in t.changes.len() - new..t.changes.len() { if fits { fits = try_all.follow(t.changes[i]) } }
+        if fits && try_all.text == t.text {
+            try_all.version = t.version
+            m = try_all
+            return
+        }
+    }
+    // The page was away for long, or it is new.
+    if m.sent.clone() is .Some(s) { if t.has(s.page, s.number) {
+        m.text = made(m.text, s.change) ?? m.text.clone()
+        m.sent = .None
+    } }
+    let _ = m.follow(Taken { change: between(m.text, t.text) })
+    m.version = t.version
+}
+
+/// The person changed the text from `was` to `now`. When `was` isn't what the page has now, something came in that their field didn't show yet.
+pub fn Mine.write(mut m: Mine, was: str, now: str) {
+    let mine = stretch(was, now)
+    let shown = m.shown()
+    if was != shown { mine = after(mine, stretch(was, shown), false) }
+    m.typed = joined(m.typed, mine)
+}
+
+/// The next thing to send, when nothing is on its way and something waits. `page` is a name that no other page has.
+pub fn Mine.next(mut m: Mine, page: str) -> Option<Sent> {
+    if m.sent.is_some() || m.typed.is_empty() || page.is_empty() { return .None }
+    m.number += 1
+    m.sent = .Some(Taken { page: page.clone(), number: m.number, change: m.typed.clone() })
+    m.typed = []
+    m.again()
+}
+
+/// What is on its way, to send it once more.
+pub fn Mine.again(m: Mine) -> Option<Sent> {
+    let s = m.sent.clone()?
+    .Some(Sent { version: m.version, page: s.page.clone(), number: s.number, change: s.change.clone() })
+}
+
+/// The server said no to what was on its way, so it waits with the rest.
+pub fn Mine.refused(mut m: Mine) {
+    if m.sent.clone() is .Some(s) {
+        m.typed = joined(s.change, m.typed)
+        m.sent = .None
+    }
+}

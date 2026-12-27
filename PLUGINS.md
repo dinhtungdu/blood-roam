@@ -112,6 +112,9 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `takes-files` | on an element with an `<input type="file">`: files that are chosen, pasted in it or dropped near it are sent to Roam at once, and this name is told how each goes. `a.happened.fields` has its `key`, `name`, `size` and `state`: sending (`sent` is the percentage), sent (`file` is what `roam/say` takes, at `/api/uploads/FILE` until then, and `picture` isn't empty when a browser can show it) or failed (`why`) |
 | `cursor` | on a textarea with a `value`: where the cursor goes after you changed the text, as the browser counts letters. `a.happened.fields` of `on-input` has the text up to the cursor in `before` |
 | `keep-end` | on something that scrolls and holds everything in one element: stays at the end while it grows. Further up, what the person reads stays where it is |
+| `on-write` | on a textarea in which others write too: tells every change, with the text it has now in `a.happened.value` and the one before in `a.happened.fields` as `was`. When its `value` changes from elsewhere, the cursor and the selection stay at their words. See "A text that several write" |
+| `on-select` | words in it were selected, which `a.happened.value` has, or none are any more. Give what is in it `data-from` and `data-to`, such as where a paragraph stands in its text: `a.happened.fields` has the `from` of the first one, the `to` of the last one, and as `before` what stands before the words in the first one |
+| `on-fresh` | with a `key` and `data-at`, a time in milliseconds: told once when it came on the page within ten seconds after that time, to open something that an agent just made. Never on a phone, nor while the person is writing |
 | `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
 | `picks` | on a list of buttons in a form: the arrow keys go through them while the person types in the form's field, Enter or Tab presses the marked one, and Escape hides the list until it is drawn again |
 | `on-leave` | the person is done with the element: the `focus` went elsewhere, a `press` or a `scroll` beside it, or a phone's `keyboard` was put down. `a.happened.value` has which |
@@ -141,6 +144,7 @@ A part that offers something where nobody draws it answers `gives` instead of `h
 
 `roam.slot(name, key, given)` makes a place for other plugins. `roam.slot_from(name, key, data)` gives its parts one piece of data and
 draws only them again when that changes. The data can end in an argument, as in `"files/list/$path"`, which the server side gets as one text.
+`roam.slot_about(name, key, method, args, given)` gives the parts data and something besides that you know, such as the thing it is about, which they read with `roam.beside<T>(a)`.
 In a search that changes with each letter, put `keeps` on the `<roam-slot>`: what is there stays until the next answer came.
 When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": true` never changes, so it isn't asked for again. `roam.built_in("chat/reply", a.given)` draws the part you replaced, to put something around it.
 
@@ -160,7 +164,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `start` | where a chat begins, on Home, at `#-/new`, and at a project's address | `home/start` |
 | `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys` and `computers/view` are settings |
 | `side.place` | the settings of the place, next to a chat and at `#PROJECT/-/place` | `things/beside` |
-| `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
+| `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`, under its name, which stays while the rest goes by. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
 | `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing` | yours |
 | `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
 | `chat.menu` | the end of a chat's menu. `a.given` has the `session` | |
@@ -264,7 +268,7 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
 `archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `commands` (`Vec<KnownCommand>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
-`requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`), `now` (`Now`, once a second) and `visit` (`str`, a name for this visit of the page that no other one has).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
 
@@ -277,6 +281,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 
 `roam.Call { to, args, then }` does something outside the part. With `then`, the answer comes back as something that happened with that name:
 `a.happened.ok` says whether it worked, `a.happened.answer` has the answer, and `a.happened.value` the reason when it failed. Without it, the page shows a failure itself.
+With `again: true` the page makes it again and again while the server or the plugin can't be reached. It may then arrive twice, so only for a method that counts it once.
 
 | `to` | `args` |
 | --- | --- |
@@ -309,6 +314,17 @@ The agents of a session are editors of that session and nothing anywhere else, u
 An agent asks for more itself, with `things__ask_admin`: a person who manages that chat or a place around it makes it admin there for an hour, a day, or until they take it back.
 
 In Blood's own names a dash is `_`: the plugin `acme.reading-list` has the namespaces `acme.reading_list.page` and `acme.reading_list.server`. `plugin new` writes them so.
+
+### A text that several write
+
+When people and agents write in one text at the same time, nobody's words may be lost. `roam/together.blood` does that, and `plugins/documents` shows all of it:
+
+- The server side keeps a `roam.together.Text` with the thing. `text.take(sent)` takes what a page sends, `text.make(change)` makes a change of an agent, and `roam.together.between(old, new)` finds the change between two texts, word by word.
+- The page keeps a `roam.together.Mine` in its state, and draws `mine.shown()` in a textarea with `on-write`. `mine.write(was, now)` takes what the person typed, `mine.learn(text)` what the server has, and `mine.next(page)` gives the next thing to send. For `page` use the data `visit`.
+- `roam.together.moved(at, change, past)` says where a place in the text is after a change, for a comment or a mark.
+- Send with `again: true` in the call, so that it goes on trying while the server or your plugin is down. A change that comes twice counts once.
+
+A method gets and answers the whole text, so this is for texts of some hundred KB at most. `roam.markdown_blocks(text)` draws Markdown and says where each paragraph stands in it.
 
 ## The server side
 
@@ -398,7 +414,7 @@ fn about() -> roam.About {
 - A method with `kind: "page"` gets the id in the field `thing`. Roam checks that it is a page and what the role on it allows. A page in a project can be used in all chats there: people of such a chat can read and write it,
   and only who has a role in the project can rename or move it.
 - `host.thing(id, Page {})` reads what you keep of a thing, or answers the second one when there is nothing yet. `host.change_thing(id, Page {}, { mut p => p.text = text.clone() })?` changes it, one change at a time. Call that in a named `fn`,
-  not right in the layer. `host.save_thing(id, page)?` writes it whole. All of it is in `things/ID.json` and goes with the thing.
+  not right in the layer. `host.with_thing(id, Page {}, { mut p => ... })?` is the same for a change that can fail, or that answers something. When it fails nothing is kept. `host.save_thing(id, page)?` writes it whole. All of it is in `things/ID.json` and goes with the thing.
 - What holds in a place comes from above too: `host.in_effect(c.from())?` are your things that count there, from far to near, for what every chat in it should follow. `host.things_at(c, at)?` has all of them, also those that the place disabled.
   People disable one from above in the settings of a place, and make a nearer one for a kind with `one: true`.
 - `host.things_in(c, at)?` lists what is right in a place, as far as who asks can see it. A `kind` in there is "notes/page".

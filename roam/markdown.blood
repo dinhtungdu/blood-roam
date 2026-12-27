@@ -240,113 +240,155 @@ priv fn starts_block(line: str) -> bool {
 priv fn blocks(lines: [str], tight: bool) -> str {
     let out = ""
     let i: u64 = 0
-    while i < lines.len() {
-        let line = lines[i].clone()
-        if line.trim().is_empty() {
-            i += 1
-            continue
-        }
-        let marks = fence(line)
-        if marks > 0 {
-            let mark = line.trim().byte(0)
-            let before = indent(line)
-            let code: Vec<str> = []
-            i += 1
-            while i < lines.len() {
-                let t = lines[i].trim()
-                if t.len() >= marks && run(t, 0, mark) == t.len() { break }
-                let cut = if indent(lines[i]) < before { indent(lines[i]) } else { before }
-                code.push(lines[i][cut..lines[i].len()].clone())
-                i += 1
-            }
-            i += 1
-            out.push("<pre><code>${safe(std.text.join(code, "\n"))}</code></pre>")
-            continue
-        }
-        let level = heading(line)
-        if level > 0 {
-            out.push("<h$level>${inline(line[level..line.len()].trim())}</h$level>")
-            i += 1
-            continue
-        }
-        if is_rule(line) {
-            out.push("<hr>")
-            i += 1
-            continue
-        }
-        if line.trim().starts_with(">") {
-            let inner: Vec<str> = []
-            while i < lines.len() && lines[i].trim().starts_with(">") {
-                let t = lines[i].trim()
-                let after: u64 = if t.starts_with("> ") { 2 } else { 1 }
-                inner.push(t[after..t.len()].clone())
-                i += 1
-            }
-            out.push("<blockquote>${blocks(inner, false)}</blockquote>")
-            continue
-        }
-        if item_start(line) is .Some(first) {
-            let (_, numbered) = first
-            let items: Vec<Vec<str>> = []
-            let loose = false
-            let base = indent(line)
-            let from: u64 = 0
-            while i < lines.len() {
-                let now = lines[i].clone()
-                if now.trim().is_empty() {
-                    // An empty line belongs to the list only when the list goes on after it.
-                    let after = i
-                    while after < lines.len() && lines[after].trim().is_empty() { after += 1 }
-                    if after == lines.len() || indent(lines[after]) <= base && item_start(lines[after]).is_none() { break }
-                    loose = true
-                    items[items.len() - 1].push("")
-                    i = after
-                    continue
-                }
-                let here = item_start(now)
-                if here is .Some(h) && (indent(now) < from || items.is_empty()) && !is_rule(now) {
-                    let (start, also_numbered) = h
-                    if also_numbered != numbered || indent(now) < base { break }
-                    from = start
-                    items.push([now[start..now.len()].clone()])
-                } else {
-                    if indent(now) < from && (starts_block(now) || lines[i - 1].trim().is_empty()) { break }
-                    let cut = if indent(now) < from { indent(now) } else { from }
-                    items[items.len() - 1].push(now[cut..now.len()].clone())
-                }
-                i += 1
-            }
-            let tag = if numbered { "ol" } else { "ul" }
-            let digits = line.trim()
-            let start = if numbered { digits[0..std.text.skip_bytes(digits, 0, { c => c >= '0' && c <= '9' })].clone() } else { "1" }
-            out.push(if start == "1" { "<$tag>" } else { "<$tag start=\"$start\">" })
-            for item in items { out.push("<li>${blocks(item, !loose)}</li>") }
-            out.push("</$tag>")
-            continue
-        }
-        if line.contains("|") && i + 1 < lines.len() && columns(lines[i + 1]) is .Some(align) {
-            out.push("<div class=\"table\"><table>${row(line, "th", align)}")
-            i += 2
-            while i < lines.len() && lines[i].contains("|") {
-                out.push(row(lines[i], "td", align))
-                i += 1
-            }
-            out.push("</table></div>")
-            continue
-        }
-        let words: Vec<str> = [line.trim_start()]
+    while i < lines.len() { if lines[i].trim().is_empty() { i += 1 } else { out.push(block(lines, mut i, tight)) } }
+    out
+}
+
+/// The block that begins at line `i`, which then is the first line after it.
+priv fn block(lines: [str], mut i: u64, tight: bool) -> str {
+    let out = ""
+    let line = lines[i].clone()
+    let marks = fence(line)
+    if marks > 0 {
+        let mark = line.trim().byte(0)
+        let before = indent(line)
+        let code: Vec<str> = []
         i += 1
-        while i < lines.len() && !lines[i].trim().is_empty() && !starts_block(lines[i]) {
-            words.push(lines[i].trim_start())
+        while i < lines.len() {
+            let t = lines[i].trim()
+            if t.len() >= marks && run(t, 0, mark) == t.len() { break }
+            let cut = if indent(lines[i]) < before { indent(lines[i]) } else { before }
+            code.push(lines[i][cut..lines[i].len()].clone())
             i += 1
         }
-        let html = inline(std.text.join(words, "\n").trim())
-        out.push(if tight { html } else { "<p>$html</p>" })
+        i += 1
+        out.push("<pre><code>${safe(std.text.join(code, "\n"))}</code></pre>")
+        return out
+    }
+    let level = heading(line)
+    if level > 0 {
+        out.push("<h$level>${inline(line[level..line.len()].trim())}</h$level>")
+        i += 1
+        return out
+    }
+    if is_rule(line) {
+        out.push("<hr>")
+        i += 1
+        return out
+    }
+    if line.trim().starts_with(">") {
+        let inner: Vec<str> = []
+        while i < lines.len() && lines[i].trim().starts_with(">") {
+            let t = lines[i].trim()
+            let after: u64 = if t.starts_with("> ") { 2 } else { 1 }
+            inner.push(t[after..t.len()].clone())
+            i += 1
+        }
+        out.push("<blockquote>${blocks(inner, false)}</blockquote>")
+        return out
+    }
+    if item_start(line) is .Some(first) {
+        let (_, numbered) = first
+        let items: Vec<Vec<str>> = []
+        let loose = false
+        let base = indent(line)
+        let from: u64 = 0
+        while i < lines.len() {
+            let now = lines[i].clone()
+            if now.trim().is_empty() {
+                // An empty line belongs to the list only when the list goes on after it.
+                let after = i
+                while after < lines.len() && lines[after].trim().is_empty() { after += 1 }
+                if after == lines.len() || indent(lines[after]) <= base && item_start(lines[after]).is_none() { break }
+                loose = true
+                items[items.len() - 1].push("")
+                i = after
+                continue
+            }
+            let here = item_start(now)
+            if here is .Some(h) && (indent(now) < from || items.is_empty()) && !is_rule(now) {
+                let (start, also_numbered) = h
+                if also_numbered != numbered || indent(now) < base { break }
+                from = start
+                items.push([now[start..now.len()].clone()])
+            } else {
+                if indent(now) < from && (starts_block(now) || lines[i - 1].trim().is_empty()) { break }
+                let cut = if indent(now) < from { indent(now) } else { from }
+                items[items.len() - 1].push(now[cut..now.len()].clone())
+            }
+            i += 1
+        }
+        let tag = if numbered { "ol" } else { "ul" }
+        let digits = line.trim()
+        let start = if numbered { digits[0..std.text.skip_bytes(digits, 0, { c => c >= '0' && c <= '9' })].clone() } else { "1" }
+        out.push(if start == "1" { "<$tag>" } else { "<$tag start=\"$start\">" })
+        for item in items { out.push("<li>${blocks(item, !loose)}</li>") }
+        out.push("</$tag>")
+        return out
+    }
+    if line.contains("|") && i + 1 < lines.len() && columns(lines[i + 1]) is .Some(align) {
+        out.push("<div class=\"table\"><table>${row(line, "th", align)}")
+        i += 2
+        while i < lines.len() && lines[i].contains("|") {
+            out.push(row(lines[i], "td", align))
+            i += 1
+        }
+        out.push("</table></div>")
+        return out
+    }
+    let words: Vec<str> = [line.trim_start()]
+    i += 1
+    while i < lines.len() && !lines[i].trim().is_empty() && !starts_block(lines[i]) {
+        words.push(lines[i].trim_start())
+        i += 1
+    }
+    let html = inline(std.text.join(words, "\n").trim())
+    if tight { html } else { "<p>$html</p>" }
+}
+
+pub fn markdown(text: str) -> str { blocks(text.replace("\r\n", "\n").replace("\t", "    ").split("\n"), false) }
+
+/// One block of a longer text, such as a paragraph or a list, and where it stands in it, counted in bytes.
+pub struct Block { pub from: u64, pub to: u64, pub html: str }
+
+/// The same as `markdown`, block by block, for a page that has to know where something stands in the text. Its lines have to end with `\n` alone.
+pub fn markdown_blocks(text: str) -> Vec<Block> {
+    let lines = text.replace("\t", "    ").split("\n")
+    let starts: Vec<u64> = [0]
+    let at: u64 = 0
+    for line in text.split("\n") {
+        at += line.len() + 1
+        starts.push(at)
+    }
+    let out: Vec<Block> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            i += 1
+            continue
+        }
+        let first = i
+        let html = block(lines, mut i, false)
+        // Without the empty lines after it.
+        let end = i
+        while end > first + 1 && (end > lines.len() || lines[end - 1].trim().is_empty()) { end -= 1 }
+        out.push(Block { from: starts[first], to: starts[end] - 1, html })
     }
     out
 }
 
-pub fn markdown(text: str) -> str { blocks(text.replace("\r\n", "\n").replace("\t", "    ").split("\n"), false) }
+test "each block knows where it stands" {
+    let text = "# Té\n\n\tcode?\none\n\n- a\n- b\n\n\n```\nx\n\ny"
+    let all = markdown_blocks(text)
+    let html = ""
+    let said: Vec<str> = []
+    for b in all {
+        html.push(b.html)
+        said.push(text[b.from..b.to].clone())
+    }
+    assert html == markdown(text)
+    assert std.text.join(said, "|") == "# Té|\tcode?\none|- a\n- b|```\nx\n\ny"
+}
 
 const LONGEST_PLAIN: u64 = 300
 

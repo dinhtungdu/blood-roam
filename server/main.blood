@@ -453,13 +453,13 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
                 let to = roam.member(name).plugin
                 let about = host.about_of("$data/run", to)
                 (world.look({ t => try t.let_through(to, about, c) })?)?
-                let got = plugin.pass(data, setup.home, name, c, 60)?
+                // A plugin that crashed or isn't up yet said nothing, so asking again can help.
+                let got = plugin.pass(data, setup.home, name, c, 60) catch { host.Refused { message } => return .Reply(http.Response.text(503, message.clone())) }
                 if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
                     http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
                 }
             } catch {
                 world.No { code, message } => answered(world.No { code, message }).answer
-                host.Refused { message } => http.Response.text(400, message.clone())
                 std.Malformed { .. } => http.Response.text(400, "that is not text")
             }
             return .Reply(asked.with_header("Cache-Control", "no-store"))

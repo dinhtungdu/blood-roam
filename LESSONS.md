@@ -148,7 +148,7 @@ Use what works on both, and don't ask which system it is.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
 - A test whose calls depend on each other puts `THEN` between them, because those of one reply run together.
-- Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. Look for a name in `plugins/*/page` before you take it.
+- Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. The chat's `.inside` moved everything in a thing by 24 pixels. Look for a name in `plugins/*/page` before you take it.
 - What a parent draws can come as slots, so `.list > a` misses it. Use `.list a` where other plugins add rows.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
@@ -160,6 +160,7 @@ Use what works on both, and don't ask which system it is.
 
 ## The page in a browser
 
+- Two branches can each give what `createPage` answers a function with the same name. Git merges that without a word, and the later one counts. `test/browser.sh` found it.
 - **Redrawing can turn one button into another.** The page changes an element into the next one of its kind when neither has a `key`. So whatever a press still needs of its button is read before the redraw.
 - **An iPhone brings its keyboard only for a field that gets the focus inside the press.** So the field is always on the page, out of sight and not hidden, and the box is drawn before the focus.
 - **A field for files has to stay on the page while the system's own list of files is open.** On a phone that takes the focus away, and the box around it then rests. So it is always drawn, and only out of sight.
@@ -170,6 +171,17 @@ Use what works on both, and don't ask which system it is.
 - A key press that a test sends comes before the page was drawn again. Wait for what the key will press, not only for the address.
 - On a Mac `mod` is Cmd alone, as in Pi. Ctrl+J does nothing there, and a test needs the modifier of its system.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
+
+## A text that several write
+
+- **Test it with random writers before there is a page.** Pages, an agent, late and lost answers and answers that come twice, all in one unit test with a mark of its own for each thing that was put in. It takes a second for 60 games, and it fails when one rule for the order is turned around.
+- **Two pages must never have one name.** A copied tab has the same state and the same count. So the name comes from the page each time it is opened, and not from the state.
+- **A field can show less than the page knows,** while a letter is made of several keys. So the field says what it had before, and what was typed is moved over what came in.
+- **Two changes that come at once leave a cursor between them,** and the one stretch in which the texts differ says nothing about its place. The page looks for the words around it. Only one of five random runs found this, so `SEED=7 test/documents.sh` is worth trying with other numbers after a change.
+- **What is on the screen stays while its plugin is down.** The page once put an error in the place of the data, and the field in which someone was typing went with it.
+- **Compare words apart from the spaces between them.** With the space in the word, "Kim" and "Kim today" had nothing in common, and a comment on "call Kim" was left with "call".
+- An agent may write from a text it read before its own last change. That would put its words in twice, so the server knows what each agent changed last, and says no.
+- While a plugin starts again after a crash, an agent has no tool of it for a second or two and is told that there is none.
 
 ## Subagents
 

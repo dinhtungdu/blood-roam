@@ -12,7 +12,8 @@ let current = null // the session on screen, with the log of one of its conversa
 const beside = new Map() // the same for other conversations that a part shows next to it, by their ids
 let signIn = { step: "", url: "", problem: "" }
 
-const failed = async (res) => ({ ok: false, lost: !res, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
+// 503: the plugin that was asked isn't up, or went down before it answered.
+const failed = async (res) => ({ ok: false, lost: !res, away: !res || res.status === 503, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
 // Sends something and answers how it went. An answer that isn't JSON is only text.
 async function ask(path, body) {
   const res = await post(path, body).catch(() => null)
@@ -90,8 +91,8 @@ const page = createPage(document.getElementById("page"), {
 })
 addEventListener("pagehide", () => {
   if (safe) return
-  sessionStorage.setItem("states", JSON.stringify(page.states()))
   localStorage.setItem("kept", JSON.stringify(page.kept()))
+  sessionStorage.setItem("states", JSON.stringify(page.states()))
 })
 
 // ---- The session on screen
@@ -426,6 +427,8 @@ async function load(name) {
     return setTimeout(tick)
   }
   if (name === "choice") return page.setData({ choice: await get("/api/choice", null) })
+  // A name for this visit that no other page has, also not a copy of this tab.
+  if (name === "visit") return setTimeout(() => page.setData({ visit: [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join("") }))
   if (name === "offset") return setTimeout(() => page.setData({ offset: -new Date().getTimezoneOffset() }))
   if (name === "done") return
   if (name.startsWith("doing/")) return loadDoing(name)
@@ -464,6 +467,8 @@ async function fetchData(name, plugin, method, rest, one) {
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
     // Someone whose role is too low simply has no such data.
     if (!inUse(name)) break
+    // What is shown stays while its plugin is down. It says itself when it is up again, and the page asks again after a lost connection.
+    if (got.away && page.knows(name)) continue
     page.setData(got.ok || got.refused ? { [name]: got.answer ?? null } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
   } while (one.again)
   asking.delete(name)
@@ -626,7 +631,14 @@ const ACTIONS = {
 const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
-async function call(to, args, scope) {
+async function call(to, args, scope, again) {
+  for (let wait = 500; ; wait = Math.min(wait * 2, 8000)) {
+    const done = await callOnce(to, args, scope)
+    if (!again || done.ok || !done.away) return done
+    await new Promise((go) => setTimeout(go, wait))
+  }
+}
+async function callOnce(to, args, scope) {
   const [plugin, name] = to.split("/")
   const missing = plugin === "roam" ? (NEEDS[name] ?? []).filter((one) => typeof args?.[one] !== "string") : []
   if (missing.length) return { ok: false, value: `${to} needs ${missing.join(" and ")} in its args` }

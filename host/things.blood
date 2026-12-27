@@ -26,7 +26,10 @@ pub fn save_thing<T: std.Json>(id: str, value: T) needs { std.sys.Fs } fails { R
 }
 
 /// Changes what is kept of a thing. One change at a time, so none is lost.
-pub fn change_thing<T: std.Json>(id: str, move start: T, body: (mut T) -> ()) needs { std.sys.Fs } fails { Refused } {
+pub fn change_thing<T: std.Json>(id: str, move start: T, body: (mut T) -> ()) needs { std.sys.Fs } fails { Refused } { with_thing<T, (), Refused>(id, move start, { mut now => body(mut now) })? }
+
+/// The same for a change that can say no, or that has something to answer. When it fails nothing is kept of it.
+pub fn with_thing<T: std.Json, R, E>(id: str, move start: T, body: (mut T) -> R from {} fails E) -> R needs { std.sys.Fs } fails { Refused, E } {
     let fd: std.os.Fd = std.sys.Fs.open("things.lock", .Append) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
     // Closing it lets the next one in.
     defer std.sys.Fs.close_quiet(move fd)
@@ -36,8 +39,9 @@ pub fn change_thing<T: std.Json>(id: str, move start: T, body: (mut T) -> ()) ne
     if is_id(id) && (std.sys.Fs.exists(path) ?? false) {
         now = std.json.decode<T>(std.sys.Fs.read_text(path) ?? "") catch { std.json.Bad { .. } => fail Refused { message: "what is kept of $id can't be read" } }
     }
-    body(mut now)
+    let out = body(mut now)?
     save_thing(id, now)?
+    out
 }
 
 /// The methods that make things, which every plugin with kinds has.
@@ -107,7 +111,12 @@ test "what is kept of a thing goes with it" {
     provide { std.sys.MemFs } {
         change_thing<Vec<u64>>("7", [], { mut all => all.push(1) })?
         change_thing<Vec<u64>>("7", [], { mut all => all.push(2) })?
-        assert thing<Vec<u64>>("7", []).len() == 2 && thing<Vec<u64>>("8", [5]).len() == 1
+        let no: Option<u64> = (try with_thing<Vec<u64>, u64, Refused>("7", [], { mut all =>
+            all.push(3)
+            if all.len() > 2 { fail Refused { message: "no more" } }
+            all.len()
+        })).ok()
+        assert no.is_none() && thing<Vec<u64>>("7", []).len() == 2 && thing<Vec<u64>>("8", [5]).len() == 1
         let outside: Option<()> = try save_thing("../x", 1u64)
         assert outside.is_none()
     }
