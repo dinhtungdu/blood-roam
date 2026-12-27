@@ -312,8 +312,7 @@ def around():
     want(box(".dock")[3] == 46 and box(".going li > a")[3] == 60, "their heights", (box(".dock"), box(".going li > a")))
     go(session)
     browser.press(".to-list")
-    until("getComputedStyle(document.querySelector('.sidebar')).visibility === 'visible'", "the list")
-    time.sleep(0.3)
+    until("getComputedStyle(document.querySelector('.sidebar')).visibility === 'visible' && history.state?.over === 1", "the list")
     browser.run("history.back()")
     until("!document.querySelector('.sidebar[on-back]')", "the list closes with Back")
     want(browser.run(AT) == session, "and the page stays", browser.run(AT))
@@ -403,6 +402,44 @@ def desk():
     while title(levels_one) is not None and time.time() < end:
         time.sleep(0.05)
     want(title(levels_one) is None, "it is gone")
+
+
+def projects():
+    """A project in another one, from the settings of the first: made, renamed, moved, put away and back, on a desk and on a phone."""
+    rows = "[...document.querySelectorAll('.entry.project .name')].map((n) => n.textContent).join()"
+    name = lambda words: browser.run(f"(() => {{ const i = document.querySelector('dialog[open] input'); i.value = {json.dumps(words)}; i.form.requestSubmit() }})()")
+    more = lambda one: until(f"(() => {{ const b = [...document.querySelectorAll('.entry.project button')].filter((e) => e.getAttribute('aria-label') === {json.dumps('What to do with ' + one)} && e.offsetWidth).at(-1); b?.click(); return !!b }})()", f"the menu of {one}")
+    shop = json.loads(api("/api/ask/chats/make-project", {"name": "Shop", "at": "roam"}))
+    browser.screen(1280, 800)
+    browser.run(f"location.hash = '{shop}'")
+    browser.run("(async () => { for (let n = 0; n < 200 && !document.querySelector('.bar a[href$=\"/-/place\"]'); n++) await new Promise((go) => setTimeout(go, 50)); document.querySelector('.bar a[href$=\"/-/place\"]').click() })()")
+    until("document.querySelector('.holds h1')?.textContent === 'Shop'", "the settings of a project")
+    browser.run("[...document.querySelectorAll('.holds .row button')].find((b) => b.textContent.includes('New')).click()")
+    pick("Project")
+    name("Till")
+    until("document.querySelector('.bar-title')?.textContent.includes('Till')", "a new project opens")
+    until(f"{rows} === 'Shop,Till'", "it stands under the one it is in")
+    want(browser.run("document.querySelectorAll('.entry.project')[1].offsetLeft - document.querySelectorAll('.entry.project')[0].offsetLeft") == 16, "and a step in")
+    till = browser.run(AT)
+    more("Till")
+    pick("Rename")
+    name("Counter")
+    until(f"{rows} === 'Shop,Counter'", "its new name")
+    more("Counter")
+    pick("Move…")
+    pick("In no other project")
+    until(f"{rows} === 'Counter,Shop'", "on its own")
+    more("Counter")
+    pick("Archive")
+    until(f"{AT} === '-/place'", "it is put away, and the person is where it was")
+    until("[...document.querySelectorAll('.holds h3')].some((h) => h.textContent === 'In the archive')", "with the archive of the place")
+    browser.screen(390, 844)
+    until("innerWidth === 390", "a phone")
+    want(not browser.run(SIDEWAYS), "the settings don't scroll sideways")
+    until("(() => { const b = [...document.querySelectorAll('.holds .entry button')].find((e) => e.getAttribute('aria-label') === 'What to do with Counter'); b?.click(); return !!b })()", "its menu there")
+    pick("Restore")
+    until("![...document.querySelectorAll('.holds h3')].some((h) => h.textContent === 'In the archive')", "it is back")
+    want(till in api("/api/people/me", {}), "among the projects")
 
 
 def spawn(name, task):
@@ -505,6 +542,7 @@ try:
     around()
     subagents()
     desk()
+    projects()
     want(not browser.errors, "no errors on the page", browser.errors)
 finally:
     browser.program.kill()

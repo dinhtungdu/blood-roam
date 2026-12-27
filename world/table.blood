@@ -43,6 +43,8 @@ pub struct Table {
     /// The roles that are given right there, by the place or thing.
     priv roles: Map<str, Vec<Row>> = Map.new()
     pub book: Book = new_book()
+    /// What each place doesn't take from the places above, by the ids of the things.
+    priv hides: Map<str, Vec<str>> = Map.new()
     /// By their numbers, the oldest first.
     priv steps: std.OrderedMap<i64, ToDo> = std.OrderedMap.new()
     priv last_step: i64 = 0
@@ -56,6 +58,7 @@ pub struct Table {
     priv dirty_roles: Map<str, bool> = Map.new()
     pub dirty_book: bool = false
     priv dirty_steps: Map<i64, bool> = Map.new()
+    priv dirty_hides: Map<str, bool> = Map.new()
     /// Whether a change was refused half way. What is in memory is then read again.
     priv refused: bool = false
 }
@@ -155,6 +158,16 @@ pub fn Table.learn(mut t: Table, all: [(str, roam.About)]) {
     }
 }
 
+/// The plugins whose answers can depend on what is in the table.
+pub fn Table.with_kinds(t: Table) -> Vec<str> {
+    let out = ["things"].to_vec()
+    for kind in t.kinds.keys() {
+        let name = kind.split("/").get_cloned(0) ?? ""
+        if !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
 /// A kind, as its plugin says it today. One whose plugin is gone holds nothing and is otherwise as any.
 pub fn Table.kind_of(t: Table, kind: str) -> roam.Kind {
     if kind == ROAM { return roam.Kind { name: "roam", title: "Roam", place: true, make: "nobody" } }
@@ -179,6 +192,86 @@ fn Table.no_room(t: Table, kind: str, place: Thing, besides: str) -> str {
     if place.archived > 0 { return "\"${place.name}\" is in the archive. It has to be restored first." }
     if k.one { for x in t.inside.lookup(place.id) ?? [] { if x != besides { if t.things.lookup(x) is .Some(one) { if one.kind == kind && one.archived == 0 { return "This place already has one: \"${one.name}\"." } } } } }
     ""
+}
+
+// ---- What comes down
+
+/// A thing that holds in a place. `hidden` when the place itself has it disabled, and `used` when it counts there.
+pub struct Held { pub thing: Thing, pub hidden: bool, pub used: bool }
+
+/// What holds in a place: what is in it and what comes down from the places above, from far to near. A thing holds where it is and everywhere below,
+/// until a place on the way has it disabled. Of a kind with `one` only the nearest counts, and disabling one there disables the kind, so none from further up takes its place.
+pub fn Table.held(t: Table, at: str) -> Vec<Held> {
+    let out: Vec<Held> = []
+    let path = t.path(at)
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let off = t.hides.lookup(path[i]) ?? []
+        let last = i == 0
+        let quiet: Vec<str> = []
+        for h in out { if off.contains(h.thing.id) && t.kind_of(h.thing.kind).one { quiet.push(h.thing.kind.clone()) } }
+        let next: Vec<Held> = []
+        for h in out {
+            let gone = off.contains(h.thing.id) || quiet.contains(h.thing.kind)
+            // The place that disables something still shows it, to have it back.
+            if !gone || last { next.push(Held { thing: h.thing.clone(), hidden: gone, used: !gone }) }
+        }
+        for one in t.within(path[i]) { if one.archived == 0 && !t.kind_of(one.kind).place && one.kind != SESSION { next.push(Held { thing: one.clone(), hidden: false, used: true }) } }
+        out = next
+    }
+    let near: Vec<str> = []
+    let j = out.len()
+    while j > 0 {
+        j -= 1
+        if out[j].hidden || !t.kind_of(out[j].thing.kind).one { continue }
+        if near.contains(out[j].thing.kind) { out[j].used = false } else { near.push(out[j].thing.kind.clone()) }
+    }
+    out
+}
+
+/// Whether a thing can be used from a place: it is there, or comes down to it.
+fn Table.comes(t: Table, thing: str, from: str) -> bool {
+    for h in t.held(from) { if h.thing.id == thing { return !h.hidden } }
+    false
+}
+
+/// Disables a thing from above in a place and below, or takes that back.
+pub fn Table.hide(mut t: Table, by: roam.Who, thing: str, at: str, on: bool) fails { No } {
+    let place = t.known(at)?
+    t.need(by, place.id, if by.kind == "agent" { "admin" } else { "editor" })?
+    let there = false
+    for h in t.held(place.id) { if h.thing.id == thing && h.thing.at != place.id { there = true } }
+    let off = t.hides.lookup(place.id) ?? []
+    if !there && !(off.contains(thing) && !on) { fail no("Only what comes from a place above can be disabled here.") }
+    // With a kind that has only one, all of it from above comes back, whichever of them was disabled.
+    let kind = t.get(thing).map({ move x => x.kind }) ?? ""
+    let left: Vec<str> = []
+    for x in off {
+        let same = x == thing || t.kind_of(kind).one && t.get(x).map({ move o => o.kind }) == .Some(kind.clone())
+        if !same { left.push(x.clone()) }
+    }
+    if on { left.push(thing.clone()) }
+    t.put_hides(place.id, left)
+}
+
+fn Table.put_hides(mut t: Table, at: str, all: Vec<str>) {
+    if all.is_empty() { let _ = t.hides.remove(at) } else { t.hides.insert(at.clone(), all.clone()) }
+    t.dirty_hides.insert(at.clone(), true)
+}
+
+/// The kinds that someone can make in a place.
+pub fn Table.makes(t: Table, by: roam.Who, at: str) -> Vec<roam.Makes> {
+    let out: Vec<roam.Makes> = []
+    let place = t.get(at) ?? return out
+    for kind in t.kinds.keys() {
+        let k = t.kind_of(kind)
+        if (try t.need_make(by, kind, at)) is .Err(_) || !t.no_room(kind, place, "").is_empty() { continue }
+        let need = k.takes.get("required") ?? std.json.Value.Null
+        out.push(roam.Makes { kind: kind.clone(), title: if k.title.is_empty() { roam.title_of(k.name) } else { k.title.clone() }, icon: k.icon.clone(), place: k.place, sets: k.sets, one: k.one, asks: need.len() > 0 })
+    }
+    out.sort_by({ a, b => a.title.cmp(b.title) })
+    out
 }
 
 // ---- What plugins still have to do
@@ -466,6 +559,11 @@ fn Table.sweep(mut t: Table, id: str) -> Vec<Thing> {
         }
         t.drop(x)
         if t.roles.remove(x).is_some() { t.dirty_roles.insert(x.clone(), true) }
+        if t.hides.contains(x) { t.put_hides(x, []) }
+        for at in t.hides.keys() {
+            let off = t.hides.lookup(at) ?? []
+            if off.contains(x) { t.put_hides(at, off.filter { y => y != x }) }
+        }
         t.forget("agent/$x")
         if t.book.invites.len() > 0 {
             t.book.invites = t.book.invites.filter { v => v.at != x }
@@ -600,6 +698,46 @@ test "content can be in a chat, a place can't, and of some kinds there is one" {
     t.set_role("10", "person/5", "editor")?
     assert refused(try t.need_make(agents("40"), "notes/rules", "10")) && !refused(try t.need_make(person("5"), "notes/rules", "10")) && !refused(try t.need_make(agents("40"), "notes/page", "10"))
     assert refused(try t.rename(agents("40"), other.id, "x")) && !refused(try t.rename(agents("40"), page.id, "x")) && refused(try t.delete(agents("40"), other.id))
+}
+
+test "a thing holds below its place, until a place on the way disables it" {
+    let t = example()?
+    let me = person(OWNER)
+    let _ = t.add("notes/page", "All", ROOT, me, 70, "")?
+    let _ = t.add("notes/page", "Shop", "10", me, 71, "")?
+    let _ = t.add("notes/rules", "Far", ROOT, me, 72, "")?
+    let _ = t.add("notes/rules", "Near", "20", me, 73, "")?
+    assert said_held(t, "30") == "All, (Far), Shop, Near" && said_held(t, "10") == "All, Far, Shop" && said_held(t, "40") == "All, Far"
+    // Only the place that disables one shows it as such. Below it is just not there.
+    t.hide(me, "70", "20", true)?
+    assert said_held(t, "20") == "-All, (Far), Shop, Near" && said_held(t, "30") == "(Far), Shop, Near" && !t.comes("70", "30") && t.comes("70", "40")
+    // Of a kind with one, none from further up takes the place of the disabled one.
+    t.hide(me, "73", "30", true)?
+    assert said_held(t, "30") == "-Far, Shop, -Near"
+    let _ = t.add("notes/rules", "Own", "30", me, 74, "")?
+    assert said_held(t, "30") == "-Far, Shop, -Near, Own"
+    t.hide(me, "72", "30", false)?
+    assert said_held(t, "30") == "(Far), Shop, (Near), Own"
+    // What is in the place itself is deleted, not disabled, and agents need admin for it.
+    assert refused(try t.hide(me, "74", "30", true)) && refused(try t.hide(agents("30"), "71", "30", true)) && refused(try t.hide(me, "71", "40", true))
+    let _ = t.delete(me, "70")?
+    assert t.hides.len() == 0
+}
+
+fn said_held(t: Table, at: str) -> str {
+    let out: Vec<str> = []
+    for h in t.held(at) { out.push(if h.hidden { "-${h.thing.name}" } else if h.used { h.thing.name.clone() } else { "(${h.thing.name})" }) }
+    std.text.join(out, ", ")
+}
+
+test "only what someone can make in a place is offered there" {
+    let t = example()?
+    t.set_role("10", "person/5", "editor")?
+    t.set_role("10", "agent/40", "editor")?
+    assert t.makes(person("5"), "10").len() == 3 && t.makes(person("5"), "30").len() == 2 && t.makes(person("5"), "40").is_empty()
+    assert t.makes(agents("40"), "10").len() == 2
+    let _ = t.add("notes/rules", "Rules", "10", person(OWNER), 72, "")?
+    assert t.makes(person("5"), "10").len() == 2
 }
 
 test "every plugin that has to do something about it gets a step, until it did it" {

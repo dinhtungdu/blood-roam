@@ -46,7 +46,7 @@ priv fn makers(about: roam.About) -> Vec<roam.Method> {
     for k in about.kinds {
         let shape = if k.takes.is_null() { roam.shape<ToMakeEmpty>() } else {
             // The input of the kind is one field more.
-            std.json.Value.parse(roam.shape<ToMakeEmpty>().encode().replace("\"required\":[\"name\"]", "\"required\":[\"name\",\"input\"]").replace("\"properties\":{", "\"properties\":{\"input\":${k.takes.encode()},")) ?? std.json.Value.Null
+            std.json.Value.parse(roam.shape<ToMakeEmpty>().encode().replace("\"required\":[\"name\"]", if (k.takes.get("required") ?? std.json.Value.Null).len() == 0 { "\"required\":[\"name\"]" } else { "\"required\":[\"name\",\"input\"]" }).replace("\"properties\":{", "\"properties\":{\"input\":${k.takes.encode()},")) ?? std.json.Value.Null
         }
         let people = if k.make == "nobody" { "" } else { k.make.clone() }
         out.push(roam.Method { name: k.maker(), takes: shape, answers: roam.shape<str>(), people, agents: if k.tool.is_empty() || people.is_empty() { "" } else if k.sets { "admin" } else { people.clone() }, at: "input", tool: k.tool.clone(), people_only: if k.tool.is_empty() { "nothing says what agents would make it for" } else { "" } })

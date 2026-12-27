@@ -16,8 +16,7 @@ priv fn place_of(m: roam.Method, c: host.Call) -> str {
 pub fn Table.role_through(t: Table, by: roam.Who, thing: str, from: str) -> str {
     let home = t.role_of(by, thing)
     let one = t.get(thing) ?? return home
-    let path = t.path(from)
-    if roam.may(home, "participant") || one.at == host.session_of(from) || !path.contains(one.at) { return home }
+    if roam.may(home, "participant") || one.at == host.session_of(from) || !t.comes(thing, from) { return home }
     // Someone who was taken out of the thing itself is out of it everywhere.
     for r in t.roles_at(thing) { if r.role == "none" && (r.who == "${by.kind}/${by.id}" || t.book.groups_of(by.id).contains(r.who)) { return home } }
     let here = t.role_of(by, from)
@@ -98,6 +97,9 @@ test "a thing is used where it comes down, and changed where it lives" {
         said.push(match (try t.let_through("notes", about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
     }
     assert std.text.join(said, " ") == "ok ok role none fit fit"
+    t.hide(me, page, "20", true)?
+    assert t.role_through(person("5"), page, "30") == "none"
+    t.hide(me, page, "20", false)?
     t.set_role(page, "person/5", "none")?
     assert t.role_through(person("5"), page, "30") == "none"
     let _ = t.archive(me, page, 100)?

@@ -37,9 +37,10 @@ pub struct ToWho { pub by: roam.Who }
 @derive(std.Json, roam.Shape)
 pub struct At { pub at: str, pub role: str }
 
-/// What someone does with a thing or place: `rename` (to `value`), `move` (to the place `value`), `archive`, `restore` or `delete`. Roam checks whether `by` may.
+/// What someone does with a thing or place: `rename` (to `value`), `move` (to the place `value`), `archive`, `restore` or `delete`.
+/// `hide` disables a thing from above in the place `value` and below, and `show` has it back. Roam checks whether `by` may.
 @derive(std.Json, roam.Shape)
-pub struct Change { pub thing: str, @roam.Shape(one_of: "rename,move,archive,restore,delete") pub what: str, pub value: str = "", pub by: roam.Who = roam.Who {} }
+pub struct Change { pub thing: str, @roam.Shape(one_of: "rename,move,archive,restore,delete,hide,show") pub what: str, pub value: str = "", pub by: roam.Who = roam.Who {} }
 
 /// A new thing. `kind` is "PLUGIN/KIND".
 @derive(std.Json, roam.Shape)
@@ -109,6 +110,8 @@ pub fn core() -> roam.About {
         asks("make", roam.shape<MakeThing>(), text.clone())
         asks("thing", roam.shape<OneThing>(), roam.shape<roam.Thing>())
         asks("things", roam.shape<OneThing>(), roam.shape<Vec<roam.Thing>>())
+        asks("held", roam.shape<OneThing>(), roam.shape<Vec<roam.Thing>>())
+        asks("makes", roam.shape<OneThing>(), roam.shape<Vec<roam.Makes>>())
         asks("change", roam.shape<Change>(), none.clone())
         asks("pin", roam.shape<Pin>(), none.clone())
         asks("people", roam.shape<AboutPeople>(), none.clone())
@@ -240,6 +243,24 @@ pub fn thing_of(c: Call, id: str) -> roam.Thing needs { Reach } fails { Refused 
 
 /// What is right in a place, as far as who asks can see it, also what was put away.
 pub fn things_in(c: Call, at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("things", std.json.encode(OneThing { by: c.by.clone(), thing: at.clone() }))? }
+
+/// What holds in a place: the things in it and those that come down from the places above, from far to near. What the place disabled is in there with `hidden`.
+/// Of a kind with `one` only the nearest has `used`.
+pub fn things_at(c: Call, at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: c.by.clone(), thing: at.clone() }))? }
+
+/// The ids of the things of one of this plugin's own kinds that count in a place, from far to near, whoever asks. For what holds for everyone there, such as what agents are told.
+pub fn in_effect(kind: str, at: str) -> Vec<str> needs { Reach } fails { Refused } {
+    let me = myself()
+    let out: Vec<str> = []
+    for x in asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: me.clone(), thing: at.clone() }))? { if x.used && x.kind == "${me.id}/$kind" { out.push(x.id.clone()) } }
+    out
+}
+
+/// Makes a thing of any plugin's kind, in the name of whoever made this call, and answers its id. `kind` is "PLUGIN/KIND".
+pub fn make_for(c: Call, kind: str, name: str, at: str, input: std.json.Value) -> str needs { Reach } fails { Refused } { asked<str>("make", std.json.encode(MakeThing { kind: kind.clone(), name: name.clone(), at: at.clone(), input: input.clone(), by: c.by.clone() }))? }
+
+/// What who asks can make in a place.
+pub fn makes(c: Call, at: str) -> Vec<roam.Makes> needs { Reach } fails { Refused } { asked<Vec<roam.Makes>>("makes", std.json.encode(OneThing { by: c.by.clone(), thing: at.clone() }))? }
 
 /// Pins a session for the person who made this call.
 pub fn pin(c: Call, session: str, on: bool) needs { Reach } fails { Refused } { let _ = of_roam("pin", std.json.encode(Pin { by: c.by.clone(), session: session.clone(), on }))? }

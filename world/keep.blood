@@ -46,14 +46,23 @@ CREATE TABLE roles(at TEXT NOT NULL, who TEXT NOT NULL, role TEXT NOT NULL, PRIM
 CREATE TABLE book(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """ }
         sql.Migration { version: 2, name: "steps", up: "CREATE TABLE steps(id INTEGER PRIMARY KEY, plugin TEXT NOT NULL, what TEXT NOT NULL, thing TEXT NOT NULL, kind TEXT NOT NULL)" }
+        sql.Migration { version: 3, name: "hides", up: "CREATE TABLE hides(at TEXT NOT NULL, thing TEXT NOT NULL, PRIMARY KEY(at, thing))" }
     ])?
 }
+
+@derive(sql.Row)
+struct Hide { pub at: str, pub thing: str }
 
 priv fn read_all() -> Table needs { sql.Db } fails { sql.Error } {
     let t = Table {}
     for one in sql"SELECT id, kind, name, at, made, by, private, archived, state FROM things".query_as<Thing>()? { t.put(one) }
     for r in sql"SELECT at, who, role FROM roles".query_as<Row>()? { t.put_role(r.at, r.who, r.role) }
     for s in sql"SELECT id, plugin, what, thing, kind FROM steps ORDER BY id".query_as<ToDo>()? { t.put_step(s) }
+    for h in sql"SELECT at, thing FROM hides".query_as<Hide>()? {
+        let all = t.hides.lookup(h.at) ?? []
+        all.push(h.thing.clone())
+        t.put_hides(h.at, all)
+    }
     if sql"SELECT value FROM book WHERE name = 'people'".scalar_opt<str>()? is .Some(text) { t.book = std.json.decode<Book>(text) catch { std.json.Bad { .. } => fail .Decode } }
     t.written()
     t
@@ -63,11 +72,12 @@ priv fn Table.written(mut t: Table) {
     t.dirty = Map.new()
     t.dirty_roles = Map.new()
     t.dirty_steps = Map.new()
+    t.dirty_hides = Map.new()
     t.dirty_book = false
     t.refused = false
 }
 
-priv fn Table.is_dirty(t: Table) -> bool { t.dirty.len() > 0 || t.dirty_roles.len() > 0 || t.dirty_steps.len() > 0 || t.dirty_book }
+priv fn Table.is_dirty(t: Table) -> bool { t.dirty.len() > 0 || t.dirty_roles.len() > 0 || t.dirty_steps.len() > 0 || t.dirty_hides.len() > 0 || t.dirty_book }
 
 priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> () {
@@ -80,6 +90,10 @@ priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
         for at in t.dirty_roles.keys() {
             let _ = tx.exec(sql"DELETE FROM roles WHERE at = $at")?
             for r in t.roles_at(at) { let _ = tx.exec(sql"INSERT INTO roles(at, who, role) VALUES(${r.at}, ${r.who}, ${r.role})")? }
+        }
+        for at in t.dirty_hides.keys() {
+            let _ = tx.exec(sql"DELETE FROM hides WHERE at = $at")?
+            for thing in t.hides.lookup(at) ?? [] { let _ = tx.exec(sql"INSERT INTO hides(at, thing) VALUES($at, $thing)")? }
         }
         for id in t.dirty_steps.keys() {
             match t.steps.get_view(id) {
@@ -166,7 +180,7 @@ pub layer Kept(root: str): World needs { std.sys.Clock, std.sys.Fs } fails { No 
 priv fn held(move t: Table) -> std.sync.Mutex<Table> { std.sync.Mutex.new(move t) }
 
 /// A table that nothing keeps, for tests.
-pub layer Held(move t: Table): World {
+pub layer InMemory(move t: Table): World {
     let table: std.sync.Mutex<Table> = held(move t)
 
     fn read(body: (Table) -> ()) { table.with { mut t => body(t) } }

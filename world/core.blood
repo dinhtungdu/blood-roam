@@ -69,6 +69,14 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
             let o = given<host.OneThing>(c)?
             std.json.encode((look({ t => try things_for(t, o) })?)?)
         }
+        "held" => {
+            let o = given<host.OneThing>(c)?
+            std.json.encode((look({ t => try held_for(t, o) })?)?)
+        }
+        "makes" => {
+            let o = given<host.OneThing>(c)?
+            std.json.encode(look({ t => t.makes(o.by, host.session_of(o.thing)) })?)
+        }
         "change" => {
             change_thing(root, given<host.Change>(c)?)?
             "null"

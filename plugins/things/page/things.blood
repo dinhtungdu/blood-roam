@@ -1,0 +1,322 @@
+/// The settings of a place: what holds in it, what can be made there, and who gets in. Also the menu of a project or a thing, and the page around a thing.
+/// Every press is a method of a server side, so the agent has the same. What is in a thing is drawn by its plugin, in the slot `thing.PLUGIN/KIND`.
+namespace things.page
+
+/// What `things/place` and `things/get` answer.
+@derive(std.Json)
+struct Place { pub here: roam.Thing, pub around: Vec<roam.Thing> = [], pub things: Vec<roam.Thing> = [], pub makes: Vec<roam.Makes> = [], pub away: Vec<roam.Thing> = [] }
+
+@derive(std.Json)
+struct One { pub thing: roam.Thing, pub from: str = "", pub takes: bool = false, pub over: bool = false }
+
+/// The menu that is open: of the thing `id`, as it is seen from the place `from`.
+@derive(std.Json)
+struct Open { pub id: str = "", pub from: str = "" }
+
+/// `step` is what the menu shows: empty for itself, then rename, move or delete.
+@derive(std.Json)
+struct Step { pub step: str = "" }
+
+/// `step` is `new` while a kind is picked. `kind` is the one that gets its name.
+@derive(std.Json)
+struct Look { pub step: str = "", pub kind: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Which { pub thing: str }
+
+@derive(std.Json)
+struct Hide { pub thing: str, pub at: str }
+
+@derive(std.Json)
+struct Rename { pub thing: str, pub name: str }
+
+@derive(std.Json)
+struct Move { pub thing: str, pub to: str }
+
+@derive(std.Json)
+struct Make { pub kind: str, pub name: str, pub at: str }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct Done { pub said: str, pub undo: Option<roam.Call> = Option.None }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "way", slot: "bar.end", order: 50, reads: ["place"] },
+        roam.Part { name: "tab", slot: "side.tabs", order: 900, reads: ["place"] },
+        roam.Part { name: "beside", slot: "side.place", reads: ["place"] },
+        roam.Part { name: "all", slot: "view.place", title: "All of Roam", icon: roam.icons.SETTINGS, settings: "viewer" },
+        roam.Part { name: "place", slot: "things.place", reads: ["me"] },
+        roam.Part { name: "thing", slot: "thing", reads: ["place"] },
+        roam.Part { name: "around", slot: "things.around" },
+        roam.Part { name: "missing", slot: "thing-missing" },
+        roam.Part { name: "menu", slot: "over" },
+        roam.Part { name: "acts", slot: "things.acts", reads: ["me", "place"] },
+    ] } }
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let me = roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }
+    match a.part {
+        "way" => roam.Answer { html: if place.kind == "project" { "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\" aria-label=\"Settings of this project\" title=\"Settings of this project\"${roam.current(place.view == "place")}>${roam.icon(roam.icons.SETTINGS)}</a>" } else { "" } }
+        "tab" => roam.Answer { html: if place.kind == "session" { "<a href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\"${roam.current(place.view == "place")}>Settings</a>" } else { "" } }
+        "beside" => roam.Answer { html: roam.slot_from("things.place", place.at, "things@1/place/${of(place.at)}") }
+        "all" => roam.Answer { html: roam.slot_from("things.place", "roam", "things@1/place/roam") }
+        "place" => {
+            let p = roam.from<Place>(a.given) ?? return roam.Answer { html: if a.given.is_null() { "" } else { "<p class=\"note center\">There is nothing here that you can see</p>" } }
+            let look = roam.from<Look>(a.state) ?? Look {}
+            if a.what == "happened" { return in_place(a.happened, p, look) }
+            roam.Answer { html: drawn(p, me, look) }
+        }
+        "thing" => roam.Answer { html: roam.slot_from("things.around", place.thing, "things@1/get/${of(place.at)}/${place.thing}") }
+        "around" => {
+            let one = roam.from<One>(a.given) ?? return roam.Answer { html: if a.given.is_null() { "" } else { "<p class=\"note center\">There is no such thing here that you can see</p>" } }
+            if a.what == "happened" { return roam.Answer { calls: [tell("things/menu", "open", "${one.thing.id} ${one.from}")] } }
+            roam.Answer { html: around(one) }
+        }
+        "missing" => roam.Answer { html: "<p class=\"note center\">Its plugin shows nothing here. The agent can still use it.</p>" }
+        "menu" => {
+            let open = roam.from<Open>(a.state) ?? Open {}
+            if a.what == "happened" {
+                let words = a.happened.value.split(" ")
+                return roam.state(if a.happened.name == "open" { Open { id: words[0].clone(), from: words.get_cloned(1) ?? "" } } else { Open {} })
+            }
+            roam.Answer { html: if open.id.is_empty() { "" } else { roam.slot_from("things.acts", "${open.from}/${open.id}", "things@1/get/${if open.from.is_empty() { "" } else { "${open.from}/" }}${open.id}") } }
+        }
+        _ => {
+            let one = roam.from<One>(a.given) ?? return roam.Answer {}
+            let step = (roam.from<Step>(a.state) ?? Step {}).step
+            if a.what == "happened" { return in_menu(a.happened, one, place) }
+            roam.Answer { html: menu(one, step, me) }
+        }
+    }
+}
+
+/// The place of a conversation is its session.
+fn of(at: str) -> str { at.split(".").get_cloned(0) ?? "" }
+
+fn tell(part: str, name: str, value: str) -> roam.Call { roam.Call { to: "roam/part", args: roam.json(Tell { part: part.clone(), name: name.clone(), value: value.clone() }) } }
+
+fn go(to: str) -> roam.Call { roam.Call { to: "roam/go", args: roam.json(Go { to: to.clone() }) } }
+
+fn said(text: str) -> roam.Call { roam.Call { to: "roam/done", args: roam.json(Done { said: text.clone() }) } }
+
+/// The words for a kind, from its full name, for one that nobody can make here.
+fn kind_name(kind: str) -> str { roam.title_of(kind.split("/").get_cloned(1) ?? kind.clone()) }
+
+fn icon_of(kind: str, makes: [roam.Makes]) -> str {
+    for k in makes { if k.kind == kind && !k.icon.is_empty() { return k.icon.clone() } }
+    if kind == "chats/project" { roam.icons.FOLDER.clone() } else { roam.icons.DRAFT.clone() }
+}
+
+// ---- The settings of a place
+
+fn in_place(h: roam.Happened, p: Place, look: Look) -> roam.Answer {
+    let at = p.here.id.clone()
+    match h.name {
+        "new" => roam.state(Look { step: "new" })
+        "kind" => roam.state(Look { step: "name", kind: h.value.clone() })
+        "make" => {
+            let out = roam.state(Look { step: look.step.clone(), kind: look.kind.clone() })
+            out.calls = [roam.Call { to: "things/make", args: roam.json(Make { kind: look.kind.clone(), name: h.fields.lookup("name") ?? "", at }), then: "made" }]
+            out
+        }
+        "made" => {
+            if !h.ok { return roam.state(Look { step: look.step.clone(), kind: look.kind.clone(), problem: h.value.clone() }) }
+            let out = roam.state(Look {})
+            let id = h.answer.as_str() ?? ""
+            let place = false
+            for k in p.makes { if k.kind == look.kind { place = k.place } }
+            out.calls = [go(roam.link(if place { roam.Place { at: id } } else { roam.Place { at, thing: id } }))]
+            out
+        }
+        "menu" => roam.Answer { calls: [tell("things/menu", "open", "${h.value} $at")] }
+        "show" => roam.Answer { calls: [roam.Call { to: "things/show", args: roam.json(Hide { thing: h.value.clone(), at }), then: "shown" }] }
+        "shown" => if h.ok { roam.Answer {} } else { roam.Answer { calls: [said(h.value)] } }
+        _ => roam.state(Look {})
+    }
+}
+
+fn drawn(p: Place, me: roam.Me, look: Look) -> str {
+    let at = p.here.id.clone()
+    let root = at == "roam"
+    let chat = p.here.kind == "roam/session"
+    let up = ""
+    if p.around.len() > 0 {
+        let one = p.around[0]
+        let to = if one.id == "roam" { roam.Place { view: "place" } } else { roam.Place { at: one.id.clone(), view: "place" } }
+        up = "<a class=\"button quiet up\" href=\"${roam.link(to)}\">${roam.icon(roam.icons.CHEVRON_LEFT)}${roam.safe(if one.id == "roam" { "All of Roam" } else { one.name.clone() })}</a>"
+    }
+    let more = if root { "" } else { "<button class=\"quiet sign\" on-click=\"menu\" data-value=\"$at\" aria-label=\"What to do with ${roam.safe(p.here.name)}\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button>" }
+    let rows = ""
+    let off = ""
+    for t in p.things {
+        if t.hidden { off.push(disabled(t, p, roam.may(p.here.role, "editor"))) } else { rows.push(row(t, p)) }
+    }
+    if rows.is_empty() { rows = "<p class=\"note\">Nothing yet. What is made in a place holds there and in every place in it.</p>" } else { rows = "<div class=\"list card\">$rows</div>" }
+    let add = if p.makes.is_empty() { "" } else { "<div class=\"row\"><button on-click=\"new\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.ADD)}New…</button></div>" }
+    let out = "<style>$STYLE</style><div class=\"view holds\">$up<div class=\"head\"><h1>${if root { "All of Roam" } else { roam.safe(p.here.name) }}</h1>$more</div>"
+    out.push("<h3>${if root { "Things" } else if chat { "What this chat uses" } else { "Things in it, and from above" }}</h3>$rows$add")
+    if !off.is_empty() { out.push("<h3>Disabled here</h3><div class=\"list card\">$off</div>") }
+    let away = ""
+    for t in p.away { away.push(row(t, p)) }
+    if !away.is_empty() { out.push("<h3>In the archive</h3><div class=\"list card\">$away</div>") }
+    // All of Roam has this under People.
+    if !root { out.push("<h3>Who gets in</h3>${roam.slot_from("people.access", at, "access/$at")}") }
+    "$out</div>${dialog(p, look)}"
+}
+
+/// Where a thing is, when that isn't the place on screen.
+fn from_where(t: roam.Thing, p: Place) -> str {
+    if t.at == p.here.id { return "" }
+    for x in p.around { if x.id == t.at { return if x.id == "roam" { "from all of Roam" } else { "from ${roam.safe(x.name)}" } } }
+    "from above"
+}
+
+fn row(t: roam.Thing, p: Place) -> str {
+    let id = roam.safe(t.id)
+    let name = roam.safe(t.name)
+    let from = from_where(t, p)
+    // A project is a place, not something to look at.
+    let to = if t.kind == "chats/project" { "<span class=\"plain\">" } else { "<a href=\"${roam.link(roam.Place { at: p.here.id.clone(), thing: t.id.clone() })}\">" }
+    let words = "${roam.safe(kind_name(t.kind))}${if from.is_empty() { "" } else { ", $from" }}${if t.used { "" } else { ", not used" }}"
+    "<div class=\"entry${if t.used { "" } else { " idle" }}\" key=\"$id\" on-contextmenu=\"menu\" data-value=\"$id\">$to${roam.icon(icon_of(t.kind, p.makes))}<span class=\"name\">$name</span><span class=\"time\">$words</span>${if to.starts_with("<a") { "</a>" } else { "</span>" }}<button class=\"quiet sign\" on-click=\"menu\" data-value=\"$id\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>"
+}
+
+fn disabled(t: roam.Thing, p: Place, may: bool) -> str {
+    "<div class=\"entry\" key=\"off${roam.safe(t.id)}\"><span class=\"plain\">${roam.icon(icon_of(t.kind, p.makes))}<span class=\"name\">${roam.safe(t.name)}</span><span class=\"time\">${from_where(t, p)}</span></span>${if may { "<button class=\"quiet\" on-click=\"show\" data-value=\"${roam.safe(t.id)}\">Enable</button>" } else { "" }}</div>"
+}
+
+/// Picking a kind, then its name.
+fn dialog(p: Place, look: Look) -> str {
+    if look.step.is_empty() { return "" }
+    if look.step == "new" {
+        let own = ""
+        let sets = ""
+        for k in p.makes {
+            let one = "<button on-click=\"kind\" data-value=\"${roam.safe(k.kind)}\" key=\"${roam.safe(k.kind)}\">${roam.icon(icon_of(k.kind, p.makes))}<span class=\"name\">${roam.safe(k.title)}</span></button>"
+            if k.sets { sets.push(one) } else { own.push(one) }
+        }
+        return "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"New\"><div class=\"list card\">$own</div>${if sets.is_empty() { "" } else { "<h2>For the agents here</h2><div class=\"list card\">$sets</div>" }}</dialog>"
+    }
+    let title = kind_name(look.kind)
+    let asks = false
+    for k in p.makes { if k.kind == look.kind {
+        title = k.title.clone()
+        asks = k.asks
+    } }
+    // A plugin whose kind asks for more than a name draws that itself.
+    let form = if asks { roam.slot("make.${look.kind} make-missing", p.here.id, roam.json(p.here).encode()) } else { "<form on-submit=\"make\"><input name=\"name\" aria-label=\"Name\" placeholder=\"Name\" maxlength=\"200\" autocomplete=\"off\" required autofocus><p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p><button class=\"primary ends\">Make</button></form>" }
+    "<dialog class=\"pop\" on-close=\"close\" aria-label=\"New ${roam.safe(title)}\"><header>New ${roam.safe(title)}</header>$form</dialog>"
+}
+
+// ---- One thing
+
+fn around(one: One) -> str {
+    let t = one.thing.clone()
+    let name = roam.safe(t.name)
+    let note = if t.archived > 0 { "<p class=\"note\">It is in the archive, so it can only be read.</p>" } else { "" }
+    "<style>$STYLE</style><div class=\"thing\"><div class=\"head\"><h1>$name</h1><button class=\"quiet sign\" on-click=\"menu\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>$note<div class=\"inside\">${roam.slot("thing.${t.kind} thing-missing", t.id, roam.json(t).encode())}</div></div>"
+}
+
+// ---- The menu of a thing or a project
+
+fn end(move calls: Vec<roam.Call>) -> roam.Answer {
+    calls.push(tell("things/menu", "close", ""))
+    let out = roam.state(Step {})
+    out.calls = calls
+    out
+}
+
+fn act(name: str, move args: std.json.Value) -> roam.Call { roam.Call { to: "things/$name", args, then: "did $name" } }
+
+fn in_menu(h: roam.Happened, one: One, place: roam.Place) -> roam.Answer {
+    let t = one.thing.clone()
+    // Something that goes away leaves the person where it was.
+    let shown = place.thing == t.id || place.at == t.id
+    let away = go(roam.link(if t.at == "roam" { roam.Place { view: "place" } } else { roam.Place { at: t.at.clone(), view: "place" } }))
+    match h.name {
+        "rename" | "move" | "delete" => roam.state(Step { step: h.name.clone() })
+        "share" => end([tell("people/share", "open", t.id)])
+        "settings" => end([go(roam.link(roam.Place { at: t.id.clone(), view: "place" }))])
+        "named" => end([act("rename", roam.json(Rename { thing: t.id.clone(), name: h.fields.lookup("name") ?? "" }))])
+        "to" => end([act("move", roam.json(Move { thing: t.id.clone(), to: h.value.clone() }))])
+        "archive" | "deleted" => {
+            let calls = [act(if h.name == "archive" { "archive" } else { "delete" }, roam.json(Which { thing: t.id.clone() }))].to_vec()
+            if shown { calls.push(away) }
+            end(calls)
+        }
+        "restore" => end([act("restore", roam.json(Which { thing: t.id.clone() }))])
+        "hide" | "show" => end([act(h.name, roam.json(Hide { thing: t.id.clone(), at: one.from.clone() }))])
+        "over" => end([act("make", roam.json(Make { kind: t.kind.clone(), name: t.name.clone(), at: one.from.clone() }))])
+        "did archive" => roam.Answer { calls: [if h.ok { roam.Call { to: "roam/done", args: roam.json(Done { said: "Archived", undo: .Some(roam.Call { to: "things/restore", args: roam.json(Which { thing: t.id.clone() }) }) }) } } else { said(h.value) }] }
+        _ => if h.name.starts_with("did ") && !h.ok { roam.Answer { calls: [said(h.value)] } } else if h.name.starts_with("did ") { roam.Answer {} } else { end([]) }
+    }
+}
+
+fn button(name: str, words: str, icon: str) -> str { "<button on-click=\"$name\" key=\"$name\"${if name == "delete" { " class=\"deletes\"" } else { "" }}>${roam.icon(icon)}<span class=\"name\">$words</span></button>" }
+
+fn menu(one: One, step: str, me: roam.Me) -> str {
+    let t = one.thing.clone()
+    let name = roam.safe(t.name)
+    let above = !one.from.is_empty() && one.from != t.at && one.from != t.id
+    let place = t.kind == "chats/project"
+    let inside = match step {
+        "rename" => "<form on-submit=\"named\"><input name=\"name\" aria-label=\"Name\" value=\"$name\" maxlength=\"200\" autocomplete=\"off\" required autofocus><button class=\"primary ends\">Rename</button></form>"
+        "delete" => "<p class=\"note\">${if place { "Every chat and thing in it is gone for good. Files in the chats' folders stay." } else { "What is in it is gone for good." }}</p><button class=\"danger ends\" on-click=\"deleted\">Delete</button>"
+        "move" => "<div class=\"list\">${targets(t, me)}</div><p class=\"note\">Who gets into the other place sees it then.</p>"
+        _ => {
+            let first = ""
+            let last = ""
+            if above {
+                if t.hidden { first.push(button("show", "Enable here", roam.icons.CHECK)) } else {
+                    if one.over { first.push(button("over", "Override here", roam.icons.EDIT_SQUARE)) }
+                    first.push(button("hide", "Disable here", roam.icons.CLOSE))
+                }
+            }
+            if place { first.push(button("settings", "Settings", roam.icons.SETTINGS)) }
+            if t.archived > 0 { if one.takes { first.push(button("restore", "Restore", roam.icons.UNARCHIVE)) } } else if !above {
+                if roam.may(t.role, "editor") { first.push(button("rename", "Rename", roam.icons.EDIT)) }
+                if roam.may(t.role, "admin") && !targets(t, me).is_empty() { first.push(button("move", "Move…", roam.icons.MOVE_UP)) }
+                first.push(button("share", "Share…", roam.icons.PERSON_ADD))
+                if one.takes { last.push(button("archive", "Archive", roam.icons.ARCHIVE)) }
+            }
+            if one.takes && !above { last.push(button("delete", "Delete…", roam.icons.DELETE)) }
+            "<div class=\"list card\">$first</div>${if last.is_empty() { "" } else { "<div class=\"list card last\">$last</div>" }}"
+        }
+    }
+    "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"$name\"><header><span class=\"name\">$name</span></header>$inside</dialog>"
+}
+
+/// Where else it can go.
+fn targets(t: roam.Thing, me: roam.Me) -> str {
+    let out = ""
+    if t.at != "roam" && roam.may(me.role, "editor") { out.push(target("roam", if t.kind == "chats/project" { "In no other project" } else { "All of Roam" })) }
+    for p in me.projects { if p.id != t.at && p.id != t.id && roam.may(p.role, "editor") { out.push(target(p.id, p.name)) } }
+    out
+}
+
+fn target(at: str, words: str) -> str { "<button on-click=\"to\" data-value=\"${roam.safe(at)}\" key=\"${roam.safe(at)}\">${roam.icon(if at == "roam" { roam.icons.HOME } else { roam.icons.FOLDER })}<span class=\"name\">${roam.safe(words)}</span></button>" }
+
+const STYLE: str = """
+/* It can stand in a pane, or be the page itself. */
+.pane .holds { margin: 0; border-radius: 0; box-shadow: none }
+.holds .head, .thing > .head { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.holds .head > h1, .thing > .head > h1 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere }
+.holds > .up { margin: 0 0 4px -8px; padding: 0 8px 0 2px }
+.holds .entry > :is(a, .plain) { white-space: normal; padding-block: 4px }
+.holds .entry .time { text-align: end }
+@media (width < 48rem) {
+  .holds .entry > :is(a, .plain) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px }
+  .holds .entry .time { grid-column: 2; text-align: start }
+}
+.holds .entry.idle .name { color: var(--semantic-color-text-secondary) }
+.thing { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding: 16px max(16px, calc(50% - 400px)) 24px }
+.thing > .inside { flex: 1; min-height: 0; margin-top: 12px; overflow-wrap: anywhere }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

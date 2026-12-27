@@ -5,7 +5,7 @@
 /// the chat, "1766500000000" a project, and "-/people" a view of all of Roam.
 namespace roam
 
-/// "place": what the address asks for. `kind` is session, project, view (one of all of Roam), or empty for the start. The page writes it in.
+/// "place": what the address asks for. `kind` is session, project, view (one of all of Roam), roam (a thing that is in no project), or empty for the start. The page writes it in.
 @derive(std.Json, Shape)
 pub struct Place {
     pub kind: str = ""
@@ -18,6 +18,9 @@ pub struct Place {
     pub view: str = ""
     pub what: str = ""
 }
+
+/// The address of a thing, where it is.
+pub fn link_to(t: Thing) -> str { link(Place { at: t.at.clone(), thing: t.id.clone() }) }
 
 /// The address of a place, for `href` and for `roam/go`. Every letter that could end an attribute is written as `%..`, so it needs no `roam.safe`.
 pub fn link(p: Place) -> str {

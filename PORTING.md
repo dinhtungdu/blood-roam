@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 137 | 49 | 188 | 7 |
+| Their features, with the base | 143 | 49 | 182 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
-Of 44 design decisions, 20 are the same, 19 differ and 5 are missing here.
+Of 44 design decisions, 22 are the same, 17 differ and 5 are missing here.
 
 The marks, as in the lists below:
 
@@ -94,8 +94,8 @@ These get costlier with every plugin, because each plugin would build on what is
 | | Decision | State | Do |
 | --- | --- | --- | --- |
 | A1 | Places | same | keep |
-| A2 | Things and kinds | differs | follow |
-| A3 | What comes down from above | differs | follow |
+| A2 | Things and kinds | same | keep, add mentions |
+| A3 | What comes down from above | same | keep, move plugins onto it |
 | A4 | Making, moving, archiving, deleting | same | keep |
 | A5 | Many kinds behind one shape | missing | follow, later |
 | A6 | Rights for each action | same | keep |
@@ -105,10 +105,10 @@ These get costlier with every plugin, because each plugin would build on what is
 | A10 | Requests and the inbox | missing | follow |
 | A11 | Which role wins | same | keep |
 
-- **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: the same. `chats` has the kind project, and no page puts one into another yet. `world/table.blood`.
-- **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: the kind, its data by the thing's id, and the tools. No page shows a thing yet. `roam/part.blood` (`Kind`), `host/things.blood`, `world/things.blood`.
-- **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: each plugin does it by hand. `plugins/prompt/server/prompt.blood` (`Kept`, `off_at`), `host/computers.blood` (`at`).
-- **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same, but for a report of what a move takes away. The page has it for chats only. An archived session's agents rest where they are, as in Pi. `world/{table,things}.blood`, `plugins/things/server`.
+- **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: the same. `chats` has the kind project. `world/table.blood`.
+- **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: the same, without mentions. `roam/part.blood` (`Kind`), `host/things.blood`, `world/things.blood`, `plugins/things`.
+- **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: the same, but a place can't have back what one above it disabled. `prompt` and `computers` still do it by hand. `world/table.blood` (`held`).
+- **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same, but for a report of what a move takes away. An archived session's agents rest where they are, as in Pi. `world/{table,things}.blood`, `plugins/things`.
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
 - **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `world/rights.blood`.
 - **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: the same, as `Call.by`. `host/host.blood`.
@@ -270,7 +270,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
 - Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
 
-**Built:** the table with people, projects and sessions in it; kinds, making and steps; and the plugin `things` with everything but hide, as tools and for the chat's menu. Next: what comes down, with the settings of a place and a page for a thing; then `prompt`, `computers` and the keys as things.
+**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. Next: `prompt`, `computers` and the keys as things.
 
 ### Code mode
 
@@ -400,7 +400,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 ### pi.coding · part
 
 - [x] New chat with a folder, a project and a computer
-- [~] Projects. They have a name, chats and roles. Missing: a folder, a model, private from the start, a project in a project
+- [~] Projects, also in each other. They have a name, chats, things and roles. Missing: a folder, a model, private from the start
 - [x] The sidebar: chats below their project by last activity, projects by name, and folds
 - [~] On a phone the list comes over the page. Missing: by a swipe
 - [~] Views beside the chat: one at a time, half the page. Missing: tabs, splits, more than one
@@ -412,9 +412,9 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [ ] A place's things in the sidebar
 - [~] Hide the sidebar. Missing: change its width
 - [ ] The inbox
-- [ ] Settings of all of Roam, a project and a chat
-- [ ] The agent makes a project
-- [~] Places for plugins: sidebar sections, a chat's menu, what is next to it, the bar. Missing: a row of the sidebar, a project's menu
+- [x] Settings of all of Roam, a project and a chat
+- [x] The agent makes a project
+- [~] Places for plugins: sidebar sections, a chat's menu, what is next to it, the bar. Missing: a row of the sidebar, more in a project's menu
 
 ### pi.commands · missing
 
@@ -759,16 +759,16 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] Invite links: role, how often, how long, a note, who came, end them
 - [x] Take a person out of Roam
 - [~] Everyone and all groups, on one page. Missing: a page for each, and all invite links
-- [~] A role on one thing. The agent gives one with `things__share`. Missing: Share for a thing on the page
+- [x] A role on one thing
 - [x] A role for a chat's agents
 - [ ] Roles of a plugin's own
 - [ ] Admin for a while
 - [ ] More than one owner
 - [ ] An invite that joins a group
-- [ ] New: what can be made here, with its form
-- [ ] Settings of a place: its things and what comes from above
-- [ ] Override here, disable here
-- [ ] Move, with what it would take away
+- [x] New: what can be made here, with its form
+- [x] Settings of a place: its things and what comes from above
+- [x] Override here, disable here
+- [~] Move, for a chat, a project or a thing. Missing: what it would take away
 - [~] Forms for an agent's questions. It asks with up to a few answers to press, by `chat__ask`. Missing: forms
 
 ### pi.tools · part

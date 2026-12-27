@@ -89,8 +89,11 @@ fn is_new(place: roam.Place) -> bool { place.kind == "view" && place.view == "ne
 
 fn frame(place: roam.Place, open: bool) -> str {
     let main = match place.kind {
-        "session" => if place.view.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\"><header class=\"wide-only\"><div class=\"tabs\"><a href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-current=\"page\">Chat</a></div></header>${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
+        "session" => if place.view.is_empty() && place.thing.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\"><header class=\"wide-only\"><div class=\"tabs\"><a href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-current=\"page\">Chat</a></div></header>${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
+        "project" if !place.thing.is_empty() => "<div class=\"pane\">${roam.slot("thing", place.thing, "null")}</div>"
+        "project" if !place.view.is_empty() => "<div class=\"pane\">${roam.slot("side.${place.view} view-missing", place.at, "null")}</div>"
         "project" => "<div class=\"pane\">${roam.slot("place.project start", place.at, roam.json(place.at).encode())}</div>"
+        "roam" => if place.thing.is_empty() { roam.slot("home", "", "null") } else { "<div class=\"pane\">${roam.slot("thing", place.thing, "null")}</div>" }
         "view" => if is_new(place) { "<div class=\"pane\">${roam.slot("start", "", "\"\"")}</div>" } else { roam.slot("view.${place.view} view-missing home", place.view, "null") }
         _ => roam.slot("home", "", "null")
     }
@@ -212,7 +215,7 @@ fn dock(place: roam.Place, all: [roam.App]) -> str {
 /// What is open next to the chat. A plugin adds one with a link in `side.tabs` and a part in `side.NAME`.
 fn side(place: roam.Place) -> str {
     let chat = roam.link(roam.Place { at: place.at.clone() })
-    "<header><div class=\"tabs\"><a class=\"narrow-only\" href=\"$chat\">Chat</a>${roam.slot("side.tabs", "", "null")}</div><a class=\"button quiet sign\" href=\"$chat\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</a></header><div class=\"pane\">${roam.slot("side.${place.view}", place.at, "null")}</div>"
+    "<header><div class=\"tabs\"><a class=\"narrow-only\" href=\"$chat\">Chat</a>${roam.slot("side.tabs", "", "null")}</div><a class=\"button quiet sign\" href=\"$chat\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</a></header><div class=\"pane\">${if place.thing.is_empty() { roam.slot("side.${place.view}", place.at, "null") } else { roam.slot("thing", place.thing, "null") }}</div>"
 }
 
 /// What went wrong with something a part asked for and didn't show itself.

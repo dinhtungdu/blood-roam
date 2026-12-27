@@ -462,7 +462,7 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
 }
 
 /// Tells open pages which conversations grew. The pages then read the new part themselves.
-layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs } {
+layer Watch(data: str, home: str): http.Ticker needs { world.World, http.SseHub, std.sys.Fs } {
     let sizes: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex<Map<str, u64>>(Map.new())
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
@@ -506,6 +506,8 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             known.insert("people", book)
             changed
         })
+        // What a plugin with things answers can be another now, because a thing moved, came or went.
+        if renamed { for name in world.look({ t => t.with_kinds() }) ?? [] { let _ = http.SseHub.publish("changes", http.SseFrame { event: "data", data: name.clone() }) } }
         if renamed { for event in ["sessions", "people"] { let _ = http.SseHub.publish("changes", http.SseFrame { event: event.clone(), data: "changed" }) } }
         for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
             let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()

@@ -34,6 +34,23 @@ struct Role {
 }
 
 @derive(std.Json, roam.Shape)
+struct Make {
+    /// "PLUGIN/KIND".
+    pub kind: str
+    pub name: str
+    pub at: str
+    pub input: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Json, roam.Shape)
+struct Hide {
+    /// The id of a thing that comes from a place above.
+    pub thing: str
+    /// The place that does without it, and all below. Without it, where this is asked.
+    pub at: str = ""
+}
+
+@derive(std.Json, roam.Shape)
 struct Private { pub thing: str, pub on: bool }
 
 @derive(std.Json, roam.Shape)
@@ -72,6 +89,16 @@ struct Member {
     pub on: bool
 }
 
+/// What the page shows of a place: itself, the places around it from near to far, what holds in it, what can be made there,
+/// and what in it was put away. The archive of chats is next to their list.
+@derive(std.Json, roam.Shape)
+struct Place { pub here: roam.Thing, pub around: Vec<roam.Thing> = [], pub things: Vec<roam.Thing> = [], pub makes: Vec<roam.Makes> = [], pub away: Vec<roam.Thing> = [] }
+
+/// What the page shows of one thing, as it is seen from a place. `takes` says that the person may put it away or delete it, and `over` that they can
+/// make a nearer one of its kind there that takes over.
+@derive(std.Json, roam.Shape)
+struct One { pub thing: roam.Thing, pub from: str = "", pub takes: bool = false, pub over: bool = false }
+
 /// `path` goes behind the address of Roam as the person has it open, and makes the link.
 @derive(std.Json, roam.Shape)
 struct Invited { pub path: str }
@@ -94,8 +121,41 @@ fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
             let at = args<Where>(c)?.at.clone()
             std.json.encode(host.things_in(c, if at.is_empty() { c.from() } else { at })?)
         }
-        // The page asks with the id alone.
-        "get" => std.json.encode(host.thing_of(c, args<str>(c)?)?)
+        "held" | "makes" => {
+            let at = args<Where>(c)?.at.clone()
+            let where = if at.is_empty() { c.from() } else { at }
+            if c.method == "held" { std.json.encode(host.things_at(c, where)?) } else { std.json.encode(host.makes(c, where)?) }
+        }
+        "make" => {
+            let d = args<Make>(c)?
+            std.json.encode(host.make_for(c, d.kind, d.name, d.at, d.input)?)
+        }
+        "hide" | "show" => {
+            let d = args<Hide>(c)?
+            host.change(c, c.method, d.thing, if d.at.is_empty() { c.from() } else { d.at.clone() })?
+            if c.method == "hide" { "\"disabled\"" } else { "\"back\"" }
+        }
+        "place" => {
+            let id = args<str>(c)?
+            let out = Place { here: host.thing_of(c, id)?, things: host.things_at(c, id)?, makes: host.makes(c, id)? }
+            if out.here.archived == 0 { for x in host.things_in(c, id)? { if x.archived > 0 && x.kind != "roam/session" { out.away.push(x.clone()) } } }
+            // Someone who was let into a chat only doesn't see what is around it.
+            for at in host.path_of(id)? { if at != out.here.id { if (try host.thing_of(c, at)) is .Ok(one) { out.around.push(one.clone()) } } }
+            std.json.encode(out)
+        }
+        // The page asks with "ID", or "PLACE/ID" for how it is seen from a place.
+        "get" => {
+            let words = args<str>(c)?.split("/")
+            let id = words[words.len() - 1].clone()
+            let from = if words.len() > 1 { words[0].clone() } else { "" }
+            let out = One { thing: roam.Thing { id: "", kind: "", name: "" }, from: from.clone() }
+            if !from.is_empty() { for x in host.things_at(c, from) ?? [] { if x.id == id { out.thing = x.clone() } } }
+            if out.thing.id.is_empty() { out.thing = host.thing_of(c, id)? }
+            let away = !out.from.is_empty() && out.from != out.thing.at && out.thing.at != ""
+            out.takes = !out.thing.at.is_empty() && (host.may(c, out.thing.at, "editor") || roam.may(out.thing.role, "admin"))
+            if away { for k in host.makes(c, from) ?? [] { if k.kind == out.thing.kind && k.one && !k.asks { out.over = true } } }
+            std.json.encode(out)
+        }
         "rename" => {
             let d = args<Rename>(c)?
             host.change(c, "rename", d.thing, d.name)?
@@ -162,7 +222,13 @@ fn about() -> roam.About {
     let none = std.json.Value.Null
     roam.About { version: 1, methods: [
         roam.Method { name: "list", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Thing>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "What is right in a place, given as `at`: documents and other things, chats and projects, also those in the archive, whose `archived` is above 0. A thing's `kind` is \"PLUGIN/KIND\", and the tools of that plugin work with its id." }
-        roam.Method { name: "get", takes: text.clone(), answers: roam.shape<roam.Thing>(), people: "viewer", people_only: "it is what the page reads of a thing, and things__list says the same" }
+        roam.Method { name: "place", takes: text.clone(), answers: roam.shape<Place>(), people: "viewer", people_only: "it is what the page reads of a place, and things__held and things__makes say the same" }
+        roam.Method { name: "get", takes: text.clone(), answers: roam.shape<One>(), people: "viewer", people_only: "it is what the page reads of a thing, and things__list says the same" }
+        roam.Method { name: "held", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Thing>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "The things that hold in a place, given as `at`: those in it and those that come down from the places above, from far to near. `at` of each says where it is, `hidden` that this place has it disabled, and `used` that it counts, because of some kinds only the nearest one does." }
+        roam.Method { name: "makes", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Makes>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "The kinds of things that you can make in a place. The tool for one is PLUGIN__make_KIND." }
+        roam.Method { name: "make", takes: roam.shape<Make>(), answers: text.clone(), people: "viewer", at: "input", people_only: "each kind has a tool of its own to make one, PLUGIN__make_KIND" }
+        roam.Method { name: "hide", takes: roam.shape<Hide>(), answers: text.clone(), people: "editor", agents: "admin", at: "input", safe: true, tool: "Disable a thing from a place above in a place and all below it. It stays where it is. Of a kind that has only one in a place, none from above holds there then." }
+        roam.Method { name: "show", takes: roam.shape<Hide>(), answers: text.clone(), people: "editor", agents: "admin", at: "input", safe: true, tool: "Have a disabled thing from a place above back." }
         does("rename", roam.shape<Rename>(), text, "viewer", true, "Give a chat, a project or a thing another name, also this chat.")
         does("move", roam.shape<Move>(), text, "viewer", true, "Move a chat, a project or a thing to another place, with all that is in it. That changes who sees it, so tell the person first who that is. You need the role admin on it, and editor where it goes.")
         does("archive", roam.shape<Which>(), text, "viewer", true, "Put a chat, a project or a thing away, with all that is in it: it leaves the lists, and its agents rest until it is restored. For this chat only when a person asked for it.")

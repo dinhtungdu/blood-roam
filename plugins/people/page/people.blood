@@ -48,6 +48,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
             return roam.state(match a.happened.name { "open" => Sharing { id: a.happened.value.clone() }, "at" => Sharing { id: now.id.clone(), at: a.happened.value.clone() }, _ => Sharing {} })
         }
         for s in roam.data<Vec<roam.Session>>(a, "sessions") ?? [] { if s.id == now.id { return roam.Answer { html: dialog(s, me, now.at) } } }
+        // A project or a thing, which has nothing around it to choose.
+        if !now.id.is_empty() { return roam.Answer { html: sheet(now.id, "") } }
         return roam.Answer {}
     }
     let look = roam.from<Look>(a.state) ?? Look {}
@@ -114,8 +116,10 @@ fn dialog(s: roam.Session, me: roam.Me, at: str) -> str {
     let places = place_button(s.id, "This chat", now)
     for p in me.projects { if p.id == s.at { places.push(place_button(p.id, p.name, now)) } }
     if me.role != "none" { places.push(place_button("roam", "All of Roam", now)) }
-    "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Share\"><header>Share<button class=\"quiet\" on-click=\"close\">Done</button></header><div class=\"row\">$places</div>${roam.slot_from("people.access", now, "access/$now")}</dialog>"
+    sheet(now, "<div class=\"row\">$places</div>")
 }
+
+fn sheet(at: str, places: str) -> str { "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Share\"><header>Share<button class=\"quiet\" on-click=\"close\">Done</button></header>$places${roam.slot_from("people.access", at, "access/$at")}</dialog>" }
 
 fn place_button(at: str, name: str, now: str) -> str { "<button class=\"quiet\" on-click=\"at\" data-value=\"${roam.safe(at)}\" aria-pressed=\"${at == now}\">${roam.safe(name)}</button>" }
 

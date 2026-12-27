@@ -14,9 +14,11 @@ fn about() -> roam.About {
     roam.About { steps: ["roam/session"], kinds: [
         roam.Kind { name: "page", takes: roam.shape<Page>(), tool: "Make a page with a text." }
         roam.Kind { name: "plain" }
+        roam.Kind { name: "rule", sets: true, one: true, tool: "Make a rule." }
     ], methods: [
         roam.Method { name: "read", takes: roam.shape<Which>(), answers: roam.shape<Page>(), people: "viewer", agents: "viewer", kind: "page", tool: "Read a page." }
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "participant", agents: "participant", kind: "page", tool: "Write a page." }
+        roam.Method { name: "rules", answers: roam.shape<Vec<str>>(), people: "viewer", agents: "viewer", tool: "The rule that holds here." }
         roam.Method { name: "told", people: "viewer" }
     ] }
 }
@@ -28,6 +30,7 @@ fn write(w: Write) needs { std.sys.Fs } fails { host.Refused } { host.change_thi
 layer Pages: host.Plugin needs { host.Reach } {
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "told" { return std.json.encode(std.sys.Fs.read_text("told") ?? "") }
+        if c.method == "rules" { return std.json.encode(host.in_effect("rule", c.from())?) }
         if c.method == "read" { return std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Page {})) }
         let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
         write(w)?

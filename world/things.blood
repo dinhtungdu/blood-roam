@@ -26,13 +26,31 @@ fn things_for(t: Table, o: host.OneThing) -> Vec<roam.Thing> fails { No } {
     out
 }
 
+/// What holds in a place, with what someone can do with each from there. What they can't see is left out.
+fn held_for(t: Table, o: host.OneThing) -> Vec<roam.Thing> fails { No } {
+    t.need(o.by, o.thing, "viewer")?
+    let out: Vec<roam.Thing> = []
+    for h in t.held(o.thing) {
+        let x = shown(t, o.by, h.thing)
+        x.role = if h.hidden { x.role.clone() } else { t.role_through(o.by, h.thing.id, o.thing) }
+        // Whoever may have a disabled one back also sees it.
+        if x.role == "none" && h.hidden && roam.may(t.role_of(o.by, o.thing), "editor") { x.role = "viewer" }
+        x.hidden = h.hidden
+        x.used = h.used
+        if x.role != "none" { out.push(x) }
+    }
+    out
+}
+
 /// Asks a plugin for its part of a thing.
 priv fn tell(root: str, plugin: str, method: str, input: str) needs { host.Reach } fails { host.Refused } {
     let _ = host.ask("$root/run", plugin, host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "roam" } }, 60)?
 }
 
 /// Makes a thing for someone, and answers its id.
-fn make(root: str, m: host.MakeThing) -> str needs { World, host.Reach } fails { No } {
+fn make(root: str, move m: host.MakeThing) -> str needs { World, host.Reach } fails { No } {
+    // A kind that only has fields that can be left out needs none of them.
+    if m.input.is_null() { m.input = std.json.Value.parse("{}") ?? std.json.Value.Null }
     let at = host.session_of(m.at)
     let time = now()
     let one = change({ mut t => try {
@@ -65,6 +83,7 @@ fn change_thing(root: str, c: host.Change) needs { World, host.Posix, std.sys.Cl
         "archive" => { let _ = change({ mut t => try t.archive(c.by, id, time) })? }
         "restore" => { let _ = change({ mut t => try t.restore(c.by, id) })? }
         "delete" => { let _ = change({ mut t => try t.delete(c.by, id) })? }
+        "hide" | "show" => change<()>({ mut t => try t.hide(c.by, id, host.session_of(c.value), c.what == "hide") })?
         _ => fail no("there is no ${c.what}")
     }
     // Its agents are gone when this answers. If that fails, the server tries it again.

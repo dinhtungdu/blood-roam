@@ -103,7 +103,7 @@ fn begin_for(root: str, move b: host.Begin) -> str needs { World, std.sys.Clock,
 }
 
 test "a session is there once its files are, and its first message names it" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Held(example()?) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, InMemory(example()?) } {
         std.sys.Fs.make_dir_all("/r/sessions")?
         let me = person(OWNER)
         let c = begin("/r", host.Begin { text: "", cwd: "/w", at: "10" }, me)?

@@ -234,7 +234,7 @@ function placeNow() {
   // "SESSION" is its first conversation, and "SESSION.2" another one.
   const [id, number = "1"] = at.split(".")
   const known = sessions.find((s) => s.id === id)
-  const kind = !at ? (view && "view") : projects?.some((p) => p.id === at) ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
+  const kind = !at ? (view && "view") : at === "roam" ? "roam" : projects?.some((p) => p.id === at) ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
   return { kind, ...(kind ? { at, thing: named("t"), message: named("m"), view, what: what.join("/") } : { at: "", thing: "", message: "", view: "", what: "" }) }
 }
 
@@ -248,7 +248,7 @@ function apps(place) {
     localStorage.setItem("left", JSON.stringify(left))
   }
   // A chat that is gone is nothing to go back to.
-  const known = (at) => /^-\/new/.test(at) || projects?.some((p) => p.id === at) || sessions.some((s) => s.id === at?.split(/[./]/)[0])
+  const known = (at) => /^(-\/new|roam\/t\/)/.test(at) || projects?.some((p) => p.id === at) || sessions.some((s) => s.id === at?.split(/[./]/)[0])
   const chats = known(left.chats) ? left.chats : (sessions.toSorted((a, b) => b.touched - a.touched)[0]?.id ?? "-/new")
   const all = [{ name: "chats", title: "Chats", at: chats }, ...page.views().map((view) => ({ ...view, at: left[view.name] ?? `-/${view.name}` }))]
   // Home is always there, and from Home it is the way back.
@@ -347,7 +347,7 @@ async function load(name) {
   if (name === "me") return loadMe()
   if (name.startsWith("access/")) {
     const got = await ask("/api/people/shared", { at: name.slice(7) })
-    return page.setData({ [name]: got.ok ? got.answer : { problem: got.value } })
+    return inUse(name) && page.setData({ [name]: got.ok ? got.answer : { problem: got.value } })
   }
   if (name === "sign-in") return setTimeout(() => page.setData({ "sign-in": signIn }))
   if (name === "problem") return
@@ -364,6 +364,8 @@ async function load(name) {
   one.done = fetchData(name, plugin, method, rest, one)
   return one.done
 }
+// What closed while its answer was on the way is dropped already. Kept after that, it would never be asked for again and get old.
+const inUse = (name) => page.names(name).includes(name)
 async function fetchData(name, plugin, method, rest, one) {
   do {
     one.again = false
@@ -372,6 +374,7 @@ async function fetchData(name, plugin, method, rest, one) {
     if (got.answer?.final) finals.add(name)
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
     // Someone whose role is too low simply has no such data.
+    if (!inUse(name)) break
     page.setData(got.ok || got.refused ? { [name]: got.answer ?? null } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
   } while (one.again)
   asking.delete(name)
@@ -577,7 +580,8 @@ changes.onopen = async () => {
   today = Number(now.split("\n")[1]) || today
   refresh()
   pluginsChanged()
-  for (const name of page.names("")) if ((name.includes("/") && !name.startsWith("parts/")) || name === "me") load(name)
+  loadMe()
+  for (const name of page.names("")) if (name.includes("/") && !name.startsWith("parts/")) load(name)
 }
 changes.onmessage = (event) => {
   const [id, number] = event.data.split(".")
@@ -592,7 +596,8 @@ changes.onmessage = (event) => {
 changes.addEventListener("people", () => {
   hidden.clear()
   refresh()
-  for (const name of [...page.names("me"), ...page.names("access/")]) load(name)
+  loadMe() // also without a part that reads it: the page needs the projects itself
+  for (const name of page.names("access/")) load(name)
 })
 changes.addEventListener("sessions", refresh)
 changes.addEventListener("page", pluginsChanged)

@@ -152,6 +152,9 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `home.rows` | rows for Home, given and not drawn | |
 | `start` | where a chat begins, on Home, at `#-/new`, and at a project's address | `home/start` |
 | `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys` and `computers/view` are settings |
+| `side.place` | the settings of the place, next to a chat and at `#PROJECT/-/place` | `things/beside` |
+| `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
+| `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing` | yours |
 | `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
 | `chat.menu` | the end of a chat's menu. `a.given` has the `session` | |
 | `sidebar` | the sidebar, which only the chats have | `sidebar/sidebar` |
@@ -223,6 +226,7 @@ Never write an address yourself. `roam.link(roam.Place { ... })` makes it, for `
 | your view of all of Roam | `roam.link(roam.Place { view: "notes" })` |
 | your pane next to the chat that is open | `roam.link(place.with("notes", "what/is/open"))` |
 | a project | `roam.link(roam.Place { at: project.id })` |
+| a thing | `roam.link_to(thing)`, for a `roam.Thing` |
 
 What is open in your view belongs in `what` and not in the state, so Back, a reload and a shared link lead there. The text is encoded, and slashes in it stay. Outside of the page, as in an invite, put `me.origin` and `/` in front.
 
@@ -363,6 +367,8 @@ fn about() -> roam.About {
   and only who has a role in the project can rename or move it.
 - `host.thing(id, Page {})` reads what you keep of a thing, or answers the second one when there is nothing yet. `host.change_thing(id, Page {}, { mut p => p.text = text.clone() })?` changes it, one change at a time. Call that in a named `fn`,
   not right in the layer. `host.save_thing(id, page)?` writes it whole. All of it is in `things/ID.json` and goes with the thing.
+- What holds in a place comes from above too: `host.in_effect("page", c.from())?` are the ids of your things that count there, from far to near, for what every chat in it should follow. `host.things_at(c, at)?` has all of them, also those that the place disabled.
+  People disable one from above in the settings of a place, and make a nearer one for a kind with `one: true`.
 - `host.things_in(c, at)?` lists what is right in a place, as far as who asks can see it. A `kind` in there is "notes/page".
 - `takes: roam.shape<Page>()` in the kind asks for more than a name, in the field `input`. Write `fn make(n: host.New) fails { host.Refused }` in the layer to keep it, or to refuse. Nobody sees the thing before that worked.
 - `sets: true` is for a kind that says how agents in a place work. They need the role admin to make or change one. `one: true` allows one in a place. `place: true` lets it hold things and other places, and with `leaf: true` only things.

@@ -283,6 +283,7 @@ want "$(menu rename "{\"thing\":\"$made\",\"name\":\" \"}")" "1 to 200" "a name 
 pin "{\"at\":\"$made\",\"on\":true}" > /dev/null; want "$(field .pinned)" true "and pins it"
 place=$(me -X POST -d '{"at":"roam","name":"Shop"}' $url/api/ask/chats/make-project | jq -r .)
 menu move "{\"thing\":\"$made\",\"to\":\"$place\"}" > /dev/null; want "$(field .at)" "\"$place\"" "and moves it to a project"
+say "RUN {\"name\":\"chats__make_project\",\"input\":{\"name\":\"Back room\",\"at\":\"$place\"}}"; rest; want "$(me -d "{\"at\":\"$place\"}" $url/api/ask/things/list)" '"name":"Back room"' "an agent that may makes a project in a project"
 want "$(menu move "{\"thing\":\"$made\",\"to\":\"99\"}")" "no such place" "a project that isn't there"
 me -X POST -d '{"text":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 84\"}}"}' $url/api/sessions/$made/say; soon 30 pgrep -f '^sleep 84'
 want "$(me $url/api/sessions/$made/doing)" '"Running sleep 84"' "a line says what an agent is at"

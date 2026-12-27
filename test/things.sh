@@ -31,7 +31,8 @@ page=$(ask "$shop" pages/make-page '{"name":" Opening  hours ","input":{"text":"
 want "$(ask "$shop" things/list '{}' | jq -c 'map(select(.kind=="pages/page")|.name)')" '["Opening hours"]' "a page in a project"
 want "$(ask "$chat" pages/read "{\"thing\":\"$page\"}")" '"nine to five"' "what it began with"
 want "$(ask "$shop" pages/make-page '{"name":"x","input":{"text":"no"}}')" "can't say no" "a plugin refuses a thing"
-want "$(ask "$shop" pages/make-page '{"name":"x"}')" "input" "a thing without what its kind needs"
+want "$(ask "$shop" pages/make-page '{"name":"x","input":{"text":1}}')" "input" "a thing with an input that doesn't fit"
+want "$(ask "$shop" things/delete "{\"thing\":$(ask "$shop" things/make "{\"kind\":\"pages/page\",\"name\":\"x\",\"at\":\"$shop\"}")}")" deleted "one that needs only a name"
 want "$(ask "$shop" things/list '{}' | jq length)" 2 "what was refused isn't there"
 plain=$(ask "$chat" pages/make-plain '{"name":"In a chat"}' | jq -r .)
 want "$(ask roam pages/read "{\"thing\":\"$plain\"}")" "is no page of pages" "a thing of another kind"
@@ -58,6 +59,20 @@ RUN {"name":"things__rename","input":{"thing":"'$chat'","name":"Named by its age
 want "$(results)" '"name":"By the agent"' "the agent makes a page in its chat"
 want "$(results)" "There is nothing there that the agents of this chat can see" "and none where it has no role"
 want "$(ask roam things/list "{\"at\":\"$till\"}")" "Named by its agent" "it names its own chat"
+
+# What comes down can be disabled in a place, and of some kinds a nearer one takes over.
+held() { ask "$1" things/held '{}' | jq -c 'map((if .hidden then "-" elif .used then "" else "~" end)+.name)'; }
+ask roam pages/make-rule '{"name":"Far"}' > /dev/null; far=$(ask roam things/list '{"at":"roam"}' | jq -r '.[]|select(.name=="Far").id')
+want "$(held "$chat")" '["Far","Opening hours","In a chat","By the agent"]' "what holds in a chat"
+near=$(ask "$till" pages/make-rule '{"name":"Near"}' | jq -r .); want "$(ask "$chat" pages/rules)" "[\"$near\"]" "a nearer one takes over"
+want "$(ask "$till" pages/make-rule '{"name":"More"}')" "already has one" "a place has one at most"
+ask "$chat" things/hide "{\"thing\":\"$near\"}" > /dev/null; want "$(ask "$chat" pages/rules)$(ask "$till" pages/rules)" "[][\"$near\"]" "disabled in one place"
+want "$(held "$chat")" '["-Far","Opening hours","-Near",' "which still lists it"
+ask "$till" things/hide "{\"thing\":\"$page\"}" > /dev/null; want "$(kim "$chat" pages/read "{\"thing\":\"$page\"}")" "nothing here" "what is disabled on the way doesn't come down"
+ask "$till" things/show "{\"thing\":\"$page\"}" > /dev/null; want "$(kim "$chat" things/hide "{\"thing\":\"$page\"}")$(kim "$chat" things/show "{\"thing\":\"$page\"}")" '"disabled""back"' "an editor of a chat decides for the chat"
+want "$(kim "$chat" things/hide "{\"thing\":\"$page\",\"at\":\"$till\"}")" "nothing here" "and for nothing around it"
+want "$(kim "$chat" things/place "\"$chat\"" | jq -c '[.around,(.makes|map(.title)|index("Page")!=null)]')" '[[],true]' "a guest makes things there and doesn't see what is around it"
+ask roam things/delete "{\"thing\":\"$far\"}" > /dev/null; ask "$till" things/delete "{\"thing\":\"$near\"}" > /dev/null
 
 # Moving, archiving and restoring take along what is inside. Another plugin hears of chats.
 told() { ask roam pages/told | jq -r .; }
