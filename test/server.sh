@@ -9,7 +9,7 @@ python3 test/model.py $model_port & model=$!
 export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json OPENROUTER_API_KEY=media-key ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
 # Terminals outlive the server, so one that a failure left behind is ended here.
-trap 'kill $model $server 2>/dev/null; for f in "$work"/data/plugin-data/terminals/*.json; do pkill -f "keep $(basename "$f" .json).sock" || true; done; rm -rf "$work"' EXIT
+trap 'kill $model $server 2>/dev/null; for f in "$work"/data/plugin-data/terminals/*.json; do pkill -f "keep $(basename "$f" .json).sock" || true; done; rm -rf "$work" || true' EXIT
 up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")

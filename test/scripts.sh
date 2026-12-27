@@ -9,7 +9,7 @@ sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
 python3 test/model.py $model_port & model=$!
 export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $model $server 2>/dev/null; pkill -f "^sleep [5-7][0-9].$port" || true; rm -rf "$work"' EXIT
+trap 'kill $model $server 2>/dev/null; pkill -f "^sleep [5-7][0-9].$port" || true; rm -rf "$work" || true' EXIT
 up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")

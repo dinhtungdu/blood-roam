@@ -9,7 +9,7 @@ export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTH
 sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
 python3 test/model.py $model_port & model=$!
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $model $server 2>/dev/null; rm -rf "$work" || true' EXIT
 up $model_port; up $port
 today=$(sed -n "s/^pub const VERSION: u64 = //p" roam/contract.blood)
 want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }

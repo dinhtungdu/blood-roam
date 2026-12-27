@@ -17,7 +17,7 @@ printf -- '---\ndescription: Tidy up\ndisable-model-invocation: true\n---\nTIDY-
 printf -- '---\ndescription: Review a file\nargument-hint: FILE\n---\nNEAR review of $1.\n' > "$repo/app/.pi/prompts/review.md"
 echo 'far review' > "$HOME/.config/pi/prompts/review.md"
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $model $server 2>/dev/null; rm -rf "$work" || true' EXIT
 up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")

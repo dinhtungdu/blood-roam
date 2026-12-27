@@ -8,7 +8,7 @@ export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTH
 sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
 python3 test/model.py $model_port & model=$!
 bin/roam $port 2> "$work/err" & roam=$!
-trap '{ kill $model $roam; wait $roam; } 2> /dev/null || true; rm -rf "$work"' EXIT
+trap '{ kill $model $roam; wait $roam; } 2> /dev/null || true; rm -rf "$work" || true' EXIT
 up $port
 code=$work/data/core/source/server/main.blood
 ask() { curl -s -b "roam=$(cat "$work/data/token")" http://127.0.0.1:$port/api/sessions; }

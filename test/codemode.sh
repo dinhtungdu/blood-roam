@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . test/lib.sh
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); trap 'rm -rf "$work" || true' EXIT
 blood build codemode.try.main --dev -o "$work/try" > "$work/built" 2>&1 || { cat "$work/built"; exit 1; }
 # By a name of its own, so another run's isn't counted or ended.
 ln -s "$PWD/bin/codemode" "$work/codemode"

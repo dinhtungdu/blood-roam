@@ -13,7 +13,7 @@ far() { printf '%s\n' "Port $far_port" "ListenAddress 127.0.0.1" "HostKey $1" "A
 far "$work/host"
 export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $model $server $sshd 2>/dev/null; for f in "$work"/data/plugin-data/terminals/*.json; do pkill -f "keep $(basename "$f" .json).sock" || true; done; pkill -f "ssh.*$work" || true; rm -rf "$work"' EXIT
+trap 'kill $model $server $sshd 2>/dev/null; for f in "$work"/data/plugin-data/terminals/*.json; do pkill -f "keep $(basename "$f" .json).sock" || true; done; pkill -f "ssh.*$work" || true; rm -rf "$work" || true' EXIT
 up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")

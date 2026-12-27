@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 export ROAM_DATA=$work/data
 bin/server $port 2> "$work/err" & server=$!
-trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $server 2>/dev/null; rm -rf "$work" || true' EXIT
 up $port
 want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }
 ask() { bin/plugin ask "$@" 2>&1 || true; }
