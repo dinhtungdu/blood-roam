@@ -14,6 +14,8 @@ pub struct Waits {
     @std.Json(omit_empty: true) pub input: str = ""
     /// Whether a person has to do something first.
     pub person: bool = false
+    /// What the person is asked, which the chat shows as a card.
+    @std.Json(omit_empty: true) pub ask: Option<roam.Question> = Option.None
 }
 
 /// Where a call without a result stands. It is running when an agent began or woke it and it didn't say more: then that agent was cut off.
@@ -118,7 +120,7 @@ priv fn needs_person(open: [Open]) -> bool {
     false
 }
 
-priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.clone(), waits: .Some(Waits { until: w.until, state: w.state.clone(), person: w.person }) } }
+priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.clone(), waits: .Some(Waits { until: w.until, state: w.state.clone(), person: w.person || w.ask.is_some(), ask: w.ask.clone() }) } }
 
 @derive(std.Json)
 struct WaitArgs { pub seconds: i64, pub reason: str }

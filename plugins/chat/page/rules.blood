@@ -1,0 +1,208 @@
+/// What of a conversation shows, by how much the person wants to see. Two voices always do: what a person wrote, and the answers.
+/// The agent's steps between them are one line, and what other agents and plugins wrote takes no room at the quiet levels.
+///
+/// 1: only the answers. 2: also what the agent says on the way. 3: its thoughts too, and what others wrote as lines. 4: every step as a line of its own.
+namespace chat.page
+
+/// One row of the chat. `kind` is
+/// item: one item as its part draws it. line: what an agent or a plugin wrote, on one line. updates: several of those as one.
+/// run: steps of the agent as one line. result: what a step made, for everybody to see. ask: what waits for a person, or was answered.
+/// work: the agent is at it, and there is no step to say so.
+struct Row { kind: str, key: str, items: Vec<roam.ItemLine> = [], going: bool = false }
+
+fn is_quiet(level: u64) -> bool { level <= 2 }
+
+/// What nobody said to this person: a message of an agent or a plugin, or an entry that no plugin draws itself. One that failed is for them to see.
+fn is_line(i: roam.ItemLine, slots: Vec<str>) -> bool {
+    if i.kind == "entry" { return !slots.contains("chat.entry.${i.entry}") }
+    i.kind == "user" && !i.by.is_empty() && i.by != "person" && !i.failed
+}
+
+fn is_step(i: roam.ItemLine, level: u64) -> bool {
+    match i.kind {
+        "thinking" => is_quiet(level)
+        "tool" => level < 4
+        // What it says before more work is a step at the first level.
+        "reply" => level == 1 && !i.final && !i.live
+        _ => false
+    }
+}
+
+/// Whether a call has something to see besides its line: pictures it made, or a conversation it started. `started` are the calls that did.
+fn shows(i: roam.ItemLine, started: Vec<str>) -> bool { i.kind == "tool" && (i.pictures && i.tool != "read" || started.contains(i.call)) }
+
+priv fn one(kind: str, i: roam.ItemLine) -> Row { Row { kind: kind.clone(), key: i.key.clone(), items: [i.clone()] } }
+
+/// A run or several lines, named by its first item, so it stays the same row while more come to it.
+priv fn end_group(mut out: Vec<Row>, mut group: Vec<roam.ItemLine>, kind: str) {
+    if group.is_empty() { return }
+    let key = group[0].key.clone()
+    out.push(Row { kind: if kind == "updates" && group.len() == 1 { "line" } else { kind.clone() }, key, items: group.clone() })
+    group = []
+}
+
+fn rows_of(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>) -> Vec<Row> {
+    let hidden = is_quiet(level) && has_voice(items, slots)
+    let out: Vec<Row> = []
+    let steps: Vec<roam.ItemLine> = []
+    let lines: Vec<roam.ItemLine> = []
+    let first = true
+    let asking = false
+    for i in items {
+        let top = first
+        first = false
+        if is_line(i, slots) || i.tick {
+            // What a conversation was begun with stays at its top.
+            if hidden && !top { continue }
+            if i.tick && !is_quiet(level) {
+                end_group(mut out, mut steps, "run")
+                end_group(mut out, mut lines, "updates")
+                out.push(one("item", i))
+                continue
+            }
+            end_group(mut out, mut steps, "run")
+            lines.push(i.clone())
+            continue
+        }
+        // The answer that is being written may still turn out to be a word on the way.
+        if level == 1 && i.kind == "reply" && i.live { continue }
+        end_group(mut out, mut lines, "updates")
+        if i.asks || i.person {
+            end_group(mut out, mut steps, "run")
+            out.push(one("ask", i))
+            asking = i.person
+            continue
+        }
+        if is_step(i, level) { steps.push(i.clone()) } else {
+            end_group(mut out, mut steps, "run")
+            out.push(one("item", i))
+        }
+        if shows(i, started) {
+            end_group(mut out, mut steps, "run")
+            out.push(one("result", i))
+        }
+    }
+    end_group(mut out, mut steps, "run")
+    end_group(mut out, mut lines, "updates")
+    if !busy || asking { return out }
+    if out.is_empty() { return [Row { kind: "work", key: "work" }].to_vec() }
+    let last = out.len() - 1
+    if out[last].kind == "run" { out[last].going = true } else if !speaks(out[last]) { out.push(Row { kind: "work", key: "work" }) }
+    out
+}
+
+/// Whether anything is there besides what the quiet levels leave out. If not, that is shown.
+priv fn has_voice(items: [roam.ItemLine], slots: Vec<str>) -> bool {
+    for i in items { if !is_line(i, slots) && !i.tick { return true } }
+    false
+}
+
+/// Whether a row says by itself that the agent is at it, or that it is done: an answer, a step of its own, or how it ended.
+priv fn speaks(r: Row) -> bool {
+    if r.kind != "item" { return false }
+    let i = r.items[0]
+    i.live || i.kind == "reply" && i.final || i.kind == "error"
+}
+
+/// What the steps of a run were, in a few words, how many failed, and how long they took.
+struct Told { words: str, failed: u64, time: str }
+
+fn tell(run: Row) -> Told {
+    let names: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    let failed: u64 = 0
+    for i in run.items {
+        if i.kind == "tool" {
+            if i.failed { failed += 1 }
+            let name = match i.tool { "write" => "edit", _ => i.tool.clone() }
+            if !names.contains(name) { names.push(name.clone()) }
+            counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1)
+        }
+    }
+    let parts: Vec<str> = []
+    for name in names {
+        let n = counts.lookup(name) ?? 0
+        parts.push(match name {
+            "bash" => if n == 1 { "ran a command" } else { "ran $n commands" }
+            "read" => if n == 1 { "read a file" } else { "read $n files" }
+            "edit" => if n == 1 { "edited a file" } else { "edited $n files" }
+            "wait" => "waited"
+            _ => if n == 1 { "used ${plain(name)}" } else { "used ${plain(name)} $n times" }
+        })
+    }
+    let words = if parts.is_empty() { "Thought" } else { capital(std.text.join(parts, ", ")) }
+    let steps = run.items.len()
+    // There is room for one more fact on a phone, and what failed matters more.
+    if steps > 1 && failed == 0 { words.push(" · $steps steps") }
+    let last = run.items[steps - 1]
+    let end = if last.ended > 0 { last.ended } else { last.at }
+    Told { words, failed, time: long(run.items[0].from, end) }
+}
+
+/// A tool's name as words: "todos__add" is "todos add".
+fn plain(tool: str) -> str { tool.replace("__", " ").replace("_", " ") }
+
+/// Only for the words above.
+priv fn capital(text: str) -> str { "${match text[0..1] { "r" => "R", "e" => "E", "w" => "W", _ => "U" }}${text[1..text.len()]}" }
+
+/// How long something took: "8s", "2m 08s", "1h 05m". Nothing for less than a second.
+fn long(from: i64, to: i64) -> str {
+    if from <= 0 || to - from < 1000 { return "" }
+    let s = (to - from) / 1000
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m ${two(s % 60)}s" } else { "${s / 3600}h ${two(s / 60 % 60)}m" }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn shape(rows: [Row]) -> str {
+    let out: Vec<str> = []
+    for r in rows { out.push("${r.kind}${if r.items.len() > 1 { "${r.items.len()}" } else { "" }}${if r.going { "…" } else { "" }}") }
+    std.text.join(out, " ")
+}
+
+fn line(key: str, kind: str) -> roam.ItemLine { roam.ItemLine { key: key.clone(), kind: kind.clone() } }
+
+test "steps are one line between what was said, and only the levels change what shows" {
+    let note = roam.ItemLine { by: "agent", ..line("4", "user") }
+    let all = [line("1", "user"), line("2", "thinking"), line("3", "tool"), note.clone(), line("5", "tool"), line("6", "reply"), line("7", "tool"), roam.ItemLine { final: true, ..line("8", "reply") }].to_vec()
+    // What another agent wrote in between doesn't cut the run at the quiet levels.
+    assert shape(rows_of(all, 2, false, [], [])) == "item run3 item run item"
+    assert shape(rows_of(all, 1, false, [], [])) == "item run5 item"
+    assert shape(rows_of(all, 3, false, [], [])) == "item item run line run item run item"
+    assert shape(rows_of(all, 4, false, [], [])) == "item item item line item item item item"
+}
+
+test "quiet lines take no room, but one at the top stays, and so they do when there is nothing else" {
+    let note = roam.ItemLine { by: "plugin", ..line("1", "user") }
+    let tick = roam.ItemLine { tick: true, final: true, ..line("2", "reply") }
+    let begun = [note.clone(), line("3", "tool"), note.clone(), tick.clone(), note.clone()].to_vec()
+    assert shape(rows_of(begun, 2, false, [], [])) == "line run"
+    assert shape(rows_of(begun, 3, false, [], [])) == "line run line item line"
+    assert shape(rows_of([note.clone(), note.clone()], 2, false, [], [])) == "updates2" && shape(rows_of([note.clone(), note.clone()], 3, false, [], [])) == "updates2"
+    // What a plugin draws itself stays, and so does a helper that failed.
+    let entry = roam.ItemLine { entry: "todos/added", ..line("4", "entry") }
+    let failed = roam.ItemLine { by: "subagent", failed: true, ..line("5", "user") }
+    let said = [line("1", "user"), entry.clone(), failed.clone()].to_vec()
+    assert shape(rows_of(said, 2, false, [], [])) == "item item" && shape(rows_of(said, 2, false, ["chat.entry.todos/added"], [])) == "item item item"
+}
+
+test "what waits for a person stands by itself, and the end says that work goes on" {
+    let ask = roam.ItemLine { asks: true, person: true, live: true, ..line("3", "tool") }
+    let made = roam.ItemLine { pictures: true, ..line("4", "tool") }
+    assert shape(rows_of([line("1", "user"), line("2", "tool"), ask.clone()], 2, true, [], [])) == "item run ask"
+    ask.person = false
+    assert shape(rows_of([line("1", "user"), ask.clone(), made.clone()], 1, true, [], [])) == "item ask run result work"
+    assert shape(rows_of([line("1", "user")], 2, true, [], [])) == "item work" && shape(rows_of([line("1", "user"), line("2", "tool")], 2, true, [], [])) == "item run…"
+    let live = roam.ItemLine { live: true, ..line("2", "reply") }
+    assert shape(rows_of([line("1", "user"), live.clone()], 2, true, [], [])) == "item item" && shape(rows_of([line("1", "user"), live.clone()], 1, true, [], [])) == "item work"
+}
+
+test "a run says what it did" {
+    let ran = roam.ItemLine { tool: "bash", from: 1000, at: 2000, ended: 64_500, ..line("1", "tool") }
+    let wrote = roam.ItemLine { tool: "write", failed: true, ..ran.clone() }
+    let other = roam.ItemLine { tool: "todos__add", ..ran.clone() }
+    let told = tell(Row { kind: "run", key: "1", items: [ran.clone(), ran.clone(), wrote, other, line("2", "thinking")] })
+    assert told.words == "Ran 2 commands, edited a file, used todos add" && told.failed == 1 && told.time.is_empty()
+    assert tell(Row { kind: "run", key: "1", items: [ran.clone(), ran.clone()] }).words == "Ran 2 commands · 2 steps" && tell(Row { kind: "run", key: "1", items: [ran] }).time == "1m 03s"
+    assert tell(Row { kind: "run", key: "1", items: [line("2", "thinking")] }).words == "Thought"
+}

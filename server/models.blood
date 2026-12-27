@@ -12,5 +12,7 @@ pub fn last_choice(data: str) -> Choice needs { std.sys.Env, std.sys.Fs } {
 
 pub fn choose(data: str, id: str, c: Choice) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     host.choose_in(data, id, c.model, c.level)?
-    std.sys.Fs.write_atomic("$data/choice.json", std.bytes.of_str(std.json.encode(c)))?
+    keep_choice(data, c)?
 }
+
+pub fn keep_choice(data: str, c: Choice) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic("$data/choice.json", std.bytes.of_str(std.json.encode(c)))? }

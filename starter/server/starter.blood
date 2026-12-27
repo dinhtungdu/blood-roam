@@ -28,7 +28,7 @@ fn change(mut k: Kept, c: host.Call) -> str needs { std.sys.Fs } fails { host.Re
 }
 
 /// What the plugin holds while it is live. `let` opens things in order and `defer` closes them in reverse.
-layer Starter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
+layer Counter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
     let kept: std.sync.Mutex<Kept> = open_kept()?
 
     fn call(c: host.Call) -> str fails { host.Refused } { kept.with { mut k => change(mut k, c)? } }
@@ -38,5 +38,5 @@ layer Starter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Starter } { host.serve()? } }? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Counter } { host.serve()? } }? }
 }

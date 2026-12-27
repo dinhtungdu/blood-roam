@@ -1,0 +1,274 @@
+/// The look of what stands around the work: the bar over the page, the sidebar, Home, a phone's bar at its foot, menus and sheets.
+/// The values are in `style.blood`. The sizes are those of the owner's Studio, from its files `bar`, `rail`, `home`, `dock`, `acts` and `done`.
+namespace frame.page
+
+const AROUND: str = """
+/* ---- Where things lie: a ground, and panes on it. The sidebar and the bars are the ground itself. */
+.frame { height: 100dvh; display: grid; grid-template: 40px minmax(0, 1fr) / minmax(0, 1fr) }
+.frame.listed { grid-template-columns: 304px minmax(0, 1fr) }
+.frame.listed:has(> .sidebar .slim) { grid-template-columns: 52px minmax(0, 1fr) }
+.frame > .sidebar { grid-row: 1 / 3; display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+.scrim { display: none }
+
+/* A plugin that was built with an older Roam draws the way to the list itself, which is in the bar now. */
+main header:has(> .back:only-child) { display: none }
+
+/* ---- The bar */
+.bar { position: relative; z-index: 2; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 0 16px 0 9px }
+.bar-title { flex: 1 1 0; display: flex; align-items: center; gap: 6px; min-width: 0 }
+.bar-end { flex: none; display: flex; align-items: center; gap: 6px }
+.bar h1.title { margin: 0; letter-spacing: -0.006em }
+.bar :is(button, .button):not(dialog *) { min-height: 28px }
+.bar .sign:not(dialog *) { width: 28px }
+/* The name is words in the bar until it is pointed at. Its light goes a little past them and moves nothing. */
+.bar .named { gap: 2px; min-width: 0; margin-left: -6px; padding: 0 4px 0 6px; background: none; font: inherit; letter-spacing: inherit; scale: none }
+.bar .named:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.bar .named > .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.bar .named > .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+/* The same words in the same place, on the ground of a field. */
+.naming { width: auto; min-width: 8rem; max-width: min(36rem, 100%); min-height: 28px; margin-left: -6px; padding: 0 8px 0 6px; outline: 2px solid var(--semantic-color-focus-ring); outline-offset: -2px; background: var(--studio-pane); font: inherit; letter-spacing: inherit }
+.title > form { display: flex; min-width: 0 }
+.apps { position: relative; display: flex; align-items: center; gap: 1px; isolation: isolate }
+.apps > a { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: var(--studio-corner); color: var(--semantic-color-text-secondary); font: 500 var(--studio-text)/18px var(--semantic-font-family-ui); letter-spacing: -0.006em; text-decoration: none; white-space: nowrap; transition: color var(--studio-quick) }
+.apps > a:is(:hover, [aria-current]) { color: var(--studio-ink) }
+.apps > a > .icon { display: none; width: 16px; height: 16px }
+.apps > a[aria-current] { background: light-dark(rgb(22 22 20 / 0.075), rgb(255 255 255 / 0.11)) }
+.lifted { display: none }
+/* Many apps, or a window no wider than a tablet: their icons, and the name of the one in use. */
+.apps.crowded > a > .icon { display: block }
+.apps.crowded > a:not([aria-current]) { padding: 0 6px }
+.apps.crowded > a:not([aria-current]) > span { display: none }
+.apps.crowded > a[aria-current] { gap: 6px }
+.bar .person { padding: 0 12px }
+.initial { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: light-dark(rgb(22 22 20 / 0.1), rgb(255 255 255 / 0.14)); color: var(--studio-ink); font: 600 var(--studio-text)/1 var(--semantic-font-family-ui) }
+.waits { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 2px; border-radius: var(--studio-corner); color: var(--studio-ink); font: 500 var(--studio-text)/18px var(--semantic-font-family-ui); letter-spacing: -0.006em; white-space: nowrap; animation: from-right 420ms cubic-bezier(0.22, 1, 0.36, 1) }
+.waits:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); text-decoration: none }
+@keyframes from-right { from { opacity: 0; translate: 8px 0 } }
+
+/* ---- The sidebar */
+.side-list { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 4px 9px 16px 8px }
+.side-list > .middle { flex: 1; min-height: 0; overflow: auto; margin: 12px -9px 0 -8px; padding: 0 9px 0 8px; scrollbar-width: thin }
+.side-list > .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding-top: 6px }
+.side-list > .foot > .hides { margin-left: auto; margin-right: 2px }
+.side-list .list + .list { margin-top: 12px }
+.list > .entry { position: relative; display: flex; align-items: center; min-height: var(--studio-row-high); margin: 2px 0; border-radius: var(--studio-corner); color: var(--semantic-color-text-secondary); font: 400 var(--studio-row)/20px var(--semantic-font-family-ui) }
+.entry > :is(a, .plain) { flex: 1; display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-width: 0; min-height: inherit; padding: 0 8px 0 14px; border-radius: inherit; background: none; color: inherit; font: inherit; text-align: start; text-decoration: none; white-space: nowrap; scale: none }
+.entry > a:hover, .entry > .plain:hover, .entry:has(> .away:hover) > a { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.entry > a[aria-current] { color: var(--studio-ink); font-weight: 500; background: var(--studio-raised); box-shadow: var(--studio-lift) }
+/* One lifted card, which goes to the row in use. Where the browser can't tie it to a row, each has its own. */
+@supports (anchor-name: --a) and (top: anchor(top)) {
+  .side-list > .middle, .apps { position: relative }
+  .side-list .entry > a[aria-current] { anchor-name: --row }
+  .apps > a[aria-current] { background: none; anchor-name: --app }
+  .apps > .lifted { display: block; position: absolute; z-index: -1; position-anchor: --app; left: anchor(left); right: anchor(right); top: anchor(top); bottom: anchor(bottom); border-radius: var(--studio-corner); background: light-dark(rgb(22 22 20 / 0.075), rgb(255 255 255 / 0.11)); transition: left var(--studio-glide), right var(--studio-glide) }
+  .apps:not(:has(> a[aria-current])) > .lifted { display: none }
+}
+.entry .icon { flex: none; width: 16px; height: 16px; margin: 0 2px }
+.entry > a > .tile, .entry > form > .tile { margin: 0 -1px }
+.entry.in > a, .entry.in > form { padding-left: 32px }
+.entry > form { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 2px 0 14px }
+.entry > form > .naming { flex: 1; min-width: 0; margin-left: -6px }
+.past .entry:not(:first-child) > .plain { padding-left: 42px }
+/* A row's end is one column: its time, and in its place under the pointer what can be done with one press. */
+.entry > .away { position: absolute; right: 2px; width: 26px; min-height: 26px; opacity: 0 }
+.entry > .away > .icon, .entry > .dots > .icon { margin: 0 }
+.entry > .away:hover { background: none; color: var(--studio-ink) }
+.entry > .dots { flex: none; width: 28px; min-height: 28px; margin-right: 4px }
+@media (hover: hover) and (width >= 48rem) {
+  .entry:is(:hover, :has(> .away:focus-visible)) > .away { opacity: 1 }
+  .entry:has(> .away):is(:hover, :has(> .away:focus-visible)) > a > .time { visibility: hidden }
+  .entry:not(:hover, :focus-within) > .dots { opacity: 0 }
+}
+/* The whole row is the way to the project, and its folder lies on it. */
+.entry.project > a { margin-left: -42px; padding-left: 42px; gap: 0 }
+/* Its folder says whether it is open. Under the pointer it is the way it folds. */
+.project > .fold { z-index: 1; flex: none; width: 42px; min-height: inherit; padding: 0 6px 0 14px; justify-content: flex-start; scale: none }
+.project > .fold:hover { background: none }
+.project > .fold > .icon + .icon { display: none }
+@media (hover: hover) {
+  .project:hover > .fold > .icon { display: none }
+  .project:hover > .fold > .icon + .icon { display: block }
+}
+.awake { display: inline-flex; gap: 2px; margin-left: 6px }
+.awake > .tile { border-radius: 5px; box-shadow: none !important }
+.list > .project { margin-top: 12px }
+.list > .project:first-child { margin-top: 2px }
+/* Hidden, it is a slim column: the same chats in the same order, without their names. */
+.slim :is(.name, .time, .project, .list > h2, .past, .dots, .away, .entry > form) { display: none }
+.slim.side-list { padding-inline: 9px }
+.slim > .middle { margin-inline: -9px; padding-inline: 9px; scrollbar-width: none }
+.slim .list { justify-items: center }
+.slim .entry > a { flex: none; justify-content: center; width: 34px; min-height: 34px; padding: 0 !important }
+.slim > .foot > .hides { margin: 0 auto }
+
+/* ---- Home lies on the ground itself: it is where the panes come from. */
+.home { flex: 1; min-height: 0; overflow: auto; padding: clamp(24px, 7vh + 4px, 76px) 0 32px }
+.home.bare { padding-top: clamp(24px, 11vh, 120px) }
+/* Where a chat begins: one line of where it works, over the box. */
+/* With its own 12 at both sides the box is as wide as in a chat. */
+.start { width: 100%; max-width: 826px; margin: 0 auto; padding: 0 12px }
+.start > h1 { margin: 8px 0 24px; text-align: center; font: 600 1.625rem/1.2 var(--semantic-font-family-ui); letter-spacing: -0.026em }
+.start > h1.heard { position: absolute; clip-path: inset(50%); margin: 0 }
+.start .composer, .start .below { width: 100% }
+.start > .where-to { max-width: 100%; min-height: 28px; margin: 0 0 8px 11px; padding: 0 6px; font-weight: 400; scale: none }
+.where-to b { font-weight: 500; color: var(--studio-ink) }
+.where-to > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.where-to > .icon { width: 16px; height: 16px }
+.pane > roam-slot > roam-part > .start { padding-top: clamp(32px, 22vh, 200px) }
+.going { max-width: 832px; margin: 0 auto; padding: 0 16px }
+.going > section { margin-top: 24px }
+.going > section:first-child { margin-top: 16px }
+.going h2 { margin: 0 0 4px; padding: 0 16px }
+.going ul { margin: 0; padding: 0; list-style: none }
+/* As high with a second line as without: one that comes later moves nothing under it. */
+.going li > a { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 52px; padding: 6px 16px; border-radius: var(--studio-pane-radius); color: var(--studio-ink); text-decoration: none; transition: background-color var(--studio-quick), box-shadow 240ms ease }
+.going li > a:is(:hover, :active, :focus-visible) { background: var(--studio-raised); box-shadow: var(--studio-lift) }
+.sign-tile { width: 33px; height: 33px; border-radius: 10px; background: light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.07)); color: var(--semantic-color-icon-secondary) }
+.sign-tile > .icon { width: 18px; height: 18px }
+.going .words { display: grid; gap: 1px; min-width: 0 }
+.going .name { overflow: hidden; font: 500 var(--studio-work)/21px var(--semantic-font-family-ui); letter-spacing: -0.011em; text-overflow: ellipsis; white-space: nowrap }
+.going .at { display: block; min-height: 18px; overflow: hidden; color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/18px var(--semantic-font-family-ui); text-overflow: ellipsis; white-space: nowrap }
+.going .meta { display: flex; gap: 12px; color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/18px var(--semantic-font-family-ui); white-space: nowrap }
+.going .where { max-width: 14rem; overflow: hidden; text-overflow: ellipsis }
+.going .time { min-width: 28px; font: inherit; text-align: end }
+.going > .more { margin: 6px 0 0 4px }
+.entry .time { font-weight: 500 }
+
+/* ---- Menus: at what was pressed on a desk, and a sheet on a phone */
+dialog.pop { width: auto; min-width: 200px; max-width: min(320px, calc(100vw - 32px)); padding: 4px; border-radius: 12px }
+dialog.pop[at-press] { inset: auto; left: var(--left, 0); top: var(--top, 0); margin: 0; animation: rise var(--studio-quick) }
+dialog.pop::backdrop { background: none; animation: none }
+dialog.pop > header { gap: 8px; min-height: 36px; padding: 0 8px; justify-content: flex-start; font: 600 var(--studio-text)/20px var(--semantic-font-family-ui) }
+dialog.pop > header > .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+dialog.pop > .note.note { max-width: 280px; margin: 0; padding: 0 8px 8px }
+dialog.pop > form { display: grid; gap: 8px; padding: 4px }
+dialog.pop > .ends { width: calc(100% - 8px); margin: 0 4px 4px }
+dialog.pop .error:empty { display: none }
+.pop .list > :is(a, button), .tabs-as-rows a { min-height: 30px; margin: 0; padding: 0 12px 0 8px; border-radius: var(--studio-corner); color: var(--studio-ink); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.pop .list .icon { width: 16px; height: 16px; margin: 0; color: var(--semantic-color-icon-secondary) }
+.pop .list > [aria-current] { background: none; box-shadow: none }
+.pop .list > .deletes, .pop .list > .deletes > .icon { color: var(--studio-failed) }
+.pop .last { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--semantic-color-border-secondary) }
+
+/* Plugins draw these as the tabs next to a chat. */
+.tabs-as-rows a { display: flex; align-items: center; text-decoration: none }
+.tabs-as-rows a:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+
+/* ---- What a press just did, in the page's bar: one pill, and nothing boxed in it */
+.done-place { position: fixed; z-index: 50; inset: calc(env(safe-area-inset-top, 0px) + 4px) 16px auto; display: flex; justify-content: center; pointer-events: none }
+.done { display: flex; align-items: center; max-width: 100%; min-height: 44px; border-radius: 22px; background: var(--studio-raised); box-shadow: 0 0 0 1px var(--semantic-color-border-secondary), 0 6px 20px rgb(0 0 0 / 12%); color: var(--semantic-color-text-secondary); font: 400 var(--studio-work)/24px var(--semantic-font-family-ui); pointer-events: auto; animation: from-top 160ms ease-out }
+.done > span { min-width: 0; padding: 8px 16px 8px 20px }
+.done > span:last-child { padding-right: 20px }
+.done > button { position: relative; align-self: stretch; min-height: 44px; padding: 0 20px 0 16px; border-radius: 0 22px 22px 0; background: none; font: 600 var(--studio-work)/24px var(--semantic-font-family-ui); scale: none }
+.done > button:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.done > button > .icon { width: 16px; height: 16px }
+.done > button::before { content: ''; position: absolute; inset: calc(50% - 8px) auto calc(50% - 8px) 0; width: 1px; background: var(--semantic-color-border-secondary) }
+@keyframes from-top { from { opacity: 0; translate: 0 -8px } }
+
+.dock { display: none }
+
+@media (width < 76rem) {
+  .apps > a > .icon { display: block }
+  .apps > a:not([aria-current]) { padding: 0 6px }
+  .apps > a:not([aria-current]) > span { display: none }
+  .apps > a[aria-current] { gap: 6px }
+}
+@media (width < 62rem) {
+  .waits { padding: 0 2px }
+  .waits > span:last-child { display: none }
+}
+@media (width >= 64rem) { .narrow-only { display: none !important } }
+@media (width < 64rem) { .half:not(:last-child) { display: none } }
+@media (width >= 48rem) {
+  .phone-only { display: none !important }
+  .card { display: grid }
+  /* Without the sidebar a pane keeps off the window's edge by itself. */
+  .frame:not(.listed) > main :is(.view, .pane) { margin-left: 9px }
+}
+
+/* ---- A phone has room for one pane, from edge to edge between its two bars */
+@media (width < 48rem) {
+  .wide-only { display: none !important }
+  .frame, .frame.listed, .frame.listed:has(> .sidebar .slim) { grid-template: calc(52px + env(safe-area-inset-top, 0px)) minmax(0, 1fr) auto / minmax(0, 1fr) }
+  .bar { gap: 4px; padding: env(safe-area-inset-top, 0px) 4px 0 4px }
+  .bar-title { gap: 4px }
+  .bar .title { gap: 4px }
+  .bar-end { gap: 0 }
+  .bar :is(button, .button):not(dialog *) { min-height: 44px }
+  .bar .sign:not(dialog *) { width: 44px }
+  .bar h1.title, .bar .title { font: 600 1rem/22px var(--semantic-font-family-ui); letter-spacing: -0.014em }
+  .bar .words { padding-left: 8px }
+  .to-list + .words { padding-left: 4px }
+  .bar .named { margin-left: 0; padding: 0 4px 0 0 }
+  .bar .named > .icon { width: 18px; height: 18px }
+  .bar .person { width: 44px; padding: 0 }
+  .bar .person:is(:hover, :active) { background: none }
+  .waits { justify-content: center; width: 44px; height: 44px; padding: 0 }
+  .bar:has(~ roam-slot .done), .frame:has(~ roam-slot .done) > .bar .bar-title > * { visibility: hidden }
+  /* The way to the list is a small list: a dot and a name, thrice, in the creatures' own pixels and on their tile. */
+  .bar .to-list { --dot: linear-gradient(currentColor 0 0); flex: none; width: 48px; padding: 0; background: none; color: var(--semantic-color-icon-secondary) }
+  .bar .to-list:is(:active, :focus-visible) { color: var(--studio-blue); background: none }
+  .bar .to-list::after { content: ''; position: static; inset: auto; width: 22px; height: 22px; border-radius: 6.72px; background: var(--dot) 5px 6px / 2px 2px no-repeat, var(--dot) 9px 6px / 8px 2px no-repeat, var(--dot) 5px 10px / 2px 2px no-repeat, var(--dot) 9px 10px / 6px 2px no-repeat, var(--dot) 5px 14px / 2px 2px no-repeat, var(--dot) 9px 14px / 8px 2px no-repeat, light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.07)) }
+  main > roam-slot > roam-part > .view > h1:first-child { display: none }
+
+  /* The list comes from the edge, over the page. */
+  .frame > .sidebar { position: fixed; z-index: 20; inset: 0 auto 0 0; width: min(320px, calc(100vw - 48px)); padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--studio-ground); box-shadow: var(--studio-float); translate: -110% 0; visibility: hidden; transition: translate 240ms cubic-bezier(0.32, 0.72, 0, 1), visibility 240ms }
+  .frame > .sidebar[on-back] { translate: none; visibility: visible }
+  .scrim { display: block; position: fixed; z-index: 19; inset: 0; background: var(--semantic-color-background-backdrop); animation: fade var(--studio-quick) }
+  /* The row is as wide as the list, and its last 48 are its menu. */
+  .entry > .dots { position: absolute; right: 0; width: 48px; min-height: var(--studio-row-high); margin: 0; background: none !important }
+  .entry > .dots > .icon { opacity: 0.55 }
+  .entry:has(> .dots) > a { padding-right: 48px }
+  .side-list { padding: 6px 4px 8px 8px }
+  .side-list > .middle { margin-right: -4px; padding-right: 4px }
+  .slim :is(.name, .time) { display: revert }
+
+  .home { padding: 16px 0 24px }
+  .start { padding: 0 12px }
+  .start > .where-to { margin: 0 0 6px 2px; padding: 0 }
+  .start .below { padding: 0 2px }
+  .start .below > roam-slot:first-child button { margin-left: -12px }
+  .going { padding: 0 4px }
+  .going h2 { padding: 0 8px }
+  .going > section:first-child { margin-top: 4px }
+  .going li > a { min-height: 60px; padding: 6px 8px }
+  .going .where { display: none }
+
+  /* A menu is a sheet at the foot, where a thumb is: a head, then rows in a box. */
+  dialog.pop, dialog.pop[at-press] { inset: auto 0 0; width: 100%; max-width: 100%; margin: auto 0 0; padding: 12px 12px max(16px, env(safe-area-inset-bottom)); border-radius: var(--studio-field-radius) var(--studio-field-radius) 0 0; background: var(--studio-pane); animation: slide 240ms cubic-bezier(0.32, 0.72, 0, 1) }
+  dialog.pop::backdrop { background: var(--semantic-color-background-backdrop); animation: fade var(--studio-quick) }
+  dialog.pop > header { gap: 12px; min-height: 44px; margin-bottom: 8px; font: 600 1rem/22px var(--semantic-font-family-ui) }
+  dialog.pop > .note.note { max-width: none; padding: 0 8px 12px }
+  dialog.pop > form { gap: 12px; padding: 0 }
+  dialog.pop .ends { width: 100%; min-height: 44px; margin: 0 }
+  .pop .list { border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); overflow: clip }
+  .pop .list > :is(a, button), .tabs-as-rows a { gap: 12px; min-height: 48px; padding: 0 12px; border-radius: 0; font-size: 1rem }
+  .pop .list > * + *, .tabs-as-rows roam-part + roam-part > a { border-top: 1px solid var(--semantic-color-border-secondary) }
+  .pop .list .icon { width: 20px; height: 20px }
+  .pop .last { margin-top: 12px; padding-top: 0; border-top: 0 }
+  .pop h2 { margin: 16px 8px 8px }
+  /* The usual few under the name: a sign over its word, as wide as one another. */
+  .acts-row { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 8px }
+  .acts-row > button { flex-direction: column; gap: 4px; min-height: 58px; padding: 0 4px; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); font: 500 var(--studio-small)/16px var(--semantic-font-family-ui); scale: none }
+  .acts-row > button > .icon { width: 20px; height: 20px; color: var(--semantic-color-icon-secondary) }
+
+  /* The bar at the foot is for going quickly between what matters: by icons alone, and low. */
+  .dock { --place: max(64px, 100vw / var(--places)); position: relative; z-index: 1; display: flex; align-items: start; height: calc(46px + env(safe-area-inset-bottom, 0px)); user-select: none; -webkit-user-select: none }
+  .dock > div { flex: 1; display: flex; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 6px calc(100% - 6px), transparent) }
+  .dock :is(a, button) { position: relative; flex: 0 0 var(--place); display: grid; place-items: center; height: 46px; min-height: 0; padding: 0; background: none; color: var(--semantic-color-icon-secondary); isolation: isolate; scale: none; -webkit-touch-callout: none }
+  .dock > div > :is(a, button) { flex: 1 0 64px }
+  .dock :is(a, button)::after { content: none }
+  /* Behind the one shown, and from the finger's first touch behind the one pressed. */
+  .dock :is(a, button)::before { content: ''; position: absolute; z-index: -1; inset: 0; width: 48px; height: 34px; margin: auto; border-radius: var(--studio-pane-radius); background: light-dark(rgb(22 22 20 / 0.075), rgb(255 255 255 / 0.11)); opacity: 0; scale: 0.7; transition: opacity var(--studio-quick), scale var(--studio-quick) }
+  .dock :is([aria-current], :active) { color: var(--studio-ink) }
+  .dock :is([aria-current], :active)::before { opacity: 1; scale: 1 }
+  .dock .icon { width: 24px; height: 24px }
+  .dock .pi-mark { width: 22px; height: 22px }
+  .dock :active > .icon { scale: 0.9 }
+  /* Home goes on under its edge, and fades into it. */
+  .frame:has(> main .home) > .dock::before, .frame:has(> main .home) .dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 28px; background: linear-gradient(to top, var(--studio-ground), transparent); pointer-events: none }
+  /* While a phone's keyboard is up, only what is written shows. The page measures it. */
+  :root:is([data-keyboard=over], [data-keyboard=beside]) .dock { display: none }
+}
+"""

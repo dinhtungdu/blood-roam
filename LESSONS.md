@@ -83,6 +83,7 @@ Use what works on both, and don't ask which system it is.
 | `exec 9<> <(:)`, a pipe that stays open | `mkfifo`, open it with `9<>`, then remove it |
 | `stat -c`, `find -printf` | `host.stat_there`, and a loop in Bash as in `plugins/files/server` |
 | `base64 -w0` | `base64`, and take the line breaks out |
+| `\b` in `sed` | `python3`. A Mac's `sed` says nothing and changes nothing |
 | `sed -i`, `wc -l` without spaces, `pgrep -a` | the functions in `test/lib.sh` |
 
 - A Mac's Bash is 3.2. In `"$(ask "{\"a\":1,\"b\":2}")"` it takes the braces apart and sends two halves. `set +B` stops that. The test looked right and tested nothing.
@@ -134,11 +135,24 @@ Use what works on both, and don't ask which system it is.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
+- Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. Look for a name in `plugins/*/page` before you take it.
+- What a parent draws can come as slots, so `.list > a` misses it. Use `.list a` where other plugins add rows.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
 - A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
+- `test/browser.sh` uses the page in a headless Chrome with only Python. A press right after a redraw can miss, because the page still holds what was pressed in its place for 0.4 seconds. So it waits half a second there.
+- Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead, which only a real one shows.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.
+
+## The page in a browser
+
+- **Redrawing can turn one button into another.** The page changes an element into the next one of its kind when neither has a `key`. So whatever a press still needs of its button is read before the redraw.
+- **An iPhone brings its keyboard only for a field that gets the focus inside the press.** So the field is always on the page, out of sight and not hidden, and the box is drawn before the focus.
+- **A list that is held at its end or at a row** has to know whether the person scrolled. The browser tells of a scroll only with the next frame, so the page compares before it draws. After it drew, a shorter list has moved by itself, and that looks the same.
+- A `ResizeObserver` looks at the content's box. For one that also has padding which changes, ask for `border-box`.
+- What came and what went can have the same height. No observer tells of that, so the place is also checked after each draw.
+- Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
 ## What subagents can build on
 

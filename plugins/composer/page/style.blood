@@ -1,0 +1,44 @@
+/// The look of the box to write in. The values are in `plugins/frame/page/style.blood`.
+namespace composer.page
+
+const STYLE: str = """
+/* What stands in it begins on the chat's own line, so the box hangs out by 17. */
+.composer { position: relative; flex: none; width: min(100% - 24px, 802px); margin: 0 auto 12px; padding: 6px; border-radius: var(--studio-field-radius); background: var(--studio-raised); box-shadow: var(--studio-lift); transition: box-shadow 260ms ease }
+/* It lifts as it is written in. */
+.composer:is(:hover, :focus-within) { box-shadow: 0 0 0 1px light-dark(rgb(22 22 20 / 0.12), rgb(255 255 255 / 0.15)), 0 2px 4px light-dark(rgb(22 22 20 / 0.04), rgb(0 0 0 / 0.3)), 0 10px 30px light-dark(rgb(22 22 20 / 0.08), rgb(0 0 0 / 0.4)) }
+.composer > textarea { display: block; min-height: 36px; padding: 6px 11px; background: none; outline: 0; line-height: 24px }
+.composer > .acts { display: flex; align-items: center; justify-content: end; gap: 8px; margin-top: 4px }
+.composer .send { border-radius: 50% }
+.composer .send:disabled { background: none; color: var(--studio-ink) }
+.composer .write { display: none }
+.below { display: flex; flex: none; align-items: center; gap: 8px; width: min(100% - 24px, 802px); min-height: 28px; margin: -4px auto 8px; padding: 0 5px }
+.below:not(:has(button, a, span, p)) { display: none }
+
+@media (width < 48rem) and (pointer: coarse) {
+  .chat-foot > * > * > .composer { width: 100%; margin: 0 }
+  /* Each has 44 to press, by reaching out at the side away from the other. */
+  .composer .acts > :is(.stop, .send)::after { inset: -4px 0 }
+  .composer .stop::after { left: -8px }
+  .composer .send::after { right: -8px }
+  /* Empty and left, it is a pill in one row with the others. Its field is out of sight and not gone. */
+  .chat-foot .composer.rests { width: auto; min-height: 46px; padding: 1px; border-radius: 23px }
+  .rests > textarea { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; overflow: hidden; opacity: 0; pointer-events: none }
+  .rests > .acts { gap: 0; margin: 0 }
+  .rests .acts .sign { width: 48px; min-height: 44px; border-radius: 22px; color: var(--studio-ink) }
+  .rests .acts .icon { width: 24px; height: 24px }
+  .rests .acts .sign::after { content: none }
+  .rests .write { display: inline-flex }
+  .rests .send { display: none }
+  /* Stop comes first, away from what is for talking. */
+  .rests .stop { order: -1; margin-right: 8px }
+  /* The box grows out of the pill. Only its ground moves: the field is there whole from the first moment, as an iPhone wants it for its keyboard. */
+  .composer.opened { isolation: isolate; background: none; box-shadow: none }
+  .opened::before { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--studio-raised); box-shadow: var(--studio-lift); animation: grow 240ms cubic-bezier(0.22, 1, 0.36, 1) }
+  .opened > textarea { animation: appear 240ms ease-out }
+  @keyframes grow { from { inset: calc(100% - 46px) 0 0 calc(100% - 50px); border-radius: 23px } }
+  @keyframes appear { from { opacity: 0 } }
+  /* The line under it is there when the person wants it, and when it says that something is wrong. */
+  .chat-foot > * > * > .below { width: 100%; min-height: 44px; margin: -8px 0 0 }
+  .below:not(.wanted, :has(.error, .needs)) { display: none }
+}
+"""

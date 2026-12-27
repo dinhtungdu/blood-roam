@@ -1,11 +1,12 @@
 import { createPage } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
-// Says which conversation is on screen, because someone can have a role in only that session.
-const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": current?.conversation ?? "roam", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+// Says which conversation it is about, because someone can have a role in only that session: the one that the request names, or the one on screen.
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": (typeof body?.at === "string" && body.at) || (current?.conversation ?? "roam"), "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
+let archived = []
 let current = null // the session on screen, with the log of one of its conversations as far as it has been read
 let signIn = { step: "", url: "", problem: "" }
 
@@ -41,6 +42,14 @@ function newer(knows, name, value) {
   return value
 }
 
+function stored(where, name, none) {
+  try {
+    return JSON.parse(where.getItem(name)) ?? none
+  } catch {
+    return none
+  }
+}
+
 const versions = new Map()
 const broken = new Set()
 const page = createPage(document.getElementById("page"), {
@@ -56,11 +65,14 @@ const page = createPage(document.getElementById("page"), {
     console.error(plugin, error)
     post("/api/broke", { plugin, version, error: String(error) }).catch(() => {})
   },
-  // What parts remember, such as a half-written message, survives a reload of the page.
-  saved: safe ? [] : JSON.parse(sessionStorage.getItem("states") ?? "[]"),
+  // What parts remember, such as a half-written message, survives a reload of the page. How the person set something up is kept in this browser for good.
+  saved: safe ? [] : [...stored(sessionStorage, "states", []), ...stored(localStorage, "kept", [])],
+  atEnd: () => seen(),
 })
 addEventListener("pagehide", () => {
-  if (!safe) sessionStorage.setItem("states", JSON.stringify([...page.states]))
+  if (safe) return
+  sessionStorage.setItem("states", JSON.stringify(page.states()))
+  localStorage.setItem("kept", JSON.stringify(page.kept()))
 })
 
 // ---- The session on screen
@@ -80,7 +92,7 @@ const NOBODY = { kind: "", id: "", name: "" }
 function take(s, e, changed) {
   const add = (item) => {
     const key = String(s.next++)
-    s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, session: s.id, conversation: s.conversation, ...item }))
+    s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, from: s.last, session: s.id, conversation: s.conversation, ...item }))
     return s.items.at(-1)
   }
   const more = (kind) => {
@@ -94,7 +106,7 @@ function take(s, e, changed) {
     while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
   }
   if (e.kind === "user") {
-    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? NOBODY }))
+    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? NOBODY, failed: e.by?.kind === "subagent" && e.text.startsWith("It failed") }))
     s.busy = true
   } else if (e.kind === "entry") {
     add({ kind: "entry", entry: e.entry, text: e.text ?? "", by: e.by ?? NOBODY, data: e.data ?? null })
@@ -108,8 +120,10 @@ function take(s, e, changed) {
     more("thinking")
   } else if (e.kind === "assistant") {
     dropPieces()
+    // A reply that calls something is a word on the way, and only the last one is the answer.
+    const final = !(e.blocks ?? []).some((b) => b.kind === "call")
     for (const b of e.blocks ?? []) {
-      if (b.kind === "text" && b.text.trim()) add({ kind: "reply", text: b.text })
+      if (b.kind === "text" && b.text.trim()) add({ kind: "reply", text: b.text, final })
       if (b.kind === "thinking" && b.text.trim()) add({ kind: "thinking", text: b.text })
       if (b.kind === "call") s.calls.set(b.id, add({ kind: "tool", tool: b.name, call: b.id, input: JSON.parse(b.input), live: true }))
     }
@@ -129,12 +143,19 @@ function take(s, e, changed) {
     const item = s.calls.get(e.call_id)
     const waits = e.kind === "waiting" ? [e.text, e.waits.until && `until ${clock(e.waits.until)}`].filter(Boolean).join(", ") || "for something to happen" : ""
     const person = Boolean(waits && e.waits.person)
-    if (!item || ((item.waits ?? "") === waits && Boolean(item.person) === person)) return
-    changed[`item/${item.key}`] = Object.assign(item, { waits, person })
+    const ask = (waits && e.waits.ask) || null
+    if (!item || ((item.waits ?? "") === waits && Boolean(item.person) === person && !ask)) return
+    // An answered question stays with its call.
+    changed[`item/${item.key}`] = Object.assign(item, { waits, person }, ask && { ask, answered: "", answerer: NOBODY })
+  } else if (e.kind === "signal") {
+    const item = s.calls.get(e.call_id)
+    if (!item?.ask || !e.by) return
+    const same = item.ask.answers.find((one) => JSON.stringify(one.value ?? one.label) === e.text)
+    changed[`item/${item.key}`] = Object.assign(item, { answered: same?.label ?? String(JSON.parse(e.text)), answerer: e.by, person: false })
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return
-    Object.assign(item, { live: false, waits: "", text: e.text ?? "", data: e.data ?? null, failed: e.failed, images: e.images ?? [] })
+    Object.assign(item, { live: false, waits: "", person: false, ended: e.at ?? 0, text: e.text ?? "", data: e.data ?? null, failed: e.failed, images: e.images ?? [] })
     changed[`item/${item.key}`] = item
   } else if (e.kind === "error" || e.kind === "stopped") {
     s.busy = false
@@ -142,7 +163,9 @@ function take(s, e, changed) {
       if (!item.live) continue
       item.live = false
       item.waits = ""
-      if (item.kind === "tool") Object.assign(item, { failed: true, text: "Stopped" })
+      item.person = false
+      item.ended = e.at ?? 0
+      if (item.kind === "tool") Object.assign(item, { failed: e.kind === "error", text: "Stopped" })
       changed[`item/${item.key}`] = item
     }
     add({ kind: e.kind === "error" ? "error" : "note", text: e.text || "Stopped" })
@@ -165,19 +188,26 @@ async function read(s) {
     const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
     s.at += end
     const changed = {}
-    const before = JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)])
+    const before = JSON.stringify(view())
     for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) {
-      take(s, JSON.parse(line), changed)
+      const e = JSON.parse(line)
+      take(s, e, changed)
       s.lines++
+      if (e.at) s.last = e.at
     }
-    if (JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)]) !== before) Object.assign(changed, view())
+    if (JSON.stringify(view()) !== before) Object.assign(changed, view())
     page.setData(changed)
     reveal()
   }
   s.reading = false
 }
 
-const view = () => ({ session: publicPart(current), items: current?.items.map(({ key, kind, tool, entry }) => ({ key, kind, tool, entry })) ?? [] })
+// What the chat needs to know of every item, to say which ones show and which stand together. It is told only when one of these changes.
+const lineOf = ({ key, kind, tool, entry, call, by, at, from, ended, live, failed, final, person, ask, images, text }) => ({
+  key, kind, tool, entry, call, at, from, ended, live, failed, final, person,
+  by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓",
+})
+const view = () => ({ session: publicPart(current), items: current?.items.map(lineOf) ?? [] })
 
 // Reads what `roam/address.blood` writes: PLACE, /t/THING or /m/MESSAGE in it, and after -/ the view with its own part.
 function placeNow() {
@@ -197,6 +227,23 @@ function placeNow() {
   return { kind, ...(kind ? { at, thing: named("t"), message: named("m"), view, what: what.join("/") } : { at: "", thing: "", message: "", view: "", what: "" }) }
 }
 
+// Every app, and where the person left it, so going back to it goes there.
+const left = stored(localStorage, "left", {})
+function apps(place) {
+  const now = place.kind === "view" && place.view !== "new" ? place.view : place.kind ? "chats" : "home"
+  const here = location.hash.slice(1)
+  if (now !== "home" && (left[now] !== here || left[""] !== now)) {
+    Object.assign(left, { [now]: here, "": now }) // "" is the app before Home
+    localStorage.setItem("left", JSON.stringify(left))
+  }
+  // A chat that is gone is nothing to go back to.
+  const known = (at) => /^(-\/new|project\/)/.test(at) || sessions.some((s) => s.id === at?.split(/[./]/)[0])
+  const chats = known(left.chats) ? left.chats : (sessions.toSorted((a, b) => b.touched - a.touched)[0]?.id ?? "-/new")
+  const all = [{ name: "chats", title: "Chats", at: chats }, ...page.views().map((view) => ({ ...view, at: left[view.name] ?? `-/${view.name}` }))]
+  // Home is always there, and from Home it is the way back.
+  return [{ name: "home", title: "Home", at: now === "home" ? ((all.find((app) => app.name === left[""]) ?? all[0]).at) : "" }, ...all]
+}
+
 let wanted = "" // the message that the address names, until it was shown
 
 function show() {
@@ -207,12 +254,12 @@ function show() {
   if (current?.conversation !== conversation) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
-    current = known ? { ...known, conversation, at: 0, next: 1, items: [], calls: new Map(), lines: 0, said: new Map(), model: "", level: "", busy: false } : null
+    current = known ? { ...known, conversation, at: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false } : null
     // A server side can answer something else for another session.
-    for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access)\//.test(name)) load(name)
+    for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access|doing|parts)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
   document.title = known?.others.find((c) => c.id === conversation)?.title ?? known?.title ?? "Roam"
-  page.setData({ place, sessions, ...view() })
+  page.setData({ place, sessions, archived, apps: apps(place), ...view() })
   page.tidy()
   // Before the sessions are there, nobody knows what the address means.
   if (place.kind && location.hash !== shownHash) {
@@ -236,8 +283,8 @@ function reveal() {
 // The answer on the screen is one the person has seen. It is told once, and the list then comes again without its mark.
 function seen() {
   const s = current
-  // A session's news are those of its first conversation.
-  if (!s || s.conversation !== `${s.id}.1` || document.visibilityState !== "visible" || s.answered <= s.read) return
+  // A session's news are those of its first conversation. Whoever reads further up hasn't seen what came at the end.
+  if (!s || !page.isAtEnd("log") || s.conversation !== `${s.id}.1` || document.visibilityState !== "visible" || s.answered <= s.read) return
   s.read = s.answered
   post(`/api/sessions/${s.id}/read`, { at: s.answered }).catch(() => {})
 }
@@ -256,6 +303,15 @@ async function load(name) {
     setInterval(tick, 60_000)
     return setTimeout(tick)
   }
+  if (name === "narrow") {
+    const tick = () => page.setData({ narrow: phone.matches })
+    phone.addEventListener("change", tick)
+    return setTimeout(tick)
+  }
+  if (name === "choice") return page.setData({ choice: await get("/api/choice", null) })
+  if (name === "offset") return setTimeout(() => page.setData({ offset: -new Date().getTimezoneOffset() }))
+  if (name === "done") return
+  if (name.startsWith("doing/")) return loadDoing(name)
   if (name === "providers") return loadProviders()
   if (name === "me") return loadMe()
   if (name.startsWith("access/")) {
@@ -289,6 +345,20 @@ async function fetchData(name, plugin, method, rest, one) {
   } while (one.again)
   asking.delete(name)
 }
+const phone = matchMedia("(width < 48rem)")
+
+// What an agent is at. Its log can grow ten times a second, and nobody reads that fast.
+const DOING_MS = 1000
+const doing = new Map() // "doing/ID" -> whether to ask again
+async function loadDoing(name) {
+  if (doing.has(name)) return void doing.set(name, true)
+  do {
+    doing.set(name, false)
+    page.setData({ [name]: await get(`/api/sessions/${name.slice(6)}/doing`, "") })
+    await new Promise((go) => setTimeout(go, DOING_MS))
+  } while (doing.get(name))
+  doing.delete(name)
+}
 const asking = new Map() // data being asked for -> whether to ask again, and when it is there
 const finals = new Set() // data that said it never changes
 
@@ -306,7 +376,11 @@ async function loadMe() {
 }
 
 async function refresh() {
-  sessions = await get("/api/sessions", sessions)
+  const all = await get("/api/sessions", null)
+  if (all) {
+    sessions = all.filter((s) => !s.archived)
+    archived = all.filter((s) => s.archived)
+  }
   show()
 }
 
@@ -319,10 +393,32 @@ async function changeKeys(path, body) {
   return done.ok ? loadProviders() : done
 }
 
+// What a press just did, said for some seconds with the way back. A pointer on it keeps it.
+const DONE_MS = 7000
+let undo = null
+let doneTimer
+function tellDone(said, call) {
+  undo = call ?? null
+  clearTimeout(doneTimer)
+  page.setData({ done: { said, undo: Boolean(undo) } })
+  const end = () => (document.querySelector(".done:hover") ? (doneTimer = setTimeout(end, 1000)) : page.setData({ done: { said: "", undo: false } }))
+  if (said) doneTimer = setTimeout(end, DONE_MS)
+}
+
 const ACTIONS = {
+  done: ({ said, undo }) => tellDone(said, undo),
+  async undo() {
+    const back = undo
+    if (!back) return
+    undo = null
+    const done = await call(back.to, back.args)
+    tellDone("")
+    return done
+  },
   // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
   async say({ conversation, text }) {
     const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
+    if (conversation === current?.conversation) page.toEnd("log")
     for (let wait = 500; ; wait *= 2) {
       const done = await ask(`/api/sessions/${conversation}/say`, { text, key })
       if (done.ok || !done.lost || wait > 4000) return done
@@ -330,17 +426,23 @@ const ACTIONS = {
     }
   },
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
+  answer: ({ conversation, call, value }) => ask(`/api/sessions/${conversation}/answer`, { call, value }),
   stop: ({ conversation }) => ask(`/api/sessions/${conversation}/stop`),
-  choose: ({ conversation, model, level }) => ask(`/api/sessions/${conversation}/model`, { model, level }),
-  async new({ cwd, project, on }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "", on: on ?? "" })
+  // Without a conversation it is what the next chat starts with.
+  async choose({ conversation, model, level }) {
+    const done = await ask(conversation ? `/api/sessions/${conversation}/model` : "/api/choice", { model, level })
+    if (done.ok) page.setData({ choice: { model, level } })
+    return done
+  },
+  async new({ cwd, project, on, text }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "", on: on ?? "", text: text ?? "" })
     if (!made.ok) return made
     await refresh()
-    location.hash = made.answer.id
+    page.go(made.answer.id)
     return made
   },
   part: ({ part, name, value }) => (page.tell(part, { name, value: value ?? "" }) ? undefined : { ok: false, value: `${part} is not on the page` }),
-  go: ({ to }) => void (location.hash = to.replace(/^#/, "")),
+  go: ({ to }) => page.go(to.replace(/^#/, "")),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
   key: ({ provider, key }) => changeKeys("/api/keys", { provider, key }),
@@ -370,7 +472,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], choose: ["conversation", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 async function call(to, args) {
   const [plugin, name] = to.split("/")
@@ -406,7 +508,10 @@ async function loadPlugins() {
   )
   const got = next.filter(Boolean)
   for (const { name, version } of got) versions.set(name, version)
-  if (got.length || gone.length) await page.swap(got)
+  if (got.length || gone.length) {
+    await page.swap(got)
+    page.setData({ apps: apps(placeNow()) })
+  }
   for (const { name, version } of got) {
     const loaded = Promise.all(page.names("").filter((one) => one.split(/[@/]/)[0] === name && one.includes("/")).map(load))
     // Tells the agent what its change looks like, because it can't see the page. Not before its data is there, which nothing else waits for.
@@ -434,15 +539,16 @@ changes.onopen = async () => {
   today = Number(now.split("\n")[1]) || today
   refresh()
   pluginsChanged()
-  for (const name of page.names("")) if (name.includes("/") || name === "me") load(name)
+  for (const name of page.names("")) if ((name.includes("/") && !name.startsWith("parts/")) || name === "me") load(name)
 }
 changes.onmessage = (event) => {
   const [id, number] = event.data.split(".")
   const known = sessions.find((s) => s.id === id)
-  const listed = known && (number === "1" ? known.title !== "New session" : known.others.some((c) => c.id === event.data))
+  const listed = known && (number === "1" ? known.title !== "New chat" : known.others.some((c) => c.id === event.data))
   // One that isn't in the list even after asking is in a session this person can't see.
   if (!listed && !hidden.has(id)) refresh().then(() => sessions.some((s) => s.id === id) || hidden.add(id))
   if (event.data === current?.conversation) read(current)
+  if (number === "1" && page.names(`doing/${id}`).length) load(`doing/${id}`)
 }
 changes.addEventListener("people", () => {
   hidden.clear()

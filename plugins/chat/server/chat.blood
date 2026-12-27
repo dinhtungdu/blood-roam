@@ -1,0 +1,95 @@
+/// What a chat keeps for each person, and the agent's way to ask something with answers to press.
+namespace chat.server
+
+/// How much of a chat a person sees, in all chats: 1 only the answers, 2 what the agent says on the way too, 3 also its thoughts and what other agents and
+/// plugins wrote, 4 every step. `line` shows the model and the rest under the message box on a phone too.
+@derive(std.Json, roam.Shape)
+struct Settings { pub detail: u64 = 2, pub line: bool = false }
+
+@derive(std.Json, roam.Shape)
+struct Change {
+    /// 1 shows only answers, 2 is the usual, 3 also shows thoughts and what other agents and plugins wrote, 4 shows every step.
+    pub detail: Option<u64> = Option.None
+    /// Whether a phone shows the model and the rest under the message box.
+    pub line: Option<bool> = Option.None
+    /// Whose it is: the id in the `<sender>` of the person who asked for it. A person changes only their own.
+    pub person: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Choice {
+    /// One to three words on a button.
+    pub label: str
+    /// Half a line on why, when it helps to decide.
+    pub why: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Asked {
+    /// One sentence.
+    pub question: str
+    /// A sentence or two with what the person needs to know to answer.
+    pub about: str = ""
+    /// The answers to press, the one you recommend first.
+    pub answers: Vec<Choice>
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, methods: [
+        roam.Method { name: "settings", answers: roam.shape<Settings>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "set", takes: roam.shape<Change>(), answers: roam.shape<Settings>(), people: "viewer", agents: "participant", safe: true, tool: "Change how much of every chat a person sees, when they ask for more or less detail." }
+        roam.Method { name: "ask", takes: roam.shape<Asked>(), answers: roam.shape<str>(), agents: "participant", tool: "Ask the person something that you can't go on without, with answers to press. It waits until they answer, also for days, and answers what they pressed. Ask only for what is theirs to decide." }
+    ] }
+}
+
+fn open_all() -> std.sync.Mutex<Map<str, Settings>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("settings", Map.new<str, Settings>())? }
+
+fn change(mut all: Map<str, Settings>, id: str, c: Change) -> Settings needs { std.sys.Fs } fails { host.Refused } {
+    let now = all.lookup(id) ?? Settings {}
+    if c.detail is .Some(level) {
+        if level < 1 || level > 4 { fail host.Refused { message: "detail is from 1 to 4" } }
+        now.detail = level
+    }
+    if c.line is .Some(on) { now.line = on }
+    all.insert(id.clone(), now.clone())
+    host.save("settings", all)?
+    now
+}
+
+/// Waits with the question. A message instead of a press answers it too: the agent reads that next.
+fn ask(c: host.Call) -> str fails { host.Refused } {
+    if c.wake == "signal" { return c.value.clone() }
+    if c.wake == "message" { return std.json.encode("They wrote a message instead of pressing an answer. It comes next.") }
+    let a = std.json.decode<Asked>(c.input) ?? fail host.Refused { message: "a question needs a question and answers" }
+    if a.question.trim().is_empty() || a.answers.is_empty() { fail host.Refused { message: "a question needs words, and at least one answer to press" } }
+    let answers: Vec<roam.Reply> = []
+    for one in a.answers { answers.push(roam.Reply { label: one.label.clone(), why: one.why.clone() }) }
+    host.wait(roam.Wait { text: "for your answer", person: true, ask: .Some(roam.Question { question: a.question.clone(), about: a.about.clone(), answers }) })
+}
+
+layer Chat: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: std.sync.Mutex<Map<str, Settings>> = open_all()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "ask" { return ask(c)? }
+        if c.method == "settings" { return all.with { mut now => std.json.encode(now.lookup(c.by.id) ?? Settings {}) } }
+        let to = std.json.decode<Change>(c.input) ?? fail host.Refused { message: "that is no choice" }
+        let id = if c.by.kind == "person" { c.by.id.clone() } else { to.person.clone() }
+        if id.is_empty() { fail host.Refused { message: "say whose it is: `person` is the id in their <sender>" } }
+        std.json.encode(all.with { mut now => change(mut now, id, to)? })
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Chat } { host.serve()? } }? }
+}
+
+test "a person's choice is theirs alone, and has to be one of the four" {
+    provide { std.sys.MemFs } {
+        let all: Map<str, Settings> = Map.new()
+        assert change(mut all, "1", Change { detail: .Some(4) })?.detail == 4 && change(mut all, "1", Change { line: .Some(true) })?.detail == 4
+        assert all.lookup("2").is_none() && (try change(mut all, "2", Change { detail: .Some(9) })).is_err()
+    }
+}

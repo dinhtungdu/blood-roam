@@ -348,6 +348,43 @@ priv fn blocks(lines: [str], tight: bool) -> str {
 
 pub fn markdown(text: str) -> str { blocks(text.replace("\r\n", "\n").replace("\t", "    ").split("\n"), false) }
 
+const LONGEST_PLAIN: u64 = 300
+
+/// The first words of Markdown on one line, without its marks and its blocks of code. For a list, where nothing is drawn.
+pub fn words_of(text: str) -> str {
+    let out = ""
+    let code = false
+    for line in text.lines() {
+        if line.trim().starts_with("```") {
+            code = !code
+            continue
+        }
+        if code { continue }
+        let words = line.trim()
+        // What a line begins with: a heading, a quote or an item of a list.
+        for mark in ["###### ", "##### ", "#### ", "### ", "## ", "# ", "> ", "- ", "* ", "+ "] { if words.starts_with(mark) { words = words[mark.len()..words.len()].trim().clone() } }
+        if !words.is_empty() { out.push("$words ") }
+        if out.len() > 2 * LONGEST_PLAIN { break }
+    }
+    // A link is its words.
+    while out.contains("](") {
+        let middle = out.find("](") ?? 0
+        let end = out.find_from(")", middle) ?? break
+        let start = middle
+        while start > 0 && out.byte(start) != '[' { start -= 1 }
+        if out.byte(start) != '[' { break }
+        out = "${out[0..start]}${out[start + 1..middle]}${out[end + 1..out.len()]}"
+    }
+    for mark in ["**", "__", "~~", "`"] { out = out.replace(mark, "") }
+    out = std.text.join(std.text.split_whitespace(out), " ")
+    out[0..out.floor_char_boundary(if out.len() > LONGEST_PLAIN { LONGEST_PLAIN } else { out.len() })].clone()
+}
+
+test "a list shows words and no marks" {
+    assert words_of("## Done\n\n- **One** of `a_b` [here](https://x.y)\n```\ncode\n```\n> end") == "Done One of a_b here end"
+    assert words_of("a ](b") == "a ](b" && words_of("[a](b") == "[a](b" && words_of("").is_empty()
+}
+
 test "marks inside a line" {
     assert inline("a **b *c*** `x<y` ~~d~~") == "a <strong>b <em>c</em></strong> <code>x&lt;y</code> <del>d</del>"
     assert inline("2 * 3 * 4, snake_case_name, 5*") == "2 * 3 * 4, snake_case_name, 5*"

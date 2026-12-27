@@ -28,7 +28,19 @@ pub struct Session {
     pub touched: i64 = 0
     pub answered: i64 = 0
     pub read: i64 = 0
+    /// Whether this person pinned it, and when it was put away. "sessions" has only those that weren't, and "archived" the others.
+    pub pinned: bool = false
+    pub archived: i64 = 0
 }
+
+/// "apps" is a list of these: Home, the chats, and every view that a plugin draws in the slot `view.NAME`, but for the settings.
+/// `at` is what follows # in the address of the place where the person left it. `settings` has the lowest role that sees a view among the settings.
+@derive(std.Json, Shape)
+pub struct App { pub name: str, pub title: str, pub icon: str = "", pub settings: str = "", pub at: str = "" }
+
+/// "done": what a press just did, for some seconds, and whether it can be taken back with `roam/undo`. `roam/done` says it.
+@derive(std.Json, Shape)
+pub struct Done { pub said: str = "", pub undo: bool = false }
 
 /// One that an agent or a plugin started in a session. `parent` is the conversation that started it, and `call` the tool call there. `state` is as in `Session`.
 @derive(std.Json, Shape)
@@ -36,7 +48,27 @@ pub struct Conversation { pub id: str, pub title: str = "", pub created: i64 = 0
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
 @derive(std.Json, Shape)
-pub struct ItemLine { pub key: str, pub kind: str, pub tool: str = "", pub entry: str = "" }
+pub struct ItemLine {
+    pub key: str
+    pub kind: str
+    pub tool: str = ""
+    pub entry: str = ""
+    pub call: str = ""
+    /// The kind of who wrote a message: person, agent, subagent or plugin.
+    pub by: str = ""
+    /// These are as in `Item`.
+    pub at: i64 = 0
+    pub from: i64 = 0
+    pub ended: i64 = 0
+    pub live: bool = false
+    pub failed: bool = false
+    pub final: bool = false
+    pub person: bool = false
+    /// Whether it asked a person something, whether it has pictures, and whether it is a reply of only "✓", which says that there is nothing to add.
+    pub asks: bool = false
+    pub pictures: bool = false
+    pub tick: bool = false
+}
 
 /// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), entry (a plugin's own), note or error.
 /// `key` is only for drawing. `id` is the same for good, so an address or a comment can name the message, and `at` is when it was written, in milliseconds.
@@ -46,12 +78,17 @@ pub struct Item {
     pub kind: str
     pub id: str = ""
     pub at: i64 = 0
+    /// When what it came after was written, so when its making began, and when a tool was done. 0 when that isn't known.
+    pub from: i64 = 0
+    pub ended: i64 = 0
     pub session: str = ""
     pub conversation: str = ""
     /// What was said. For a tool, what it answered.
     pub text: str = ""
     /// Whether more of it is still coming. For a tool, whether it is still running.
     pub live: bool = false
+    /// For a reply: whether it is the answer, and not a word before more work.
+    pub final: bool = false
     pub tool: str = ""
     pub input: std.json.Value = std.json.Value.Null
     pub failed: bool = false
@@ -67,6 +104,10 @@ pub struct Item {
     pub by: Who = Who {}
     /// Whether it waits for a person.
     pub person: bool = false
+    /// The question a tool call asked a person last, the words of the answer once there is one, and who gave it.
+    @std.Json(omit_empty: true) pub ask: Option<Question> = Option.None
+    pub answered: str = ""
+    pub answerer: Who = Who {}
     pub given: str = ""
 }
 

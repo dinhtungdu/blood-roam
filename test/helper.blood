@@ -46,6 +46,9 @@ layer Helper: host.Plugin needs { host.Reach } {
                     a.call = c.call.clone()
                 }
                 out.wait = .Some(roam.Wait { text: "for a yes", person: true })
+            } else if c.input.contains("ask first") {
+                // With a question the page shows the card and the answer comes by itself.
+                out.wait = .Some(roam.Wait { text: "for a yes", ask: .Some(roam.Question { question: "Run it?", answers: [roam.Reply { label: "Run it", value: .Bool { value: true } }, roam.Reply { label: "No", value: .Bool { value: false } }] }) })
             }
             return std.json.encode(out)
         }

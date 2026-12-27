@@ -1,86 +1,169 @@
-/// The sidebar: a new session, the sessions, and links that other plugins add.
+/// The sidebar of the chats: a new one, the pinned ones, those in no project, each project with its own, and the archive.
+/// A project folds, and shows then who is awake in it. The whole sidebar can be hidden: then the same chats stay as their creatures.
 namespace sidebar.page
+
+/// How the person set the list up, kept in their browser. `renaming` is the chat whose name is a field now.
+@derive(std.Json)
+struct Set { pub folded: Vec<str> = [], pub archive: bool = false, pub renaming: str = "" }
+
+@derive(std.Json)
+struct Hidden { pub hidden: bool = false }
 
 @derive(std.Json)
 struct Making { pub open: bool = false, pub problem: str = "" }
 
-/// What the plugin `computers` lists, as far as it is needed to pick one.
 @derive(std.Json)
-struct Computer { pub id: str, pub name: str }
+struct Project { pub what: str, pub name: str }
 
 @derive(std.Json)
-struct Computers { pub computers: Vec<Computer> = [] }
+struct Rename { pub at: str, pub name: str }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
-        roam.Part { name: "sidebar", slot: "sidebar" },
-        roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "computers@1/list"] },
-        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place", "me", "minute"] },
+        roam.Part { name: "sidebar", slot: "sidebar", kept: true },
+        roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "place"] },
+        roam.Part { name: "sessions", slot: "sidebar.list", kept: true, reads: ["sessions", "archived", "place", "me", "minute"] },
     ] } }
-    if a.what == "happened" { return happened(a.happened) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let me = roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }
+    let all = roam.data<Vec<roam.Session>>(a, "sessions") ?? []
+    if a.what == "happened" { return happened(a, all) }
     let html = match a.part {
-        "new" => new(roam.from<Making>(a.state) ?? Making {}, roam.data<roam.Me>(a, "me") ?? return roam.Answer {}, (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers)
-        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects, roam.data<i64>(a, "minute") ?? 0)
-        _ => "<div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"
+        "new" => new(roam.from<Making>(a.state) ?? Making {}, me, place)
+        "sessions" => sessions(all, roam.data<Vec<roam.Session>>(a, "archived") ?? [], place, me.projects, roam.data<i64>(a, "minute") ?? 0, roam.from<Set>(a.state) ?? Set {})
+        _ => sidebar((roam.from<Hidden>(a.state) ?? Hidden {}).hidden)
     }
     roam.Answer { html }
 }
 
-fn happened(h: roam.Happened) -> roam.Answer {
-    if h.name == "open" { return roam.state(Making { open: true }) }
-    if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "roam/new", args: roam.json(h.fields), then: "made" }] } }
-    if h.name == "made" && !h.ok { return roam.state(Making { open: true, problem: h.value.clone() }) }
-    roam.state(Making {})
+fn tell(part: str, name: str, value: str) -> roam.Answer { roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: part.clone(), name: name.clone(), value: value.clone() }) }] } }
+
+fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
+    let h = a.happened
+    if a.part == "sidebar" { return roam.state(Hidden { hidden: h.name == "hide" }) }
+    if a.part == "new" {
+        if h.name == "open" { return roam.state(Making { open: true }) }
+        if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "roam/people", args: roam.json(Project { what: "project", name: h.fields.lookup("name") ?? "" }), then: "made" }] } }
+        return roam.state(Making { open: h.name == "made" && !h.ok, problem: if h.ok { "" } else { h.value.clone() } })
+    }
+    let set = roam.from<Set>(a.state) ?? Set {}
+    match h.name {
+        "menu" => tell("chats/menu", "open", "${h.value} row")
+        "away" => tell("chats/menu", "archive", h.value)
+        "fold" => {
+            if set.folded.contains(h.value) { set.folded = set.folded.filter { p => p != h.value } } else { set.folded.push(h.value.clone()) }
+            roam.state(set)
+        }
+        "archive" => {
+            set.archive = !set.archive
+            roam.state(set)
+        }
+        "rename" => {
+            set.renaming = h.value.clone()
+            roam.state(set)
+        }
+        // Enter keeps the name, and so does leaving the field. A field that goes away says that it was left, too.
+        "named" | "left" => {
+            let id = set.renaming.clone()
+            if id.is_empty() { return roam.Answer {} }
+            set.renaming = ""
+            let out = roam.state(set)
+            let name = if h.name == "named" { h.fields.lookup("name") ?? "" } else { h.value.clone() }
+            for s in all { if s.id == id && !name.trim().is_empty() && name.trim() != s.title { out.calls = [roam.Call { to: "chats@1/rename", args: roam.json(Rename { at: id.clone(), name: name.clone() }) }] } }
+            out
+        }
+        _ => {
+            set.renaming = ""
+            roam.state(set)
+        }
+    }
 }
 
-fn new(m: Making, me: roam.Me, computers: [Computer]) -> str {
-    let options = if roam.may(me.role, "editor") { "<option value=\"\">None</option>" } else { "" }
-    let any = !options.is_empty()
-    let projects = false
-    for p in me.projects { if roam.may(p.role, "editor") {
-        projects = true
-        options.push("<option value=\"${roam.safe(p.id)}\">${roam.safe(p.name)}</option>")
-    } }
-    if !any && !projects { return "" }
-    let pick = if projects { "<label for=\"project\">Project</label><select id=\"project\" name=\"project\">$options</select>" } else { "" }
-    let far = ""
-    for c in computers { far.push("<option value=\"${roam.safe(c.id)}\">${roam.safe(c.name)}</option>") }
-    if !far.is_empty() { pick.push("<label for=\"on\">Computer</label><select id=\"on\" name=\"on\"><option value=\"\">The one Roam runs on</option>$far</select>") }
+fn sidebar(hidden: bool) -> str {
+    let words = if hidden { "Show sidebar" } else { "Hide sidebar" }
+    "<div class=\"side-list${if hidden { " slim" } else { "" }}\"><div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}<button class=\"quiet sign wide-only hides\" on-click=\"${if hidden { "show" } else { "hide" }}\" aria-label=\"$words\" title=\"$words\" aria-expanded=\"${!hidden}\">${roam.icon(roam.icons.DOCK_TO_RIGHT)}</button></div></div>"
+}
+
+const PLUS: str = "<span class=\"tile empty\"><svg viewBox=\"0 0 5 5\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path d=\"M2 0h1v2h2v1H3v2H2V3H0V2h2z\"/></svg></span>"
+
+fn new(m: Making, me: roam.Me, place: roam.Place) -> str {
+    let any = roam.may(me.role, "editor")
+    let to = roam.Place { view: "new" }
+    // Someone who was let into a project only begins there.
+    if !any { for p in me.projects { if !any && roam.may(p.role, "editor") {
+        any = true
+        to = roam.Place { at: "project/${p.id}" }
+    } } }
+    if !any { return "" }
+    let more = if roam.may(me.role, "editor") { "<button class=\"quiet sign dots\" on-click=\"open\" aria-label=\"New project\" title=\"New project\">${roam.icon(roam.icons.MORE_HORIZ)}</button>" } else { "" }
     let dialog = if !m.open { "" } else {
         """
-<dialog on-close="close" aria-label="New session"><form on-submit="create">
-<header>New session</header>
-<label for="folder">Folder to work in</label>
-<input id="folder" name="cwd" placeholder="Your home folder">
-$pick
-<p class="error" role="alert">${roam.safe(m.problem)}</p>
-<menu><button type="button" class="quiet" on-click="close">Cancel</button><button class="primary">Start session</button></menu>
+<dialog class="pop" at-press="end" on-close="close" aria-label="New project"><header>New project</header><form on-submit="create">
+<input name="name" aria-label="Name" placeholder="Name" maxlength="200" autocomplete="off" required autofocus>
+<p class="error" role="alert">${roam.safe(m.problem)}</p><button class="primary ends">Create project</button>
 </form></dialog>
 """
     }
-    "<div class=\"list\"><button on-click=\"open\"><span class=\"tile empty\"><svg viewBox=\"0 0 5 5\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path d=\"M2 0h1v2h2v1H3v2H2V3H0V2h2z\"/></svg></span><span class=\"name\">New session</span></button></div>$dialog"
+    "<div class=\"list\"><div class=\"entry\"><a href=\"${roam.link(to)}\" title=\"New chat\"${roam.current(place.kind == "view" && place.view == "new")}>$PLUS<span class=\"name\">New chat</span></a>$more</div></div>$dialog"
 }
 
-/// One session: its creature, its name, and how long ago something was last said in it.
-fn line(s: roam.Session, open: str, within: bool, now: i64) -> str {
-    "<a href=\"${roam.link(roam.Place { at: s.id.clone() })}\" key=\"${roam.safe(s.id)}\"${if within { " class=\"in\"" } else { "" }}${roam.current(s.id == open)}>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.touched, now)}</span></a>"
+/// One chat: its creature, its name, and how long ago something was last said in it. Under the pointer one press puts it away.
+fn line(s: roam.Session, open: str, within: bool, now: i64, set: Set) -> str {
+    let id = roam.safe(s.id)
+    let name = roam.safe(s.title)
+    let look = "class=\"entry${if within { " in" } else { "" }}\" key=\"$id\""
+    if set.renaming == s.id { return "<div $look><form on-submit=\"named\">${roam.creature(s.id, roam.mood(s), 16)}<input name=\"name\" class=\"naming\" aria-label=\"Name\" value=\"$name\" maxlength=\"200\" autocomplete=\"off\" autofocus on-focusout=\"left\" on-escape=\"stay\"></form></div>" }
+    let away = if roam.may(s.role, "editor") { "<button class=\"quiet sign away\" on-click=\"away\" data-value=\"$id\" aria-label=\"Archive $name\" title=\"Archive\">${roam.icon(roam.icons.ARCHIVE)}</button>" } else { "" }
+    "<div $look on-contextmenu=\"menu\" data-value=\"$id\"><a href=\"${roam.link(roam.Place { at: s.id.clone() })}\" title=\"$name\"${roam.current(s.id == open)}>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">$name</span><span class=\"time\">${roam.ago(s.touched, now)}</span></a>$away<button class=\"quiet sign dots phone-only\" on-click=\"menu\" data-value=\"$id\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>"
 }
 
-fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project], now: i64) -> str {
-    let out = "<div class=\"list\">"
-    // Another conversation of a session is reached from there, so that one is marked.
+fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, projects: [roam.Project], now: i64, set: Set) -> str {
+    // Another conversation of a chat is reached from there, so that one is marked.
     let open = if place.kind == "session" { place.at.split(".").get_cloned(0) ?? "" } else { "" }
-    // The last active first, as in Pi's sidebar.
+    // The last active first, as in Pi's sidebar, and the projects by their names.
     let own = all.to_vec()
     own.sort_by({ a, b => b.touched.cmp(a.touched) })
-    // The ones without a project the person can see come first.
-    for s in own { if !known(projects, s.project) { out.push(line(s, open, false, now)) } }
-    for p in projects {
-        out.push("<h2 key=\"project${roam.safe(p.id)}\">${roam.icon(roam.icons.FOLDER_OPEN)}<span class=\"name\">${roam.safe(p.name)}</span></h2>")
-        for s in own { if s.project == p.id { out.push(line(s, open, true, now)) } }
+    let by_name = projects.to_vec()
+    by_name.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    let pinned = ""
+    let out = ""
+    // A pinned one stands only there, and those without a project that the person can see come before the projects.
+    for s in own { if s.pinned { pinned.push(line(s, open, false, now, set)) } else if !known(projects, s.project) { out.push(line(s, open, false, now, set)) } }
+    if !pinned.is_empty() { pinned = "<div class=\"list\"><h2>Pinned</h2>$pinned</div>" }
+    let groups = ""
+    for p in by_name {
+        let folded = set.folded.contains(p.id)
+        let id = roam.safe(p.id)
+        let name = roam.safe(p.name)
+        let inside = ""
+        let awake = ""
+        let count: u64 = 0
+        for s in own {
+            if s.project != p.id || s.pinned { continue }
+            let mood = roam.mood(s)
+            if folded && mood != "asleep" && count < 3 {
+                awake.push(roam.creature(s.id, mood, 12))
+                count += 1
+            }
+            if !folded { inside.push(line(s, open, true, now, set)) }
+        }
+        let here = roam.current(place.kind == "project" && place.at == "project/${p.id}")
+        groups.push("<div class=\"entry project\" key=\"project$id\"><button class=\"quiet fold\" on-click=\"fold\" data-value=\"$id\" aria-expanded=\"${!folded}\" aria-label=\"${if folded { "Unfold" } else { "Fold" }} $name\">${roam.icon(if folded { roam.icons.FOLDER } else { roam.icons.FOLDER_OPEN })}${roam.icon(if folded { roam.icons.CHEVRON_RIGHT } else { roam.icons.KEYBOARD_ARROW_DOWN })}</button><a href=\"${roam.link(roam.Place { at: "project/${p.id}" })}\" title=\"$name\"$here><span class=\"name\">$name</span><span class=\"awake\">$awake</span></a></div>$inside")
     }
-    "$out</div>"
+    let past = ""
+    if !archived.is_empty() {
+        let rows = ""
+        if set.archive {
+            let last = archived.to_vec()
+            last.sort_by({ a, b => b.archived.cmp(a.archived) })
+            for s in last { rows.push("<div class=\"entry\" key=\"${roam.safe(s.id)}\" on-contextmenu=\"menu\" data-value=\"${roam.safe(s.id)}\"><button class=\"plain\" on-click=\"menu\" data-value=\"${roam.safe(s.id)}\" aria-haspopup=\"menu\"><span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.archived, now)}</span></button></div>") }
+        }
+        past = "<div class=\"list past\"><div class=\"entry\"><button class=\"plain\" on-click=\"archive\" aria-expanded=\"${set.archive}\">${roam.icon(roam.icons.ARCHIVE)}<span class=\"name\">Archive</span>${roam.icon(if set.archive { roam.icons.KEYBOARD_ARROW_DOWN } else { roam.icons.CHEVRON_RIGHT })}</button></div>$rows</div>"
+    }
+    "$pinned<div class=\"list\">$out$groups</div>$past"
 }
 
 fn known(projects: [roam.Project], id: str) -> bool {

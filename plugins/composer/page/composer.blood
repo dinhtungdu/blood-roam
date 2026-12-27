@@ -1,40 +1,99 @@
-/// The box to write in. What is written there is this part's state, one for each session.
+/// The box to write in. What is written there is this part's state, one for each conversation.
+///
+/// On a phone it rests as a small pill at the chat's foot while it is empty, and is the whole box while someone writes or something is written. It is the
+/// same field either way, so an iPhone brings its keyboard for it.
 namespace composer.page
 
+/// `open` says that someone is at it, and `phone` that they came by the keyboard button, which only a phone has: then Back puts it down.
 @derive(std.Json)
-struct Draft { pub text: str = "", pub sending: str = "", pub problem: str = "" }
+struct Draft { pub text: str = "", pub sending: str = "", pub problem: str = "", pub open: bool = false, pub phone: bool = false }
+
+/// What Home gives for a session that isn't there yet: where it will be. The first message makes it.
+@derive(std.Json)
+struct Start { pub project: str = "", pub cwd: str = "", pub on: str = "" }
+
+@derive(std.Json)
+struct Given { pub start: Option<Start> = Option.None }
+
+/// A person's choice, from the chat plugin.
+@derive(std.Json)
+struct Settings { pub line: bool = false }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "composer", slot: "composer", reads: ["session"] }] } }
-    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "composer", slot: "composer", reads: ["session", "chat@1/settings"] },
+        roam.Part { name: "style", slot: "over" },
+    ] } }
+    if a.part == "style" { return roam.Answer { html: "<style>$STYLE</style>" } }
     let d = roam.from<Draft>(a.state) ?? Draft {}
-    if a.what == "happened" { return happened(a.happened, s, d) }
-    if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p><div class=\"below\">${roam.slot("composer.below", "", "null")}</div>" } }
+    let start = (roam.from<Given>(a.given) ?? Given {}).start
+    let s = match start {
+        .Some(_) => roam.Session { id: "", title: "", role: "editor" }
+        .None => roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    }
+    if a.what == "happened" { return happened(a.happened, s, start, d) }
+    let below = "<div class=\"below${if (roam.data<Settings>(a, "chat@1/settings") ?? Settings {}).line || start.is_some() { " wanted" } else { "" }}\">${roam.slot("composer.below", "", "null")}</div>"
+    if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>$below" } }
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
-    let stop = if s.busy { "<button type=\"button\" class=\"quiet sign\" on-click=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP_CIRCLE)}</button>" } else { "" }
+    let empty = d.text.trim().is_empty()
+    let rests = start.is_none() && empty && !d.open
+    let stop = if s.busy { "<button type=\"button\" class=\"quiet sign stop\" on-click=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP)}</button>" } else { "" }
+    let write = if rests { "<button type=\"button\" class=\"quiet sign write\" on-click=\"write\" focuses=\"message\" aria-label=\"Write a message\">${roam.icon(roam.icons.KEYBOARD)}</button>" } else { "" }
     roam.Answer { html: """
-$problem<form class="composer" on-submit="send">
+$problem<form class="composer${if rests { " rests" } else if d.phone { " opened" } else { "" }}" on-submit="send" on-leave="left"${if rests { " at-rest" } else { "" }}${if d.open && d.phone { " on-back=\"close\"" } else { "" }}>
 ${roam.slot("composer.menu", "", roam.json(Typed { text: d.text.clone() }).encode())}
-<textarea name="text" rows="1" placeholder="Message Pi…" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" enter-sends></textarea>
-<div class="acts">${roam.slot("composer.controls", "", "null")}$stop<button class="primary sign send" aria-label="Send"${if d.text.trim().is_empty() { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
-</form><div class="below">${roam.slot("composer.below", "", "null")}</div>
+<textarea id="message" name="text" rows="1" placeholder="Message Pi…" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" on-focus="focus" enter-sends${if start.is_some() { " autofocus" } else { "" }}></textarea>
+<div class="acts">${roam.slot("composer.controls", "", "null")}$stop$write<button class="primary sign send" aria-label="Send" keep-focus${if empty { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
+</form>$below
 """.trim() }
 }
 
-fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
-    if h.name == "typed" { return roam.state(Draft { text: h.value.clone() }) }
-    // Another part, such as a list of names, has a new text for it.
-    if h.name == "put" { return roam.state(Draft { text: h.value.clone() }) }
-    if h.name == "stop" { return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { conversation: s.conversation.clone() }) }] } }
-    if h.name == "sent" {
-        // What they wrote comes back when it wasn't sent.
-        if h.ok { return roam.Answer {} }
-        return roam.state(Draft { text: if d.text.is_empty() { d.sending.clone() } else { d.text.clone() }, problem: h.value.clone() })
+fn happened(h: roam.Happened, s: roam.Session, start: Option<Start>, move d: Draft) -> roam.Answer {
+    match h.name {
+        // Another part, such as a list of names, can have a new text for it.
+        "typed" | "put" => {
+            d.text = h.value.clone()
+            d.problem = ""
+            if h.name == "typed" { d.open = true }
+        }
+        "quote" => d.text = quoted(d.text, h.value)
+        "write" => {
+            d.open = true
+            d.phone = true
+        }
+        "focus" => d.open = true
+        // It is a pill again when nothing is written. With words in it, it stays as it is.
+        "left" | "close" => {
+            d.open = false
+            d.phone = false
+        }
+        "stop" => return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { conversation: s.conversation.clone() }) }] }
+        "sent" => {
+            // What they wrote comes back when it wasn't sent.
+            if h.ok { return roam.Answer {} }
+            if d.text.is_empty() { d.text = d.sending.clone() }
+            d.problem = h.value.clone()
+        }
+        _ => {
+            if d.text.trim().is_empty() { return roam.Answer {} }
+            let text = d.text.clone()
+            let out = roam.state(Draft { sending: text.clone(), open: d.open, phone: d.phone })
+            out.calls = [match start {
+                .Some(at) => roam.Call { to: "roam/new", args: roam.json(First { text, project: at.project.clone(), cwd: at.cwd.clone(), on: at.on.clone() }), then: "sent" }
+                .None => roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text }), then: "sent" }
+            }]
+            return out
+        }
     }
-    if d.text.trim().is_empty() { return roam.Answer {} }
-    let out = roam.state(Draft { sending: d.text.clone() })
-    out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text: d.text.clone() }), then: "sent" }]
-    out
+    roam.state(d)
+}
+
+/// An answer as a quote, after what is written already, with room for the person's own words under it.
+fn quoted(before: str, text: str) -> str {
+    let out = before.trim().clone()
+    if !out.is_empty() { out.push("\n\n") }
+    for l in text.trim().lines() { out.push("> $l\n") }
+    "$out\n"
 }
 
 /// What the parts in `composer.menu` get.
@@ -47,5 +106,12 @@ struct Stop { pub conversation: str }
 @derive(std.Json)
 struct Say { pub conversation: str, pub text: str }
 
+@derive(std.Json)
+struct First { pub text: str, pub project: str, pub cwd: str, pub on: str }
+
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a quote comes after what was written" {
+    assert quoted("", "one\n\ntwo") == "> one\n> \n> two\n\n" && quoted("mine\n", "x") == "mine\n\n> x\n\n"
+}

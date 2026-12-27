@@ -1,0 +1,82 @@
+/// A step of the agent in words, and what of a long output shows first.
+namespace chat.page
+
+fn field(input: std.json.Value, name: str) -> str {
+    let v = input.get(name) ?? return ""
+    v.as_str() ?? ""
+}
+
+/// What a call is about: the command, the file, or the first of its fields that says something.
+fn about(item: roam.Item) -> str {
+    let out = ""
+    for name in ["command", "path", "model", "type", "task", "prompt", "query", "text", "name", "question"] { if out.is_empty() { out = field(item.input, name) } }
+    cut(out.trim().replace("\n", " "), 200)
+}
+
+fn cut(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
+
+/// A step that goes on now.
+fn doing(item: roam.Item) -> (str, str) {
+    if !item.live { return ("Working", "") }
+    if item.kind != "tool" { return (if item.kind == "thinking" { "Thinking" } else { "Working" }, "") }
+    if !item.waits.is_empty() { return ("Waiting", item.waits.clone()) }
+    match item.tool {
+        "bash" => ("Running", about(item))
+        "read" => ("Reading", about(item))
+        "write" | "edit" => ("Editing", about(item))
+        "wait" => ("Waiting", field(item.input, "reason"))
+        _ => ("Using", plain(item.tool))
+    }
+}
+
+/// One that is over, with the icon for it.
+fn did(item: roam.Item) -> (str, str, str) {
+    match item.tool {
+        "bash" => (roam.icons.TERMINAL.clone(), "Ran", about(item))
+        "read" => (roam.icons.DESCRIPTION.clone(), "Read", about(item))
+        "write" => (roam.icons.EDIT.clone(), "Wrote", about(item))
+        "edit" => (roam.icons.EDIT.clone(), "Edited", about(item))
+        "wait" => (roam.icons.HISTORY.clone(), "Waited", field(item.input, "reason"))
+        _ => (roam.icons.SHAPES.clone(), "Used ${plain(item.tool)}", about(item))
+    }
+}
+
+/// How many lines of an output show before it is asked for whole.
+const FIRST: u64 = 12
+
+priv fn is_trouble(line: str) -> bool {
+    let low = std.text.lower(line)
+    for word in ["error", "fail", "exception", "panic", "traceback", "fatal", "not found", "no such", "denied", "refused"] { if low.contains(word) { return true } }
+    false
+}
+
+/// The lines that show first: from where something went wrong on, for one that failed without saying so its end, and else its beginning.
+/// `from` is the number of the first one, and `all` how many there are.
+struct Part { text: str, from: u64, all: u64 }
+
+fn first_of(text: str, failed: bool) -> Part {
+    let lines = text.trim().lines()
+    let all = lines.len()
+    if all <= FIRST { return Part { text: text.trim().clone(), from: 0, all } }
+    let from: u64 = 0
+    if failed {
+        from = all - FIRST
+        let i: u64 = 0
+        while i < all {
+            if is_trouble(lines[i]) {
+                if i < from { from = i }
+                break
+            }
+            i += 1
+        }
+    }
+    Part { text: std.text.join(lines.slice(from, from + FIRST), "\n"), from, all }
+}
+
+test "a long output shows what went wrong first" {
+    let lines: Vec<str> = []
+    for i in 0..40 { lines.push(if i == 9 { "Error: the file is gone" } else { "line $i" }) }
+    let text = std.text.join(lines, "\n")
+    assert first_of(text, true).from == 9 && first_of(text, true).text.starts_with("Error") && first_of(text, false).from == 0 && first_of(text, true).all == 40
+    assert first_of(text.replace("Error", "Hm"), true).from == 28 && first_of("one\ntwo\n", true).text == "one\ntwo"
+}

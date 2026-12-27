@@ -5,17 +5,38 @@ namespace roam
 /// so a button that has only an icon needs an `aria-label`.
 pub fn icon(outline: str) -> str { "<svg class=\"icon\" viewBox=\"0 -960 960 960\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"$outline\"/></svg>" }
 
-/// The way to the list of sessions, which a phone has no room to show beside the rest. A larger screen hides it.
-pub fn back() -> str { "<a class=\"back\" href=\"#\" aria-label=\"Sessions\"></a>" }
-
-/// A page of a plugin's own, for a part in `view.NAME`: its name at the top left, and `html` under it.
-pub fn page(name: str, html: str) -> str { "<header>${back()}</header><div class=\"view\"><h1>${safe(name)}</h1>$html</div>" }
+/// A page of a plugin's own, for a part in `view.NAME`: its name at the top left, and `html` under it. On a phone the bar has the name.
+pub fn page(name: str, html: str) -> str { "<div class=\"view\"><h1>${safe(name)}</h1>$html</div>" }
 
 /// How long ago something was, as lists show it: "now", then "5m", "3h" and "12d". Empty for a time that isn't known. Both are in milliseconds.
 pub fn ago(then: i64, now: i64) -> str {
     if then <= 0 || now <= 0 { return "" }
     let minutes = (now - then) / 60_000
     if minutes < 1 { "now" } else if minutes < 60 { "${minutes}m" } else if minutes < 1440 { "${minutes / 60}h" } else { "${minutes / 1440}d" }
+}
+
+/// A plugin's name as people read it: "To do" for "acme.to-do".
+pub fn title_of(name: str) -> str {
+    let parts = name.split(".")
+    let last = parts[parts.len() - 1].replace("-", " ")
+    let first = std.text.decode_char(last, 0).len
+    "${std.text.upper(last[0..first])}${last[first..last.len()]}"
+}
+
+test "a plugin's name for people" {
+    assert title_of("acme.to-do") == "To do" && title_of("costs") == "Costs"
+}
+
+/// A time of day as lists show it, "14:05". `offset` is the data of that name.
+pub fn clock(at: i64, offset: i64) -> str {
+    let minutes = (at / 60_000 + offset) % 1440
+    "${two(minutes / 60)}:${two(minutes % 60)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+test "a time of day is on the person's own clock" {
+    assert clock(0, 0) == "00:00" && clock(1_766_600_000_000, 60) == "19:13" && clock(1_766_600_000_000, 420) == "01:13"
 }
 
 test "a time in a list is its largest whole unit" {

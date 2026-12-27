@@ -70,7 +70,7 @@ const OWN: str = "agents have the tools open, send, read, list and close, which 
 
 fn about() -> roam.About {
     let told = roam.shape<Told>()
-    roam.About { version: 1, methods: [
+    roam.About { version: 1, hears: ["roam@1/deleted"], methods: [
         // For the page, which draws the screen and tells single keys. An editor of a chat uses its terminals.
         roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor", people_only: OWN }
         roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor", people_only: OWN }
@@ -321,6 +321,12 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
                 }
                 _ => fail wrong("there is no ${c.method}")
             }
+        }
+        // The chat they belong to is gone.
+        if c.method == "heard" {
+            let news = std.json.decode<host.News>(c.input) ?? return "null"
+            for pair in windows(news.value.as_str() ?? "") { close(pair.0.id) }
+            return "null"
         }
         // What the page reads comes as one text, and what it does as a struct.
         let text = std.json.decode<str>(c.input) ?? ""

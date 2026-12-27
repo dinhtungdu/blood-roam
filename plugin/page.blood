@@ -27,7 +27,7 @@ priv fn copy_tree(from: str, to: str, name: str) needs { std.sys.Fs } fails { st
         if std.sys.Fs.stat("$from/${f.name}")?.kind is std.sys.FileKind.Dir { copy_tree("$from/${f.name}", target, name)? } else {
             // A file that isn't text is copied as it is.
             let text: Option<str> = try std.sys.Fs.read_text("$from/${f.name}")
-            if text is .Some(t) { std.sys.write_text(target, t.replace("starter.page", "${code_name(name)}.page").replace("starter.server", "${code_name(name)}.server").replace("starter", name))? } else { let _ = std.sys.Fs.copy_file("$from/${f.name}", target)? }
+            if text is .Some(t) { std.sys.write_text(target, t.replace("starter.page", "${code_name(name)}.page").replace("starter.server", "${code_name(name)}.server").replace("starter", name).replace("Starter", roam.title_of(name)))? } else { let _ = std.sys.Fs.copy_file("$from/${f.name}", target)? }
         }
     }
 }

@@ -228,6 +228,13 @@ for yes in true false; do
   want "$(results | tail -1)" "$([ $yes = true ] && echo '"text":"careful, seen"' || echo 'the person said no, seen')" "the answer $yes counts"
 done
 want "$(decide true)" "nobody waits for that" "an answer that comes too late"
+# The same with a question, which the page answers by itself.
+press() { me -w ' %{http_code}' -X POST -d "{\"call\":\"$(log | jq -r 'select(.kind=="waiting").call_id' | tail -1)\",\"value\":$1}" $url/api/sessions/$id/answer; }
+say 'RUN {"name":"bash","input":{"command":"echo ask first"}}'
+comes 'log | tail -1' '"ask":{"question":"Run it?"' "a hook asks with answers to press"; want "$(now)" '["needs-you"' "and the list says so"
+want "$(press '"maybe"')" "isn't one of the answers. 409" "an answer it doesn't have"
+want "$(press true)" 204 "a press"; want "$(press false)" "answered already, or nobody waits for it any more. 409" "only the first one counts"; rest
+want "$(log | jq -c 'select(.kind=="signal")|[.text,.by.id]' | tail -1)" '["true","1"]' "who answered is written down"; want "$(results | tail -1)" '"text":"ask first, seen"' "and the tool runs"
 soon 5 none; want "$(running)" 0 "no agent is left"
 
 # A plugin with tables and jobs. What it was doing goes on after a crash, and is kept once.
@@ -267,6 +274,33 @@ THEN
 RUN {"name":"chats__choose","input":{"model":"anthropic/none"}}'; rest
 want "$(log | grep '"kind":"model"' | tail -1)" '"text":"medium"' "the agent chooses how much it thinks"
 want "$(results | tail -1)" "There is no chat model called anthropic/none" "a model that isn't there"
+# What a chat's menu does, for a person and for the agent. This chat's agent has the role editor in all of Roam since then.
+menu() { me -X POST -d "$2" $url/api/ask/chats/$1; }
+field() { me $url/api/sessions | jq -c --arg id "$made" ".[] | select(.id==\$id) | $1"; }
+menu rename "{\"at\":\"$made\",\"name\":\" Two  names \"}" > /dev/null; want "$(field .title)" '"Two names"' "a person renames a chat"
+want "$(menu rename "{\"at\":\"$made\",\"name\":\" \"}")" "1 to 200" "a name with nothing in it"
+menu pin "{\"at\":\"$made\",\"on\":true}" > /dev/null; want "$(field .pinned)" true "and pins it"
+place=$(me -X POST -d '{"name":"Shop"}' $url/api/people/project | jq -r .)
+menu move "{\"at\":\"$made\",\"to\":\"project/$place\"}" > /dev/null; want "$(field .project)" "\"$place\"" "and moves it to a project"
+want "$(menu move "{\"at\":\"$made\",\"to\":\"project/99\"}")" "Only an editor of the place it goes to" "a project that isn't there"
+me -X POST -d '{"text":"RUN {\"name\":\"bash\",\"input\":{\"command\":\"sleep 84\"}}"}' $url/api/sessions/$made/say; soon 30 pgrep -f '^sleep 84'
+want "$(me $url/api/sessions/$made/doing)" '"Running sleep 84"' "a line says what an agent is at"
+menu archive "{\"at\":\"$made\"}" > /dev/null; want "$(field '.archived > 0')" true "and archives it"
+if pgrep -f '^sleep 84'; then echo "FAIL: an archived chat goes on working"; exit 1; fi
+want "$(me -X POST -d '{"text":"x"}' $url/api/sessions/$made/say)" "Restore it first" "nobody writes in the archive"
+say "RUN {\"name\":\"chats__send\",\"input\":{\"at\":\"$made\",\"text\":\"x\"}}
+THEN
+RUN {\"name\":\"chats__rename\",\"input\":{\"at\":\"$made\",\"name\":\"By the agent\"}}"; rest
+want "$(results)" "has to be restored first" "an agent doesn't either"; want "$(field .title)" '"By the agent"' "but it renames a chat"
+say "RUN {\"name\":\"chats__delete\",\"input\":{\"at\":\"$id\"}}"; rest
+want "$(results | tail -1)" "can't delete its own chat" "an agent and its own chat"
+menu restore "{\"at\":\"$made\"}" > /dev/null; comes "me $url/api/sessions/$made/log/0" "cut off" "a chat goes on where it was once it is back"
+say "RUN {\"name\":\"chats__delete\",\"input\":{\"at\":\"$made\"}}"; rest
+want "$(results | tail -1)" deleted "an agent that may deletes a chat"; want "$(field .id)" "" "and it is gone"
+[ ! -e "$work/data/sessions/$made" ] || { echo "FAIL: a deleted chat left its files"; exit 1; }
+new=$(me -X POST -d '{"text":"Say begun","cwd":"'"$work"'"}' $url/api/sessions | jq -r .id); comes "me $url/api/sessions/$new/log/0" "Done: Say begun" "a chat begins with its first message"
+want "$(me $url/api/sessions)" '"title":"Say begun"' "which names it"
+me -X POST -d '{"model":"anthropic/test","level":"low"}' $url/api/choice; want "$(me $url/api/choice)" '"level":"low"' "what the next chat starts with"
 
 # Its server side is one program that stays up.
 notes=$work/data/plugins/notes/server/notes.blood

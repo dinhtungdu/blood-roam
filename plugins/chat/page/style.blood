@@ -1,0 +1,144 @@
+/// The look of a chat. The values and the parts every plugin has are in `plugins/frame/page/style.blood`, and the box to write in is in `plugins/composer`.
+namespace chat.page
+
+const STYLE: str = """
+/* ---- Where things lie. What stands at the chat's foot lies over it, and the chat's last words end above that: the page measures it as --chat-foot. */
+.log { flex: 1; min-height: 0; overflow: auto; overflow-x: clip; overscroll-behavior: contain }
+.turns { padding: 16px max(12px, calc(50% - 384px)) calc(var(--chat-foot, 0px) + 8px) }
+.chat > .fades::after { content: none }
+.chat-foot { position: absolute; z-index: 2; inset: auto 0 0; display: flex; flex-direction: column; pointer-events: none }
+.chat-foot > * > * > * { pointer-events: auto }
+/* The chat fades out under it. */
+.chat-foot::before { content: ''; position: absolute; z-index: -1; inset: -24px 0 0; background: linear-gradient(to top, var(--studio-pane) calc(100% - 32px), transparent) }
+/* Where the reader's place is kept, each row is a box. Quiet ones are 28 high and 36 to the next. */
+.turn + .turn { margin-top: 16px }
+.calm + .calm { margin-top: 8px }
+.row-earlier { height: 1px }
+.item { overflow-wrap: anywhere }
+
+/* ---- The two voices */
+.user { width: fit-content; max-width: min(85%, 30rem); margin-left: auto; padding: 8px 16px; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-fill-secondary); white-space: pre-wrap }
+.user::after { content: ''; display: block; clear: both }
+.user > :is(p, blockquote) { margin: 0 0 8px }
+.user > blockquote { padding-left: 12px; border-left: 2px solid var(--semantic-color-border-secondary); color: var(--semantic-color-text-secondary) }
+/* In the last line where there is room, else under it. */
+.user > time { float: right; margin: 6px 0 -2px 16px }
+.by { display: block }
+.given { display: flex; flex-direction: column; align-items: flex-end; margin-top: 4px }
+.chat time, .chat .time { flex: none; font: 500 var(--studio-small)/16px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums; white-space: pre }
+.quiet-line time, .quiet-line > .time { font-size: inherit; line-height: inherit }
+.quiet-line.wide > .time { margin-left: auto; padding-left: 12px; font-size: var(--studio-small) }
+
+/* What stands under an answer comes under the pointer or with the keyboard. Its room is there from the start, so nothing moves. */
+.answer-foot { display: flex; align-items: center; gap: 2px; height: 28px; margin: 4px 0 -8px -8px; color: var(--semantic-color-text-secondary) }
+.answer-foot > .sign { min-height: 28px; width: 28px }
+.answer-foot > :is(time, .error) { margin-left: 6px }
+.answer-foot .icon { width: 16px; height: 16px }
+.answer-foot .icon + .icon { position: absolute; opacity: 0 }
+/* A check for a moment. The two names are the same, so a second copy starts it anew. */
+.copied > .icon { animation: away 1.6s steps(1) }
+.copied > .icon + .icon { animation: here 1.6s steps(1) }
+.copied.again > .icon { animation-name: away-again }
+.copied.again > .icon + .icon { animation-name: here-again }
+@keyframes away { 0%, 99% { opacity: 0 } }
+@keyframes away-again { 0%, 99% { opacity: 0 } }
+@keyframes here { 0%, 99% { opacity: 1 } }
+@keyframes here-again { 0%, 99% { opacity: 1 } }
+@media (hover: hover) {
+  .answer-foot { opacity: 0; transition: opacity var(--studio-quick) }
+  .turn:is(:hover, :focus-within) .answer-foot { opacity: 1 }
+}
+/* With a finger it takes no room until the answer is pressed. An iPhone tells of a press on words only where the cursor says so. */
+@media not (hover: hover) {
+  .final { cursor: pointer }
+  .final:not(.asked, :has(:focus-visible)) .answer-foot { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
+  .answer-foot { height: 36px }
+  .answer-foot > .sign { min-height: 36px; width: 36px }
+  .answer-foot .icon { width: 18px; height: 18px }
+}
+
+/* ---- Quiet lines: an icon, a few words, and more at the end */
+.quiet-line { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 0; max-width: 100%; width: fit-content; min-height: 28px; padding: 0; border-radius: var(--studio-corner); background: none; color: var(--semantic-color-text-secondary); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); letter-spacing: inherit; text-align: start; white-space: pre }
+.quiet-line.wide { width: 100% }
+.quiet-line:is(button):is(:hover, :active) { background: none; color: var(--studio-ink); scale: none }
+.quiet-line::after { content: ''; position: absolute; inset: -4px 0 }
+.quiet-line .words { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.quiet-line .icon { width: 16px; height: 16px }
+.quiet-line > :is(.icon, .mark):first-child { margin-right: 8px }
+.quiet-line > .icon:last-child { margin-left: 4px; transition: rotate var(--studio-quick) }
+.quiet-line[aria-expanded=true] > .icon:last-child { rotate: 90deg }
+.quiet-line > .how { flex: none; max-width: 60%; padding-left: 12px; overflow: hidden; text-overflow: ellipsis; color: var(--studio-ink) }
+.quiet-line > .bad { flex: none }
+.bad, .bad .quiet-line, .chat .bad .time { color: var(--studio-failed) }
+/* What unfolds stands a step in from its line. */
+.inside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0 8px 24px }
+.said { margin: 4px 0 8px 24px; padding: 8px 12px; border-radius: var(--studio-corner); background: var(--semantic-color-background-fill-ghost-neutral-hover); color: var(--studio-ink); overflow-wrap: anywhere }
+.said:not(.reply) { white-space: pre-wrap }
+.given > .said { margin: 4px 0 0; max-width: min(85%, 30rem) }
+.way { display: block; width: fit-content; margin-top: 8px; color: var(--studio-ink); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.step { margin: 4px 0 8px 24px }
+.step > pre { max-height: none; margin: 0 }
+.step > pre + pre { margin-top: 8px }
+.step > .asked { padding-block: 8px; background: none }
+.step > pre.bad { color: var(--studio-failed) }
+.step > .note { margin: 4px 0 }
+.more { margin: 4px 0 0 }
+
+/* The sign of a working agent: three by three of Pi's pixels, lit in turn. */
+.mark { display: inline-grid; flex: none; grid-template-columns: repeat(3, 4px); gap: 1px; width: 16px; height: 16px; place-content: center; color: var(--studio-coral) }
+.mark > i { --step: 0; height: 4px; background: currentColor; opacity: 0.9 }
+.mark > i:is(:nth-child(2), :nth-child(4)) { --step: 1 }
+.mark > i:is(:nth-child(3), :nth-child(5), :nth-child(7)) { --step: 2; color: var(--studio-amber) }
+.mark > i:is(:nth-child(6), :nth-child(8)) { --step: 3; color: var(--studio-blue) }
+.mark > i:nth-child(9) { --step: 4; color: var(--studio-blue) }
+@media (prefers-reduced-motion: no-preference) { .mark > i { opacity: 0.16; animation: light 1.1s linear calc(var(--step) * 110ms) infinite } }
+@keyframes light { 0%, 70%, 100% { opacity: 0.16 } 22% { opacity: 1 } }
+
+/* ---- What is for the person */
+/* A card in amber for what waits, and in red for what failed. A button's quiet ground is hardly seen on them, and ink through it is. */
+.ask { --semantic-color-background-fill-secondary: light-dark(rgb(22 22 20 / 0.08), rgb(255 255 255 / 0.12)); --semantic-color-background-fill-secondary-hover: light-dark(rgb(22 22 20 / 0.12), rgb(255 255 255 / 0.17)); --semantic-color-background-fill-secondary-active: light-dark(rgb(22 22 20 / 0.16), rgb(255 255 255 / 0.22)); display: grid; gap: 12px; padding: 12px; border-radius: var(--studio-pane-radius); background: color-mix(in oklab, var(--studio-needs) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--studio-needs) 22%, transparent) }
+.ask > strong { font-weight: 500 }
+.ask > p { margin: -8px 0 0; color: var(--semantic-color-text-secondary); white-space: pre-wrap }
+.ask small { color: var(--semantic-color-text-secondary) }
+.ask > small { margin-top: -4px }
+.answers { display: flex; flex-wrap: wrap; gap: 8px }
+.answers.each { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 12px }
+.failed { padding: 12px; border-radius: var(--studio-pane-radius); background: color-mix(in oklab, var(--studio-failed) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--studio-failed) 18%, transparent); color: var(--studio-failed); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); white-space: pre-wrap }
+.helper { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px 4px 12px; border-radius: var(--studio-pane-radius); box-shadow: var(--studio-edge); color: inherit; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.helper:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); text-decoration: none }
+.helper > .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.helper > .icon { width: 16px; height: 16px; margin-left: auto; color: var(--semantic-color-icon-secondary) }
+.helper + .helper, .pictures + .helper { margin-top: 8px }
+
+/* A picture is a glance here, at most a third of a phone's screen high, and a press shows all of it. */
+.pictures { display: flex; flex-wrap: wrap; gap: 8px }
+.picture { min-height: 0; padding: 0; border-radius: var(--studio-pane-radius); overflow: clip; background: none; box-shadow: var(--studio-edge); cursor: zoom-in; scale: none }
+.picture > img { display: block; max-width: min(100%, 18rem); max-height: 33dvh }
+.several > .picture { flex: 0 1 calc((100% - 16px) / 3); min-width: 0 }
+.several > .picture > img { width: 100%; height: 100%; object-fit: cover; object-position: top }
+dialog.viewer { width: fit-content; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); margin: auto; padding: 0; border-radius: var(--studio-pane-radius); overflow: clip }
+.viewer > img { display: block; max-width: 100%; max-height: calc(100dvh - 32px) }
+.viewer > button { position: absolute; z-index: 1; top: 8px; right: 8px; border-radius: 50%; background: var(--studio-raised); box-shadow: var(--studio-lift) }
+
+/* ---- The way to the chat's end, there while there is more below */
+/* A choice with what it means under its name. */
+.rows > li > label.name { flex: 1; margin: 0; padding: 4px 0; color: inherit; font: inherit; line-height: 24px }
+.rows > li > label > small { display: block }
+.rows > li > input[type=checkbox] { margin-right: 6px }
+
+.to-end { display: none; align-self: center; width: 32px; margin-bottom: 8px; padding: 0; border-radius: 50%; background: var(--studio-raised); box-shadow: var(--studio-lift); pointer-events: auto }
+.to-end[data-now-shown] { display: inline-flex }
+/* An answer below that wasn't seen yet. */
+.unseen::before { content: ''; position: absolute; top: 0; right: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--studio-blue) }
+.reading { margin: 0; padding: 12px max(12px, calc(50% - 384px)) }
+
+/* On a phone it is all one row: what others put there, the way to the end, and the pill. What needs more has a line of its own. */
+@media (width < 48rem) and (pointer: coarse) {
+  .chat-foot { flex-flow: row wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 12px }
+  .to-end { width: 46px; min-height: 46px; margin: 0 }
+  .to-end .icon { width: 24px; height: 24px }
+  .ask button { min-height: 44px }
+  /* While someone writes, only the field and what is written show. */
+  html:is([data-keyboard=over], [data-keyboard=beside]) :is(.to-end, .below) { display: none }
+}
+"""

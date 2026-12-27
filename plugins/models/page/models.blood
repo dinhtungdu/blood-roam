@@ -7,9 +7,21 @@ struct Picker { pub open: bool = false, pub find: str = "" }
 @derive(std.Json)
 struct Choice { pub conversation: str, pub model: str, pub level: str }
 
+@derive(std.Json)
+struct Next { pub model: str = "", pub level: str = "" }
+
+/// The highest role someone has in all of Roam or a project, which is what lets them begin a chat.
+fn best(me: roam.Me) -> str {
+    let role = me.role.clone()
+    for p in me.projects { if !roam.may(role, p.role) { role = p.role.clone() } }
+    role
+}
+
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "providers"] }] } }
-    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "choice", "providers", "me"] }] } }
+    // Where a chat begins there is none yet. Then it is what the next one starts with.
+    let next = roam.data<Next>(a, "choice") ?? Next {}
+    let s = roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "", model: next.model.clone(), level: next.level.clone(), role: best(roam.data<roam.Me>(a, "me") ?? return roam.Answer {}) }
     let all = roam.data<Vec<roam.Provider>>(a, "providers") ?? []
     let p = roam.from<Picker>(a.state) ?? Picker {}
     if a.what == "happened" { return happened(a.happened, s, all, p) }

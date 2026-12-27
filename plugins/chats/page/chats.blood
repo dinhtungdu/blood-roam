@@ -1,0 +1,164 @@
+/// The menu of a chat: what can be done with it, from its name in the bar, its row in the sidebar or anywhere else.
+/// Whoever has a chat to offer it for tells this part: `roam/part` to "chats/menu" with the name `open` and the chat's id as the value.
+/// Every row in it is a method of the server side, so the agent has the same.
+namespace chats.page
+
+/// `step` is what the menu shows: empty for the menu itself, then more, rename, move or delete. `from` is where it was opened: `title`, `row` or nothing.
+@derive(std.Json)
+struct Menu { pub id: str = "", pub step: str = "", pub from: str = "", pub problem: str = "" }
+
+/// What the parts in `chat.menu` get.
+@derive(std.Json)
+struct Given { pub session: str }
+
+@derive(std.Json)
+struct Which { pub at: str }
+
+@derive(std.Json)
+struct Rename { pub at: str, pub name: str }
+
+@derive(std.Json)
+struct Move { pub at: str, pub to: str }
+
+@derive(std.Json)
+struct Pin { pub at: str, pub on: bool }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct Done { pub said: str, pub undo: Option<roam.Call> = Option.None }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "menu", slot: "over", reads: ["sessions", "archived", "me", "place", "narrow"] }] } }
+    let m = roam.from<Menu>(a.state) ?? Menu {}
+    let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
+    let narrow = roam.data<bool>(a, "narrow") ?? false
+    let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let all = roam.data<Vec<roam.Session>>(a, "sessions") ?? []
+    for s in roam.data<Vec<roam.Session>>(a, "archived") ?? [] { all.push(s.clone()) }
+    if a.what == "happened" { return happened(a.happened, m, all, place, narrow) }
+    for s in all { if s.id == m.id { return roam.Answer { html: dialog(m, s, me, narrow) } } }
+    roam.Answer {}
+}
+
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: "chats/$to", args, then: then.clone() } }
+
+fn tell(part: str, name: str, value: str) -> roam.Call { roam.Call { to: "roam/part", args: roam.json(Tell { part: part.clone(), name: name.clone(), value: value.clone() }) } }
+
+/// Closes the menu and does something.
+fn end(move calls: Vec<roam.Call>) -> roam.Answer {
+    let out = roam.state(Menu {})
+    out.calls = calls
+    out
+}
+
+fn step(m: Menu, to: str) -> roam.Answer { roam.state(Menu { id: m.id.clone(), step: to.clone(), from: m.from.clone() }) }
+
+fn happened(h: roam.Happened, m: Menu, all: [roam.Session], place: roam.Place, narrow: bool) -> roam.Answer {
+    // The value is "ID", or "ID FROM".
+    let given = h.value.split(" ")
+    let s = roam.Session { id: "", title: "" }
+    for one in all { if one.id == (if m.id.is_empty() { given[0] } else { m.id }) { s = one.clone() } }
+    let shown = place.kind == "session" && place.at.split(".").contains(s.id)
+    // A chat that goes away leaves the person where it was.
+    let around = roam.Call { to: "roam/go", args: roam.json(Go { to: roam.link(if s.project.is_empty() { roam.Place { view: "new" } } else { roam.Place { at: "project/${s.project}" } }) }) }
+    match h.name {
+        "open" => roam.state(Menu { id: given[0].clone(), from: given.get_cloned(1) ?? "" })
+        "share" => end([tell("people/share", "open", s.id)])
+        "rename" => if narrow { step(m, "rename") } else { end([tell(if m.from == "title" { "frame/title" } else { "sidebar/sessions" }, "rename", s.id)]) }
+        "more" | "move" | "delete" => step(m, h.name)
+        "pin" => end([call("pin", roam.json(Pin { at: s.id.clone(), on: !s.pinned }), "")])
+        "named" => end([call("rename", roam.json(Rename { at: s.id.clone(), name: h.fields.lookup("name") ?? "" }), "")])
+        "to" => end([call("move", roam.json(Move { at: s.id.clone(), to: h.value.clone() }), "")])
+        "restore" => end([call("restore", roam.json(Which { at: s.id.clone() }), "")])
+        // Also told from a row, which archives at one press.
+        "archive" => {
+            let calls = [call("archive", roam.json(Which { at: s.id.clone() }), "archived ${s.id}")].to_vec()
+            if shown { calls.push(around) }
+            end(calls)
+        }
+        "deleted" => {
+            let calls = [call("delete", roam.json(Which { at: s.id.clone() }), "")].to_vec()
+            if shown { calls.push(around) }
+            end(calls)
+        }
+        _ => if h.name.starts_with("archived ") {
+            if !h.ok { return roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: h.value.clone() }) }] } }
+            let id = h.name["archived ".len()..h.name.len()].clone()
+            roam.Answer { calls: [roam.Call { to: "roam/done", args: roam.json(Done { said: "Archived", undo: .Some(roam.Call { to: "chats/restore", args: roam.json(Which { at: id }) }) }) }] }
+        } else { roam.state(Menu {}) }
+    }
+}
+
+/// One thing that can be done.
+struct Act { name: str, words: str, icon: str }
+
+/// What the person may do with a chat, the usual first. The server checks it again.
+fn acts(s: roam.Session, me: roam.Me) -> Vec<Act> {
+    let around = me.role.clone()
+    for p in me.projects { if p.id == s.project { around = p.role.clone() } }
+    let takes = roam.may(around, "editor") || roam.may(s.role, "admin")
+    if s.archived > 0 { return if takes { [Act { name: "restore", words: "Restore", icon: roam.icons.UNARCHIVE }, Act { name: "delete", words: "Delete…", icon: roam.icons.DELETE }] } else { [] } }
+    let out: Vec<Act> = []
+    if takes { out.push(Act { name: "archive", words: "Archive", icon: roam.icons.ARCHIVE }) }
+    if roam.may(s.role, "editor") { out.push(Act { name: "rename", words: "Rename", icon: roam.icons.EDIT }) }
+    out.push(if s.pinned { Act { name: "pin", words: "Unpin", icon: roam.icons.KEEP_OFF } } else { Act { name: "pin", words: "Pin", icon: roam.icons.KEEP } })
+    if takes && !places(s, me).is_empty() { out.push(Act { name: "move", words: "Move…", icon: roam.icons.MOVE_UP }) }
+    out.push(Act { name: "share", words: "Share…", icon: roam.icons.PERSON_ADD })
+    if takes { out.push(Act { name: "delete", words: "Delete…", icon: roam.icons.DELETE }) }
+    out
+}
+
+/// Where else a chat can go, each as (place, name).
+fn places(s: roam.Session, me: roam.Me) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !s.project.is_empty() && roam.may(me.role, "editor") { out.push(("roam", "No project")) }
+    for p in me.projects { if p.id != s.project && roam.may(p.role, "editor") { out.push(("project/${p.id}", p.name.clone())) } }
+    out
+}
+
+fn row(act: Act) -> str { "<button on-click=\"${act.name}\" key=\"${act.name}\"${if act.name == "delete" { " class=\"deletes\"" } else { "" }}>${roam.icon(act.icon)}<span class=\"name\">${act.words}</span></button>" }
+
+const FEW: u64 = 3
+
+fn dialog(m: Menu, s: roam.Session, me: roam.Me, narrow: bool) -> str {
+    let name = roam.safe(s.title)
+    let all = acts(s, me)
+    let head = if narrow || !m.step.is_empty() { "<header>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">$name</span></header>" } else { "" }
+    let extra = roam.slot("chat.menu", s.id, roam.json(Given { session: s.id.clone() }).encode())
+    let inside = match m.step {
+        "rename" => "<form on-submit=\"named\"><input name=\"name\" aria-label=\"Name\" value=\"$name\" maxlength=\"200\" autocomplete=\"off\" required><button class=\"primary ends\">Rename</button></form>"
+        "delete" => "<p class=\"note\">What was said and made in this chat is gone for good. Files in its folder stay.</p><button class=\"danger ends\" on-click=\"deleted\">Delete chat</button>"
+        "move" => {
+            let rows = ""
+            for (at, words) in places(s, me) { rows.push("<button on-click=\"to\" data-value=\"${roam.safe(at)}\" key=\"${roam.safe(at)}\">${roam.icon(if at == "roam" { roam.icons.CHAT_BUBBLE } else { roam.icons.FOLDER })}<span class=\"name\">${roam.safe(words)}</span></button>") }
+            "<div class=\"list\">$rows</div>"
+        }
+        _ => {
+            // On a phone the chat's name opens the usual few as buttons, and what can be opened next to the chat.
+            let few = narrow && m.from == "title" && all.len() > FEW
+            let rows = ""
+            let last = ""
+            let i: u64 = 0
+            let buttons = ""
+            for act in all {
+                if few && m.step.is_empty() && i < FEW { buttons.push("<button on-click=\"${act.name}\" key=\"${act.name}\">${roam.icon(act.icon)}<span>${act.words}</span></button>") }
+                else if act.name == "delete" || act.name == "archive" && !few { last.push(row(act)) }
+                else if !(few && i < FEW) { rows.push(row(act)) }
+                i += 1
+            }
+            if few && m.step.is_empty() {
+                let open = if roam.may(s.role, "editor") { "<h2>Open</h2><div class=\"list card tabs-as-rows\">${roam.slot("side.tabs", "", "null")}</div>" } else { "" }
+                "<div class=\"acts-row\">$buttons<button on-click=\"more\" key=\"more\">${roam.icon(roam.icons.MORE_HORIZ)}<span>More</span></button></div>$open"
+            } else { "<div class=\"list card\">$rows$extra</div>${if last.is_empty() { "" } else { "<div class=\"list card last\">$last</div>" }}" }
+        }
+    }
+    "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"$name\">$head$inside</dialog>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

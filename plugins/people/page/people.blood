@@ -1,10 +1,10 @@
-/// People: a Share button for each session, and a page for your name, your browsers, projects, groups and everyone here.
+/// People: who may do what in a chat, which its menu opens, and a page for your name, your browsers, projects, groups and everyone here.
 /// The server decides who may do what. This only leaves out what it would refuse.
 namespace people.page
 
-/// `at` is the place the Share dialog shows. Empty is the session itself.
+/// The chat whose sharing is open, and the place the dialog shows. Empty is the chat itself.
 @derive(std.Json)
-struct Sharing { pub open: bool = false, pub at: str = "" }
+struct Sharing { pub id: str = "", pub at: str = "" }
 
 /// `form` counts what was saved, so that a form that worked comes back empty.
 @derive(std.Json)
@@ -33,29 +33,24 @@ const HELP: str = "<details class=\"group\"><summary>What the roles mean</summar
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
-        roam.Part { name: "share", slot: "chat.header", order: 150, reads: ["session", "me"] },
+        roam.Part { name: "share", slot: "over", reads: ["sessions", "me"] },
         roam.Part { name: "access", slot: "people.access", reads: ["me", "session"] },
-        roam.Part { name: "you", slot: "sidebar.foot", reads: ["me", "place"] },
-        roam.Part { name: "view", slot: "view.people", reads: ["me"] },
+        roam.Part { name: "view", slot: "view.people", order: 10, title: "People", icon: roam.icons.GROUP, settings: "none", reads: ["me"] },
     ] } }
     let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
     if a.part == "share" {
-        let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
         let now = roam.from<Sharing>(a.state) ?? Sharing {}
         if a.what == "happened" {
-            if a.happened.name == "at" { return roam.state(Sharing { open: true, at: a.happened.value.clone() }) }
-            return roam.state(Sharing { open: a.happened.name == "open" })
+            // The chat's menu opens it, with the chat's id.
+            return roam.state(match a.happened.name { "open" => Sharing { id: a.happened.value.clone() }, "at" => Sharing { id: now.id.clone(), at: a.happened.value.clone() }, _ => Sharing {} })
         }
-        return roam.Answer { html: "<button class=\"quiet\" on-click=\"open\" aria-label=\"Share\">${roam.icon(roam.icons.PERSON_ADD)}<span class=\"word\">Share</span></button>${if now.open { dialog(s, me, now.at) } else { "" }}" }
+        for s in roam.data<Vec<roam.Session>>(a, "sessions") ?? [] { if s.id == now.id { return roam.Answer { html: dialog(s, me, now.at) } } }
+        return roam.Answer {}
     }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a, look) }
     let html = match a.part {
         "access" => access(roam.from<roam.Access>(a.given), me, (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).id, look)
-        "you" => {
-            let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-            "<div class=\"list\"><a href=\"${roam.link(roam.Place { view: "people" })}\"${roam.current(place.kind == "view" && place.view == "people")}>${roam.icon(roam.icons.PERSON)}<span class=\"name\">${roam.safe(me.name)}</span></a></div>"
-        }
         _ => view(me, look)
     }
     roam.Answer { html }

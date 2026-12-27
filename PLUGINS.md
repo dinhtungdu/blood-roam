@@ -25,9 +25,11 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | --- | --- |
 | your commands, or another tool of yours, to look different in the chat | a part in the slot `chat.tool.bash`, or `chat.tool.PLUGIN__METHOD` for a plugin's tool. It is drawn once for each call, with the input in `item.input` and the output in `item.text` |
 | messages or replies to look different | a part that replaces `chat/user` or `chat/reply` |
-| something under a reply, next to Send or in the sidebar | a part in that place, from the list of places below |
+| something under a reply, next to Send, in the bar or in the sidebar | a part in that place, from the list of places below |
 | other colors, fonts or spacing | a part in the slot `over` that draws only a `<style>` |
-| an app, or a new screen | `plugin new`, and change what it made: the methods on the server side, and a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
+| an app, or a new screen | `plugin new`, and change what it made: the methods on the server side, and a part in `view.NAME`. A view is an app: it stands in the bar by itself, under the `title` and `icon` of its part |
+| an app to show on Home what is there for the person | a part in `home.rows`, as described under "Home" |
+| something more in a chat's menu | a part in `chat.menu` |
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
 | one app to react to another | `follows` or `hears` on the server side |
@@ -99,20 +101,35 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 
 | Attribute | Meaning |
 | --- | --- |
-| `on-click`, `on-input`, `on-change`, `on-submit`, `on-close` | something happened, with this name. `a.happened.value` is the field's value, or `data-value` when the element has it. For a form, `a.happened.fields` has every field by its `name` |
+| `on-click`, `on-contextmenu`, `on-input`, `on-change`, `on-submit`, `on-focusout`, `on-close` | something happened, with this name. `a.happened.value` is the field's value, or `data-value` when the element has it. For a form, `a.happened.fields` has every field by its `name` |
 | `value`, `selected`, `checked` | drawn from the state, they follow it. A field without them keeps what the person typed |
-| `enter-sends` | on a textarea: Enter sends its form |
-| `keep-end` | on something that scrolls: stays at the end while it grows |
+| `enter-sends` | on a textarea: Enter sends its form. Under a finger it is a new line |
+| `keep-end` | on something that scrolls and holds everything in one element: stays at the end while it grows. Further up, what the person reads stays where it is |
 | `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
 | `picks` | on a list of buttons in a form: the arrow keys go through them while the person types in the form's field, Enter or Tab presses the marked one, and Escape hides the list until it is drawn again |
+| `on-leave` | the person is done with the element: the `focus` went elsewhere, a `press` or a `scroll` beside it, or a phone's `keyboard` was put down. `a.happened.value` has which |
+| `on-focus` | the cursor came into it |
+| `on-seen` | it came in sight, or nearly, told once. For the rest of a long list. Give the next one another `key` |
+| `focuses` | on a button: puts the cursor at the end of the field with this id, after what the press changed was drawn |
+| `end-of` | on a button: goes to the end of the element with `keep-end` that has this id, and has `data-now-shown` while there is more below |
+| `high-as` | the element's height as a CSS variable, such as `--chat-foot`, for what must keep clear of it |
+| `at-rest` | takes the cursor away from what is in it |
 | `on-size` | how many letters fit in the element, as `80x24`. Told when it comes on the page and when that changes |
 | `keep-focus` | on a button: pressing it leaves the focus, and a phone's keyboard, where it is |
+| `on-escape` | on a field: Escape was pressed in it |
+| `at-press` | on a `<dialog class="pop">`: a menu at what was pressed, with `at-press="end"` ending there. On a phone it is a sheet |
+| `on-back` | on something that lies over the page and isn't a dialog: the browser's Back tells this name instead of leaving the page. A dialog closes by itself |
+| `shortcut` | on a link or button: `mod+j` or `mod+shift+j` presses it, with Cmd on a Mac and Ctrl elsewhere |
+| `keep-still` | on a list whose rows have a `key`: while a person points at it or scrolls, rows stay in their places, and what changed is drawn a moment later |
+| `flies` | on an element that stands for one thing on two pages, with that thing's id: it moves from where it was to where it is |
 | `autofocus` | on a field: gets the focus when it comes on the page, except on a phone |
 | `key` or `id` | tells apart the items of a list, so each keeps its focus and scrolling when others come and go |
 
 A list that loses items at one end needs a `key` on each item and on what stands after it, or the fields after it are made anew.
 
-A `<dialog>` opens as soon as it is drawn. Draw it only while the state says it is open, and close it on `on-close`.
+A `<dialog>` opens as soon as it is drawn. Draw it only while the state says it is open, and close it on `on-close`. A press beside it and the browser's Back close it too. Don't open one from another: change what is in it.
+
+A part that offers something where nobody draws it answers `gives` instead of `html`, as in `roam.Answer { gives: .Some(roam.json(rows)) }`. Whoever offers the place reads all of them as `parts/SLOT`, one list, with `from` in each for the plugin it is from. It is worked out again when something those parts read changes.
 
 `roam.slot(name, key, given)` makes a place for other plugins. `roam.slot_from(name, key, data)` gives its parts one piece of data and
 draws only them again when that changes. The data can end in an argument, as in `"files/list/$path"`, which the server side gets as one text.
@@ -123,38 +140,63 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | Slot | Where | Drawn there now |
 | --- | --- | --- |
 | `page` | the whole page | `frame/frame` |
-| `over` | on top of the page | `frame/problem` |
-| `home` | when nothing is picked | `frame/home` |
-| `view.NAME` | the main side when `place.view` is NAME in all of Roam, at the address `#-/NAME` | yours |
-| `place.project` | the main side at a project's address. The project is `place.at` | |
-| `sidebar` | the sidebar | `sidebar/sidebar` |
+| `over` | on top of the page | `frame/problem`, `frame/done`, `chats/menu`, `people/share` |
+| `bar.title` | the start of the bar over the page | `frame/title` (100), `frame/beside` (200) |
+| `bar.end` | its end | `frame/waiting` (100), `frame/apps` (200), `frame/person` (900) |
+| `dock` | a phone's bar at the foot | `frame/dock` |
+| `person.menu` | the end of the menu under the person's name | |
+| `home` | Home, at the empty address | `home/home` |
+| `home.rows` | rows for Home, given and not drawn | |
+| `start` | where a chat begins, on Home, at `#-/new`, and at a project's address | `home/start` |
+| `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys` and `computers/view` are settings |
+| `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
+| `chat.menu` | the end of a chat's menu. `a.given` has the `session` | |
+| `sidebar` | the sidebar, which only the chats have | `sidebar/sidebar` |
 | `sidebar.header` | its top | `sidebar/new` (order 200) |
-| `sidebar.list` | its middle | `sidebar/sessions` (100). Links to your own views go here |
-| `sidebar.foot` | its end | `keys/keys` (40), `computers/link` (50), `people/you` (100) |
+| `sidebar.list` | its middle | `sidebar/sessions` (100) |
+| `sidebar.foot` | its end | |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
 | `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
-| `chat.header` | the end of the chat's header | `people/share` (150), `frame/toggle` (200) |
+| `chat.header` | after the chat's name in the bar | |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
-| `chat.entry` | something that a plugin put in the chat | `chat/entry` |
-| `chat.entry.PLUGIN/ENTRY` | one kind of those, instead of `chat.entry` | |
-| `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
-| `chat.tool.TOOL` | the calls of one tool, such as `chat.tool.terminals__open`, instead of `chat.tool` | |
+| `chat.entry` | something that a plugin put in the chat, as one quiet line | `chat/entry` |
+| `chat.entry.PLUGIN/ENTRY` | one kind of those, instead of `chat.entry`. Then it always shows | |
+| `chat.tool` | any tool call, also a `roam.Item`, among the steps that a press unfolds | `chat/tool` |
+| `chat.tool.TOOL` | the calls of one tool, such as `chat.tool.terminals__open`, instead of `chat.tool`. While the call waits for a person without a question of its own, it stands in the chat | |
+| `chat.result` | under the steps: what a call made for everybody to see, such as pictures | `chat/result` |
+| `chat.ask` | a call that asks a person something, or did | `chat/ask` |
+| `chat.working`, `chat.clock`, `chat.only` | the pieces of a line of steps: what goes on now, for how long, and what the only step holds | `chat/working`, … |
+| `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | |
-| `composer` | the box to write in | `composer/composer` |
+| `composer` | the box to write in. With `{"start":{"project":"","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
 | `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
 | `composer.controls` | next to Send | |
 | `composer.below` | under the box | `models/model` |
 
-A part without an `order` has 100.
+A part without an `order` has 100. One with `kept: true` keeps its state in this browser for good, which is for how the person set something up, such as what they folded.
+
+### Apps
+
+Every part in a slot `view.NAME` is an app: it stands by its `title` at the top right, and by its `icon` (one of `roam.icons`) in a phone's bar at the foot. A press goes back to where the person left it. A view that is seldom needed isn't an app but one of the settings, under the person's name: give its part `settings` with the lowest role in all of Roam that sees it there, or "none" for everybody.
+
+### Home
+
+Home is one list of what is there for the person, and any app can add to it. Its part in `home.rows` reads its data and gives rows:
+
+```blood
+struct Row { pub id: str, pub name: str, pub line: str = "", pub when: str = "last", pub at: i64 = 0, pub icon: str = "", pub to: str = "" }
+```
+
+`when` is `now` for something at work, `next` for what comes up today, or `last`. `at` is the time it was touched, or comes, in milliseconds. `line` is one quiet line, and `to` its address, from `roam.link`. Give `[]` when there is nothing. Home decides the order, the look and how many fit.
 
 ### The look
 
-`plugins/frame/page/style.blood` has all of it: first the values, then what is drawn with them. It is a ground with panes on it: the sidebar and the bars are the ground, and what a person works in is a pane.
+`plugins/frame/page/style.blood` has the values and what is drawn with them, and `around.blood` next to it what stands around the work: the bars, the sidebar, Home and menus. It is a ground with panes on it: the sidebar and the bars are the ground, and what a person works in is a pane.
 
-- **A page of its own**: `roam.page("Books", html)` gives the way back on a phone, a pane, and the name at its top. Something next to the chat is in a pane already.
+- **A page of its own**: `roam.page("Books", html)` gives a pane and the name at its top, which on a phone is in the bar. Something next to the chat is in a pane already.
 - **Colors, corners and sizes** are CSS variables. The ones you need most: `--studio-ink`, `--semantic-color-text-secondary` (second ink), `--studio-hair` (a hairline), `--semantic-color-background-surface` (a quiet card), `--studio-raised` with `--studio-lift` (a raised one),
   `--studio-failed`, `--studio-needs`, `--studio-corner` (a control or row), `--studio-pane-radius` (a card), and `--studio-small`, `--studio-text` and `--studio-work` (12, 13 and 15 pixels on a desk, 12, 14 and 16 on a phone). They follow light and dark, so never write a color of your own.
 - **Buttons**: `<button>` is a quiet fill. `primary` is the one main button of a screen, `danger` deletes, and `quiet` has no ground. `quiet sign` is for only an icon and needs an `aria-label`. A link looks like a button with the class `button`.
@@ -162,7 +204,8 @@ A part without an `order` has 100.
 - **More classes**: `row` (buttons side by side), `line` (a field with its button), `check` (a checkbox with its words), `group` (words under a heading, on the rows' edge), `note`, `error`, `needs` (what waits on the person, in amber), `item` (one piece of a chat), `fades` (around what scrolls, so that it fades out at both ends), `filebar` (a line at the foot of a pane, or with `head` at its top). `<dialog>` is a sheet on a phone.
 - **Icons**: `roam.icon(roam.icons.FOLDER)`. `roam/icons.blood` lists them. No emoji and no arrows in the text.
 - **Creatures** stand for sessions and nothing else: `roam.creature(s.id, roam.mood(s), 16)`, or 24 in a list with two lines. The same id gives the same creature everywhere, and it walks while its session works.
-- **Times** in a list: `roam.ago(s.touched, now)`, with `now` from the data `minute`.
+- **Times** in a list: `roam.ago(s.touched, now)`, with `now` from the data `minute`. `<time at="$ms"></time>` is filled in by the page on the person's own clock: "14:05", "Yesterday 14:05".
+- **A quiet line** in the chat: `<div class="item quiet-line">`, or a `<button class="quiet-line" aria-expanded=...>` for one that unfolds, with an icon, a `<span class="words">` that is cut when it is long, and what must not be cut after it.
 
 Spacing is 2, 4, 6, 8, 12, 16, 24 or 32 pixels. A part can have a `<style>` of its own. Many people read Roam on a phone: check that nothing is wider than 360 pixels, and that what is pressed is at least 36 high there.
 
@@ -184,8 +227,9 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
-`place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
-`minute` (`i64`, the time, once a minute), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
+`archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
+`minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
 
@@ -204,10 +248,12 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
 | `roam/say` | `conversation`, `text`: sends a message |
 | `roam/stop` | `conversation` |
-| `roam/new` | `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
+| `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. The usual card does this |
+| `roam/new` | `text` (the first message), `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
+| `roam/done` | `said`, and `undo`: another call, as `{ to, args }`. Says for seven seconds in the bar what a press did, with Undo |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
-| `roam/choose` | `conversation`, `model` ("provider/model"), `level` |
-| `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box |
+| `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
+| `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
 | `roam/go` | `to`: an address from `roam.link` |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
@@ -388,25 +434,29 @@ A field that `std.Json` leaves out when it is empty needs a default, or the shap
 A tool can wait for days without a program running: for a time, for something from outside, or for the person. It answers `host.wait(...)`, and is asked again with the same input once there is a reason:
 
 ```blood
-if c.method == "ask" {
-    // The signal is the JSON that `answer` below was given.
-    if c.wake == "signal" { return c.value.clone() }
-    return host.wait(roam.Wait { text: "for your answer", person: true })
-}
-if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
-    let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a conversation, a call and a text" }
-    host.signal(a.conversation, a.call, roam.json(a.text).encode())?
-    return "null"
+if c.method == "send" {
+    // The `value` of the answer that was pressed, or its words when it has none.
+    if c.wake == "signal" { return if c.value == "true" { send_all()? } else { "\"They don't want it sent.\"" } }
+    if c.wake == "message" { return "\"They wrote a message instead of an answer.\"" }
+    return host.wait(roam.Wait { text: "for a yes", ask: .Some(roam.Question {
+        question: "May I send the 14 invoices?", about: "They are for December, 3,480.00 in all.", answers: [
+            // The recommended one first: it is the main button. `why` is half a line under it.
+            roam.Reply { label: "Send them", why: "All of them add up", value: .Bool { value: true } },
+            roam.Reply { label: "Not now", value: .Bool { value: false } },
+        ] }) })
 }
 ```
+
+With `ask` nothing else is needed: the chat shows an amber card with the question and the answers, everyone who may write there can press one, only the first press counts, and the card becomes one quiet line.
+Agents can't press it, because an agent would then approve its own work. For another kind of answer, such as a form, leave `ask` out, set `person: true`, draw it in `chat.tool.NAME__send`, and have a method of yours give the answer with `host.signal`.
 
 - `c.wake` is empty the first time, then `signal`, `time` (the `until` of the wait is there, in milliseconds) or `message` (the person wrote something, which you read once every tool has answered).
   Handle each: on `message`, answer what there is so far, or wait on.
 - `c.conversation` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.conversation` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
-- `person: true` in the wait says that a person has to do something first. The list then shows that this session needs them.
+- `person: true` in the wait, and `ask` too, says that a person has to do something first. The list then shows that this session needs them.
 - `host.signal(conversation, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
 - `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
-- The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
+- The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs, also with `ask`. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
 
 ### Conversations of its own
 
@@ -420,7 +470,8 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
 - With `report: true` its last reply comes to the parent as a message from it, whenever it is done and no call waits for it. So a tool can start one and answer at once, and the agent there hears of it later.
 - Stop in the chat doesn't stop the ones it started. `host.stop_conversation(id)?` does.
 - `host.say(id, text)?` sends it a message, under your plugin's name. `host.add(id, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.conversation_now(id)?` says how it does, with its last reply.
-  `host.session(id)?` has the session's title and folder, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
+  `host.session(id)?` has the session's title and folder, `host.change(host.Change { session, what, value })?` renames, archives, moves or deletes one, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
+- `hears: ["roam@1/deleted"]` is told the id of a session that is gone, for what your plugin keeps of it.
 - `hears: ["roam@1/settled"]` is told of every conversation that has nothing left to do, with a `host.ConversationNow` as the value.
 
 A plugin can also put something of its own in a chat: `host.add(c.conversation, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.

@@ -1,41 +1,218 @@
-/// The frame everything else is drawn in: the sidebar next to what the address asks for. Its style is in `style.blood`.
+/// The frame everything else is drawn in: the chats' sidebar, the one bar over the page, what the address asks for, and a phone's bar at its foot.
+/// Its style is in `style.blood` and `around.blood`.
 namespace frame.page
+
+/// Whether a phone shows the list of chats over the page.
+@derive(std.Json)
+struct Open { pub list: bool = false }
+
+/// The name in the bar while it is written anew.
+@derive(std.Json)
+struct Naming { pub id: str = "" }
+
+@derive(std.Json)
+struct Menu { pub open: bool = false }
+
+/// For `roam/part`, which tells another part something.
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct Rename { pub at: str, pub name: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "frame", slot: "page", reads: ["place"] },
-        roam.Part { name: "home", slot: "home" },
+        roam.Part { name: "title", slot: "bar.title", reads: ["place", "session", "apps", "me"] },
+        roam.Part { name: "beside", slot: "bar.title", order: 200, reads: ["place", "session"] },
+        roam.Part { name: "waiting", slot: "bar.end", order: 100, reads: ["place", "sessions"] },
+        roam.Part { name: "apps", slot: "bar.end", order: 200, reads: ["place", "apps"] },
+        roam.Part { name: "person", slot: "bar.end", order: 900, reads: ["apps", "me"] },
+        roam.Part { name: "dock", slot: "dock", reads: ["place", "apps"] },
         roam.Part { name: "side", slot: "side", reads: ["place"] },
-        roam.Part { name: "toggle", slot: "chat.header", order: 200, reads: ["place", "session"] },
         roam.Part { name: "problem", slot: "over", reads: ["problem"] },
+        roam.Part { name: "done", slot: "over", reads: ["done"] },
     ] } }
-    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+    let apps = roam.data<Vec<roam.App>>(a, "apps") ?? []
+    if a.what == "happened" { return happened(a, place) }
     let html = match a.part {
-        "home" => "<p class=\"note center\">Pick a session or start a new one</p>"
+        "title" => title(place, roam.data<roam.Session>(a, "session"), apps, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects, (roam.from<Naming>(a.state) ?? Naming {}).id)
+        "beside" => beside(place, roam.data<roam.Session>(a, "session") ?? return roam.Answer {}, (roam.from<Menu>(a.state) ?? Menu {}).open)
+        "waiting" => waiting(place, roam.data<Vec<roam.Session>>(a, "sessions") ?? [])
+        "apps" => apps_bar(place, apps)
+        "person" => person(roam.data<roam.Me>(a, "me") ?? return roam.Answer {}, apps, (roam.from<Menu>(a.state) ?? Menu {}).open)
+        "dock" => dock(place, apps)
         "side" => side(place)
-        "toggle" => if place.view.is_empty() && roam.may((roam.data<roam.Session>(a, "session") ?? return roam.Answer {}).role, "editor") { "<a class=\"button quiet\" href=\"${roam.link(place.with("files", ""))}\" aria-label=\"Tools\">${roam.icon(roam.icons.DOCK_TO_RIGHT)}<span class=\"word\">Tools</span></a>" } else { "" }
         "problem" => problem(roam.data<str>(a, "problem") ?? "")
-        _ => frame(place)
+        "done" => done(roam.data<roam.Done>(a, "done") ?? roam.Done {})
+        _ => frame(place, (roam.from<Open>(a.state) ?? Open {}).list)
     }
     roam.Answer { html }
 }
 
-fn frame(place: roam.Place) -> str {
+fn tell(part: str, name: str, value: str) -> roam.Answer { roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: part.clone(), name: name.clone(), value: value.clone() }) }] } }
+
+fn happened(a: roam.Asked, place: roam.Place) -> roam.Answer {
+    let h = a.happened
+    match a.part {
+        "frame" => roam.state(Open { list: h.name == "list" })
+        "problem" => roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] }
+        "done" => roam.Answer { calls: [roam.Call { to: "roam/undo" }] }
+        "dock" => tell("frame/frame", "list", "")
+        "beside" | "person" => roam.state(Menu { open: h.name == "open" })
+        _ => match h.name {
+            "list" => tell("frame/frame", "list", "")
+            "menu" => tell("chats/menu", "open", "${h.value} title")
+            // The menu's own way to write the name where it stands.
+            "rename" => roam.state(Naming { id: h.value.clone() })
+            "named" | "left" => {
+                let now = roam.from<Naming>(a.state) ?? Naming {}
+                let name = if h.name == "named" { h.fields.lookup("name") ?? "" } else { h.value.clone() }
+                // The field that goes away says that it was left, too.
+                if now.id.is_empty() { return roam.Answer {} }
+                let out = roam.state(Naming {})
+                let old = (roam.data<roam.Session>(a, "session") ?? return out).title.clone()
+                if !name.trim().is_empty() && name.trim() != old { out.calls = [roam.Call { to: "chats@1/rename", args: roam.json(Rename { at: now.id.clone(), name }) }] }
+                out
+            }
+            _ => roam.state(Naming {})
+        }
+    }
+}
+
+/// The sidebar belongs to the chats. Home and every other app have the whole width.
+fn has_list(place: roam.Place) -> bool { place.kind == "session" || place.kind == "project" || is_new(place) }
+
+/// Where a chat begins in no project. A project's own page is the same one with the project in it.
+fn is_new(place: roam.Place) -> bool { place.kind == "view" && place.view == "new" }
+
+fn frame(place: roam.Place, open: bool) -> str {
     let main = match place.kind {
-        "session" => if place.view.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\">${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
-        "view" => roam.slot("view.${place.view} home", place.view, "null")
-        // Nothing draws a project yet, but it has an address.
-        "project" => roam.slot("place.project home", place.at, "null")
+        "session" => if place.view.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\"><header class=\"wide-only\"><div class=\"tabs\"><a href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-current=\"page\">Chat</a></div></header>${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
+        "project" => "<div class=\"pane\">${roam.slot("place.project start", place.at, roam.json(place.at["project/".len()..place.at.len()].clone()).encode())}</div>"
+        "view" => if is_new(place) { "<div class=\"pane\">${roam.slot("start", "", "\"\"")}</div>" } else { roam.slot("view.${place.view} view-missing home", place.view, "null") }
         _ => roam.slot("home", "", "null")
     }
-    let open = if place.kind.is_empty() { "" } else { " open" }
-    "<style>$VALUES$STYLE</style><div class=\"frame$open\"><nav>${roam.slot("sidebar", "", "null")}</nav><main>$main</main></div>${roam.slot("over", "", "null")}"
+    let list = if !has_list(place) { "" } else { "<div class=\"sidebar\"${if open { " on-back=\"close\"" } else { "" }}>${roam.slot("sidebar", "", "null")}</div>${if open { "<div class=\"scrim\" on-click=\"close\"></div>" } else { "" }}" }
+    "<style>$VALUES$STYLE$AROUND</style><div class=\"frame${if has_list(place) { " listed" } else { "" }}\">$list<div class=\"bar\"><div class=\"bar-title\">${roam.slot("bar.title", "", "null")}</div><div class=\"bar-end\">${roam.slot("bar.end", "", "null")}</div></div><main>$main</main>${roam.slot("dock", "", "null")}</div>${roam.slot("over", "", "null")}"
+}
+
+/// What is shown, at the bar's start: the chat's name with what can be done with it. An app's page has its own name on a desk, and on a phone it is here.
+fn title(place: roam.Place, session: Option<roam.Session>, apps: [roam.App], projects: [roam.Project], naming: str) -> str {
+    if place.kind == "view" && !is_new(place) {
+        let name = place.view.clone()
+        for app in apps { if app.name == place.view { name = named(app) } }
+        return "<strong class=\"title phone-only words\">${roam.safe(name)}</strong>"
+    }
+    if !has_list(place) { return "" }
+    let list = "<button class=\"to-list phone-only\" on-click=\"list\" aria-label=\"Chats\"></button>"
+    let begins = "New chat"
+    for p in projects { if place.at == "project/${p.id}" { begins = p.name.clone() } }
+    let s = session ?? return "$list<strong class=\"title phone-only words\">${roam.safe(begins)}</strong>"
+    // Another conversation than the first leads back to the one that started it.
+    for c in s.others { if c.id == s.conversation { return "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: c.parent.clone() })}\" aria-label=\"Back to where this was started\">${roam.icon(roam.icons.ARROW_BACK)}</a><strong class=\"title\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span class=\"name\">${roam.safe(c.title)}</span></strong>" } }
+    let id = roam.safe(s.id)
+    let name = roam.safe(s.title)
+    let words = if naming == s.id { "<form on-submit=\"named\"><input name=\"name\" class=\"naming\" aria-label=\"Name\" value=\"$name\" maxlength=\"200\" autocomplete=\"off\" autofocus on-focusout=\"left\" on-escape=\"stay\"></form>" } else { "<button class=\"named\" on-click=\"menu\" data-value=\"$id\" aria-haspopup=\"menu\" title=\"${roam.safe("${s.title}\n${s.cwd}")}\"><span class=\"name\" flies=\"$id/name\">$name</span>${roam.icon(roam.icons.KEYBOARD_ARROW_DOWN)}</button>" }
+    "$list<h1 class=\"title\">${roam.creature(s.id, roam.mood(s), 16).replace("<span class=\"tile\"", "<span class=\"tile\" flies=\"$id\"")}$words</h1>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}"
+}
+
+/// What can be opened next to the chat, and what plugins put beside its name.
+fn beside(place: roam.Place, s: roam.Session, open: bool) -> str {
+    if place.kind != "session" { return "" }
+    let add = if !place.view.is_empty() || !roam.may(s.role, "editor") { "" } else { "<button class=\"quiet sign wide-only\" on-click=\"open\" aria-label=\"Open next to the chat\" aria-haspopup=\"menu\">${roam.icon(roam.icons.ADD)}</button>" }
+    let menu = if open && !add.is_empty() { "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"Open next to the chat\"><div class=\"list tabs-as-rows\">${roam.slot("side.tabs", "", "null")}</div></dialog>" } else { "" }
+    "$add$menu${roam.slot("chat.header", s.id, "null")}"
+}
+
+/// Who needs the person, but for the chat they look at. A press goes to the one that has waited longest. Home lists them all.
+fn waiting(place: roam.Place, all: [roam.Session]) -> str {
+    if place.kind.is_empty() { return "" }
+    let count: u64 = 0
+    let first: Option<roam.Session> = Option.None
+    for s in all {
+        let mood = roam.mood(s)
+        if mood != "wants" && mood != "failed" || place.kind == "session" && place.at.split(".").contains(s.id) { continue }
+        count += 1
+        if (first.clone().map({ move f => f.touched }) ?? std.i64.MAX) > s.touched { first = .Some(s.clone()) }
+    }
+    let s = first ?? return ""
+    let words = if count == 1 { "Needs you" } else { "$count need you" }
+    let name = roam.safe(s.title)
+    "<a class=\"waits\" href=\"${roam.link(roam.Place { at: s.id.clone() })}\" shortcut=\"mod+shift+j\" title=\"$name\" aria-label=\"$words: $name\">${roam.creature(s.id, roam.mood(s), 16)}<span>$words</span></a>"
+}
+
+fn is_now(place: roam.Place, app: str) -> bool {
+    match app {
+        "home" => place.kind.is_empty()
+        "chats" => has_list(place)
+        _ => place.kind == "view" && place.view == app
+    }
+}
+
+fn named(app: roam.App) -> str { if app.title.is_empty() { roam.title_of(app.name) } else { app.title.clone() } }
+
+fn sign_of(app: roam.App) -> str {
+    match app.name {
+        "home" => MARK.clone()
+        "chats" => roam.icon(roam.icons.FORUM)
+        _ => roam.icon(if app.icon.is_empty() { roam.icons.APPS } else { app.icon })
+    }
+}
+
+/// More than these by name would crowd the chat's name beside them. Then only the one in use says its name.
+const NAMED: u64 = 4
+
+fn apps_bar(place: roam.Place, all: [roam.App]) -> str {
+    let list = ""
+    let count: u64 = 0
+    let back = ""
+    for app in all {
+        if app.name == "home" { back = app.at.clone() }
+        if !app.settings.is_empty() { continue }
+        count += 1
+        let now = is_now(place, app.name)
+        let name = roam.safe(named(app))
+        list.push("<a href=\"#${roam.safe(if app.name == "home" { "" } else { app.at })}\" key=\"${roam.safe(app.name)}\" title=\"$name\"${if now { " aria-current=\"page\"" } else { "" }}>${sign_of(app)}<span>$name</span></a>")
+    }
+    "<nav class=\"apps wide-only${if count > NAMED { " crowded" } else { "" }}\" aria-label=\"Apps\"><span class=\"lifted\"></span>$list</nav><a hidden href=\"#${roam.safe(back)}\" shortcut=\"mod+j\"></a>"
+}
+
+/// The person, with everything that is seldom needed behind their name.
+fn person(me: roam.Me, all: [roam.App], open: bool) -> str {
+    let name = roam.safe(me.name)
+    let first = if me.name.is_empty() { "?" } else { std.text.upper(me.name[0..std.text.decode_char(me.name, 0).len]) }
+    let menu = ""
+    if open {
+        let rows = ""
+        for app in all { if !app.settings.is_empty() && roam.may(me.role, app.settings) { rows.push("<a href=\"#${roam.safe(app.at)}\" key=\"${roam.safe(app.name)}\">${sign_of(app)}<span class=\"name\">${roam.safe(named(app))}</span></a>") } }
+        menu = "<dialog class=\"pop\" at-press=\"end\" on-close=\"close\" aria-label=\"$name\"><header class=\"phone-only\"><span class=\"initial\">${roam.safe(first)}</span><span class=\"name\">$name</span></header><div class=\"list\">$rows${roam.slot("person.menu", "", "null")}</div></dialog>"
+    }
+    "<button class=\"quiet person\" on-click=\"open\" aria-haspopup=\"menu\" aria-label=\"$name: people and settings\"><span class=\"wide-only\">$name</span><span class=\"initial phone-only\">${roam.safe(first)}</span></button>$menu"
+}
+
+/// A phone's bar at its foot, for going quickly between what matters: Home at its end, then the apps, by their icons alone.
+fn dock(place: roam.Place, all: [roam.App]) -> str {
+    let list = ""
+    let home = ""
+    let count: u64 = 0
+    for app in all {
+        if !app.settings.is_empty() { continue }
+        count += 1
+        let now = is_now(place, app.name)
+        let look = " key=\"${roam.safe(app.name)}\" aria-label=\"${roam.safe(named(app))}\"${if now { " aria-current=\"page\"" } else { "" }}"
+        // Pressed again, the chats show their list.
+        let tab = if now && app.name == "chats" { "<button on-click=\"list\"$look>${sign_of(app)}</button>" } else { "<a href=\"#${roam.safe(if app.name == "home" { "" } else { app.at })}\"$look>${sign_of(app)}</a>" }
+        if app.name == "home" { home = tab } else { list.push(tab) }
+    }
+    "<nav class=\"dock\" aria-label=\"Go to\" style=\"--places: $count\">$home<div keep-current>$list</div></nav>"
 }
 
 /// What is open next to the chat. A plugin adds one with a link in `side.tabs` and a part in `side.NAME`.
 fn side(place: roam.Place) -> str {
-    "<header><div class=\"tabs\">${roam.slot("side.tabs", "", "null")}</div><a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</a></header><div class=\"pane\">${roam.slot("side.${place.view}", place.at, "null")}</div>"
+    let chat = roam.link(roam.Place { at: place.at.clone() })
+    "<header><div class=\"tabs\"><a class=\"narrow-only\" href=\"$chat\">Chat</a>${roam.slot("side.tabs", "", "null")}</div><a class=\"button quiet sign\" href=\"$chat\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</a></header><div class=\"pane\">${roam.slot("side.${place.view}", place.at, "null")}</div>"
 }
 
 /// What went wrong with something a part asked for and didn't show itself.
@@ -43,6 +220,15 @@ fn problem(text: str) -> str {
     if text.is_empty() { return "" }
     "<div class=\"problem\" role=\"alert\"><p>${roam.safe(text)}</p><button class=\"quiet\" on-click=\"close\">Close</button></div>"
 }
+
+/// What a press just did, for a moment, with the way back.
+fn done(d: roam.Done) -> str {
+    if d.said.is_empty() { return "" }
+    "<div class=\"done-place\"><output class=\"done\"><span>${roam.safe(d.said)}</span>${if d.undo { "<button on-click=\"undo\">${roam.icon(roam.icons.UNDO)}Undo</button>" } else { "" }}</output></div>"
+}
+
+/// Pi's mark, a pixel \u{3c0} in its three colors.
+const MARK: str = "<svg class=\"icon pi-mark\" viewBox=\"0 0 4 4\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path fill=\"#e48a7a\" d=\"M0 0h3v2h-1v-1h-2z\"/><path fill=\"#4f8eb3\" d=\"M0 1h1v1h1v1h-1v1h-1z\"/><path fill=\"#eab65d\" d=\"M3 2h1v2h-1z\"/></svg>"
 
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

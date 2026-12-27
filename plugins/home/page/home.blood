@@ -1,0 +1,211 @@
+/// Home, and where a chat begins. Home is the message box and, under it, what is there for the person: what needs them, what is at work, what comes up,
+/// and what was touched last. What is empty isn't there.
+///
+/// Another plugin adds rows with a part in the slot `home.rows` that draws nothing and answers `gives`: a list of `Row`. Home alone decides their order and look.
+namespace home.page
+
+/// What a plugin gives. `when` is `now` (it is at work), `next` (it comes up today) or `last` (it stands among what was last touched).
+/// `at` is when it was touched, or when it comes, in milliseconds. `icon` is from `roam.icons`, and `to` its address, from `roam.link`.
+@derive(std.Json)
+struct Row { pub id: str, pub name: str, pub line: str = "", pub when: str = "last", pub at: i64 = 0, pub icon: str = "", pub to: str = "", pub from: str = "" }
+
+@derive(std.Json)
+struct Look { pub all: bool = false }
+
+/// Where a new chat works. `step` is what the menu for it shows: where, folder, or nothing.
+@derive(std.Json)
+struct Where { pub at: str = "", pub cwd: str = "", pub on: str = "", pub step: str = "" }
+
+/// What the message box gets when there is no chat yet.
+@derive(std.Json)
+struct Start { pub project: str = "", pub cwd: str = "", pub on: str = "" }
+
+@derive(std.Json)
+struct Box { pub start: Start }
+
+@derive(std.Json)
+struct Computer { pub id: str, pub name: str }
+
+@derive(std.Json)
+struct Computers { pub computers: Vec<Computer> = [] }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "home", slot: "home", reads: ["sessions", "me", "minute", "offset", "parts/home.rows"] },
+        roam.Part { name: "start", slot: "start", reads: ["me", "sessions", "computers@1/list"] },
+        // What a chat is at. Each is asked for by itself, so a row changes its words and nothing around it.
+        roam.Part { name: "working", slot: "home.working" },
+        roam.Part { name: "needs", slot: "home.needs" },
+        roam.Part { name: "aurora", slot: "start.behind" },
+        roam.Part { name: "missing", slot: "view-missing", reads: ["apps"] },
+    ] } }
+    let me = roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }
+    match a.part {
+        "home" => {
+            if a.what == "happened" { return roam.state(Look { all: true }) }
+            let sessions = roam.data<Vec<roam.Session>>(a, "sessions") ?? return roam.Answer {}
+            roam.Answer { html: home(sessions, roam.data<Vec<Row>>(a, "parts/home.rows") ?? [], me.projects, roam.data<i64>(a, "minute") ?? 0, roam.data<i64>(a, "offset") ?? 0, (roam.from<Look>(a.state) ?? Look {}).all) }
+        }
+        "start" => {
+            let w = roam.from<Where>(a.state) ?? Where {}
+            // The address can name the project. "New chat" names none, and Home gives nothing.
+            let fixed = roam.from<str>(a.given) ?? ""
+            if a.what == "happened" { return picked(a.happened, w) }
+            let none = (roam.data<Vec<roam.Session>>(a, "sessions") ?? []).is_empty()
+            let behind = if a.given.is_null() { "" } else { roam.slot("start.behind", "", "null") }
+            roam.Answer { html: start(w, me, fixed, (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers, none || !a.given.is_null()).replace("<div class=\"start\">", "<div class=\"start\">$behind") }
+        }
+        // Nothing yet is thinking.
+        "working" => roam.Answer { html: said(roam.from<str>(a.given), "Thinking") }
+        "aurora" => roam.Answer { html: aurora() }
+        "missing" => roam.Answer { html: "<p class=\"note center\">There is no app with that name</p>" }
+        _ => roam.Answer { html: said(roam.from<str>(a.given), "") }
+    }
+}
+
+fn said(text: Option<str>, empty: str) -> str {
+    let words = text ?? return ""
+    roam.safe(if words.is_empty() { empty } else { words })
+}
+
+/// One row of the list, whatever it is of.
+struct Entry { key: str, kind: str, at: i64, html: str }
+
+const FEW: u64 = 5
+const SAME: u64 = 3
+/// So many say what they are at. Each asks for it again and again.
+const SAYING: u64 = 6
+const MOST: u64 = 200
+
+fn entry(key: str, to: str, session: bool, sign: str, name: str, line: str, place: str, time: str) -> str {
+    let k = roam.safe(key)
+    "<li key=\"$k\"><a href=\"${roam.safe(to)}\">$sign<span class=\"words\"><span class=\"name\"${if session { " flies=\"$k/name\"" } else { "" }}>${roam.safe(name)}</span>${if line.is_empty() { "" } else { "<span class=\"at\">$line</span>" }}</span><span class=\"meta\">${if place.is_empty() || place == name { "" } else { "<span class=\"where\">${roam.safe(place)}</span>" }}<span class=\"time\">$time</span></span></a></li>"
+}
+
+fn home(sessions: [roam.Session], given: [Row], projects: [roam.Project], now: i64, offset: i64, all: bool) -> str {
+    let needs: Vec<Entry> = []
+    let working: Vec<Entry> = []
+    let next: Vec<Entry> = []
+    let last: Vec<Entry> = []
+    let saying: u64 = 0
+    let sorted = sessions.to_vec()
+    sorted.sort_by({ a, b => b.touched.cmp(a.touched) })
+    for s in sorted {
+        let mood = roam.mood(s)
+        let place = ""
+        for p in projects { if p.id == s.project { place = p.name.clone() } }
+        let line = ""
+        if mood != "asleep" && saying < SAYING {
+            saying += 1
+            line = roam.slot_from(if mood == "working" { "home.working" } else { "home.needs" }, s.id, "doing/${s.id}")
+        }
+        let sign = roam.creature(s.id, mood, 24).replace("<span class=\"tile\"", "<span class=\"tile\" flies=\"${roam.safe(s.id)}\"")
+        let one = Entry { key: s.id.clone(), kind: "chat", at: s.touched, html: entry(s.id, roam.link(roam.Place { at: s.id.clone() }), true, sign, s.title, line, place, roam.ago(s.touched, now)) }
+        if mood == "working" { working.push(one) } else if mood == "asleep" { last.push(one) } else { needs.push(one) }
+    }
+    for r in given {
+        let sign = "<span class=\"tile sign-tile\">${roam.icon(if r.icon.is_empty() { roam.icons.APPS } else { r.icon })}</span>"
+        let time = if r.when != "next" { roam.ago(r.at, now) } else if r.at > now { roam.clock(r.at, offset) } else { "" }
+        let key = "${r.from}/${r.id}"
+        let one = Entry { key: key.clone(), kind: r.from.clone(), at: r.at, html: entry(key, r.to, false, sign, r.name, roam.safe(r.line), "", time) }
+        match r.when { "now" => working.push(one), "next" => next.push(one), _ => last.push(one) }
+    }
+    working.sort_by({ a, b => b.at.cmp(a.at) })
+    next.sort_by({ a, b => a.at.cmp(b.at) })
+    last.sort_by({ a, b => b.at.cmp(a.at) })
+    let shown = if all { last.slice(0, std.num.min(last.len(), MOST)) } else { few(last) }
+    let groups: Vec<(str, Vec<Entry>)> = [("Needs you", needs), ("Working", working), ("Next", next), ("Earlier", shown.clone())]
+    let there = 0u64
+    for (_n, rows) in groups { if !rows.is_empty() { there += 1 } }
+    let list = ""
+    for (name, rows) in groups {
+        if rows.is_empty() { continue }
+        // One group alone needs no name.
+        list.push("<section key=\"$name\">${if there == 1 { "" } else { "<h2>$name</h2>" }}<ul>")
+        for r in rows { list.push(r.html) }
+        list.push("</ul></section>")
+    }
+    let more = if shown.len() < last.len() && !all { "<button class=\"quiet more\" on-click=\"more\">Show more</button>" } else { "" }
+    "<div class=\"home${if there == 0 { " bare" } else { "" }}\">${roam.slot("start", "", "null")}<div class=\"going\" keep-still>$list$more</div></div>"
+}
+
+/// The first few, with at most three of one kind while there are others, so that a day of chats leaves room for the list of this morning.
+fn few(all: [Entry]) -> Vec<Entry> {
+    let kinds: std.Map<str, u64> = std.Map.new()
+    let kept: std.Map<str, bool> = std.Map.new()
+    for e in all {
+        let n = (kinds.lookup(e.kind) ?? 0) + 1
+        kinds.insert(e.kind.clone(), n)
+        if n <= SAME && kept.len() < FEW { kept.insert(e.key.clone(), true) }
+    }
+    for e in all { if kept.len() < FEW { kept.insert(e.key.clone(), true) } }
+    let out: Vec<Entry> = []
+    for e in all { if kept.contains(e.key) { out.push(e.clone()) } }
+    out
+}
+
+test "a few of the last, and room for more than one kind" {
+    let all: Vec<Entry> = []
+    for i in 0..6 { all.push(Entry { key: "c$i", kind: "chat", at: 0, html: "" }) }
+    all.push(Entry { key: "d", kind: "list", at: 0, html: "" })
+    all.push(Entry { key: "e", kind: "list", at: 0, html: "" })
+    let names: Vec<str> = []
+    for e in few(all) { names.push(e.key.clone()) }
+    assert std.text.join(names, " ") == "c0 c1 c2 d e"
+    assert few(all[0..6]).len() == 5 && few(all[0..2]).len() == 2
+}
+
+// ---- Where a chat begins
+
+fn picked(h: roam.Happened, w: Where) -> roam.Answer {
+    let step = match h.name { "where" => "where", "folder" => "folder", _ => "" }
+    if h.name == "at" { return roam.state(Where { at: h.value.clone() }) }
+    if h.name == "work" { return roam.state(Where { at: w.at.clone(), cwd: (h.fields.lookup("cwd") ?? "").trim().clone(), on: h.fields.lookup("on") ?? "" }) }
+    roam.state(Where { at: w.at.clone(), cwd: w.cwd.clone(), on: w.on.clone(), step: step.clone() })
+}
+
+fn start(w: Where, me: roam.Me, fixed: str, computers: [Computer], greets: bool) -> str {
+    let at = if fixed.is_empty() { w.at.clone() } else { fixed.clone() }
+    let project = ""
+    let may: Vec<roam.Project> = []
+    for p in me.projects {
+        if roam.may(p.role, "editor") { may.push(p.clone()) }
+        if p.id == at { project = p.name.clone() }
+    }
+    may.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    // Someone who was let into a project only can begin nowhere else.
+    let anywhere = roam.may(me.role, "editor")
+    if !anywhere && project.is_empty() && !may.is_empty() {
+        at = may[0].id.clone()
+        project = may[0].name.clone()
+    }
+    if !anywhere && may.is_empty() { return "" }
+    let on = ""
+    for c in computers { if c.id == w.on { on = c.name.clone() } }
+    let folder = if w.cwd.is_empty() && on.is_empty() { "" } else { "${if w.cwd.is_empty() { "the home folder" } else { w.cwd.clone() }}${if on.is_empty() { "" } else { " at $on" }}" }
+    let words = if !project.is_empty() { "Work on <b>${roam.safe(project)}</b>${if folder.is_empty() { "" } else { " in <b>${roam.safe(folder)}</b>" }}" } else if folder.is_empty() { "Work <b>without a project</b>" } else { "Work in <b>${roam.safe(folder)}</b>" }
+    let menu = match w.step {
+        "where" => {
+            let rows = ""
+            if fixed.is_empty() {
+                if anywhere { rows.push(choice("at", "", roam.icons.CHAT_BUBBLE, "Without a project", at.is_empty())) }
+                for p in may { rows.push(choice("at", p.id, roam.icons.FOLDER, p.name, p.id == at)) }
+            }
+            rows.push(choice("folder", "", roam.icons.FOLDER_OPEN, "In another folder…", false))
+            "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"Where it works\"><header class=\"phone-only\">Where it works</header><div class=\"list card\">$rows</div></dialog>"
+        }
+        "folder" => {
+            let far = ""
+            for c in computers { far.push("<option value=\"${roam.safe(c.id)}\"${if c.id == w.on { " selected" } else { "" }}>${roam.safe(c.name)}</option>") }
+            if !far.is_empty() { far = "<select name=\"on\" aria-label=\"Computer\"><option value=\"\">This computer</option>$far</select>" }
+            "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"Folder to work in\"><header>Folder to work in</header><form on-submit=\"work\"><input name=\"cwd\" aria-label=\"Folder\" placeholder=\"Your home folder\" value=\"${roam.safe(w.cwd)}\" autocapitalize=\"none\" autocomplete=\"off\" autofocus>$far<button class=\"primary ends\">Work here</button></form></dialog>"
+        }
+        _ => ""
+    }
+    "<div class=\"start\"><h1${if greets { "" } else { " class=\"heard\"" }}>What do you want to do?</h1><button class=\"quiet where-to\" on-click=\"where\" aria-haspopup=\"menu\"><span>$words</span>${roam.icon(roam.icons.KEYBOARD_ARROW_DOWN)}</button>$menu${roam.slot("composer", "start", roam.json(Box { start: Start { project: at, cwd: w.cwd.clone(), on: w.on.clone() } }).encode())}</div>"
+}
+
+fn choice(name: str, value: str, icon: str, words: str, now: bool) -> str { "<button on-click=\"$name\" data-value=\"${roam.safe(value)}\" key=\"$name${roam.safe(value)}\"${if now { " aria-current=\"true\"" } else { "" }}>${roam.icon(icon)}<span class=\"name\">${roam.safe(words)}</span>${if now { roam.icon(roam.icons.CHECK) } else { "" }}</button>" }
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

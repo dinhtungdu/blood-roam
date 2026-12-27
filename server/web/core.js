@@ -42,6 +42,23 @@ function follow(el, name, value) {
   if (name === "checked") el.checked = value !== null
 }
 
+// When something was, on the person's own clock: "14:05", "Yesterday 14:05", "Monday 14:05", "3 Dec, 14:05".
+function when(ms) {
+  const at = new Date(ms)
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((day(new Date()) - day(at)) / 86_400_000)
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+  if (days <= 0) return time
+  if (days === 1) return `Yesterday ${time}`
+  if (days < 7) return `${at.toLocaleDateString([], { weekday: "long" })} ${time}`
+  const year = at.getFullYear() === new Date().getFullYear() ? undefined : "numeric"
+  return `${at.toLocaleDateString([], { day: "numeric", month: "short", year })}, ${time}`
+}
+
+const PRESSED = "a, button, input, textarea, select, label, summary"
+const phone = matchMedia("(width < 48rem)")
+const still = matchMedia("(prefers-reduced-motion: reduce)")
+
 // What tells an element apart from its neighbors. A slot is known by its name too.
 const keyOf = (n) => n.id || (n.nodeName === "ROAM-SLOT" ? `${n.getAttribute("name")}:${n.getAttribute("key")}` : n.getAttribute?.("key")) || ""
 
@@ -68,9 +85,10 @@ function morph(old, next) {
     }
     if (o.nodeName !== "ROAM-SLOT") morph(o, n)
     // Whether a box or dialog is open is the person's choice once it is there.
-    const kept = (name) => name === "open" && (o.nodeName === "DETAILS" || o.nodeName === "DIALOG")
+    const kept = (name) => (name === "open" && (o.nodeName === "DETAILS" || o.nodeName === "DIALOG")) || (name === "style" && o.hasAttribute("at-press"))
     for (const { name } of [...o.attributes]) {
-      if (n.hasAttribute(name) || kept(name)) continue
+      // `data-now-` is what the core itself says of an element.
+      if (n.hasAttribute(name) || kept(name) || name.startsWith("data-now-")) continue
       o.removeAttribute(name)
       follow(o, name, null)
     }
@@ -93,13 +111,15 @@ const DEEPEST = 60 // boxes inside each other. More than this means a part draws
 // `need(name)` is asked once for data that a part reads and the page doesn't have yet.
 // `report(plugin, error)` tells the server what broke, so the agent can read it.
 // `older(version, name, value)` turns something Roam gives into what it was in an older version, and `newer` what an older plugin asks into today's.
-export function createPage(root, { call, need, report, saved, version: today, older, newer }) {
+// `atEnd()` is told when the person is at the end of what they read.
+export function createPage(root, { call, need, report, saved, version: today, older, newer, atEnd }) {
   const plugins = new Map() // name -> { ask, version, parts, knows }
   const states = new Map(saved) // place of a part -> its state. It outlives the part's code.
   const data = {}
   const asked = new Set()
   let slots = new Map() // name of a slot -> its parts in order
   let byName = new Map() // "plugin/part" -> the part
+  let views = [] // what the parts in the slots "view.NAME" say of themselves
 
   // Leaves out the parts another plugin replaces. A replacement stands where the replaced part did.
   function arrange() {
@@ -109,7 +129,26 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     const place = (p) => byName.get(p.replaces) ?? p
     const kept = all.filter((p) => !replaced.has(p.full)).sort((a, b) => place(a).order - place(b).order || (a.full < b.full ? -1 : 1))
     slots = Map.groupBy(kept, (p) => place(p).slot)
+    // So a part can tell whether anything draws a slot it would make.
+    data.slots = [...slots.keys()].sort()
+    views = kept.filter((p) => place(p).slot.startsWith("view.")).map((p) => ({ name: place(p).slot.slice(5), title: p.title ?? "", icon: p.icon ?? "", settings: p.settings ?? "" }))
   }
+
+  // "parts/SLOT" is what the parts in a place give, which nobody draws there: a list with the `gives` of each, in their order.
+  // It is worked out again when something they read changes.
+  function gather(name) {
+    const got = []
+    for (const part of slots.get(name.slice(6)) ?? []) {
+      try {
+        const { gives } = plugins.get(part.plugin).ask({ part: part.name, given: null, data: reading(part), state: null, what: "draw" })
+        if (gives != null) got.push(...[gives].flat().map((one) => ({ ...one, from: part.plugin })))
+      } catch (error) {
+        report(part.plugin, error)
+      }
+    }
+    return got
+  }
+  const gathered = () => [...asked].filter((name) => name.startsWith("parts/"))
 
   // "part:plugin/part" is that very part, also when it is replaced.
   function partsIn(names) {
@@ -121,7 +160,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   }
 
   // Another plugin can be a newer version by now, so whoever uses it says which one it was made for: "notes@1/list".
-  const OWN_DATA = ["roam", "item", "access"]
+  const OWN_DATA = ["roam", "item", "access", "parts", "doing"]
   function unversioned(plugin, name) {
     const [who, method] = name.split("/")
     return method && who !== plugin && !who.includes("@") && !OWN_DATA.includes(who) ? `${plugin} has to say which version of ${who} it was made for, as in "${who}@1/${method}"` : ""
@@ -130,7 +169,18 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   function want(name) {
     if (name in data || asked.has(name)) return
     asked.add(name)
-    need(name)
+    if (name.startsWith("parts/")) data[name] = gather(name)
+    else need(name)
+  }
+
+  // The data a part reads, as far as the page has it.
+  function reading(part) {
+    for (const name of part.reads ?? []) {
+      const why = unversioned(part.plugin, name)
+      if (why) throw new Error(why)
+      want(name)
+    }
+    return Object.fromEntries((part.reads ?? []).filter((name) => name in data).map((name) => [name, as(part, name, data[name])]))
   }
 
   function givenTo(box) {
@@ -154,19 +204,14 @@ export function createPage(root, { call, need, report, saved, version: today, ol
 
 
   function question(part, box, rest) {
-    for (const name of part.reads ?? []) {
-      const why = unversioned(box.entry.plugin, name)
-      if (why) throw new Error(why)
-      want(name)
-    }
-    const known = (part.reads ?? []).filter((name) => name in data)
+    const known = reading(part)
     const slot = box.parentNode
     const given = as(part, slot.getAttribute("from") ?? `given/${slot.getAttribute("name")}`, box.given)
     box.told = given === box.given ? null : JSON.stringify(given)
-    return { part: part.name, given, data: Object.fromEntries(known.map((name) => [name, as(part, name, data[name])])), state: states.get(box.place) ?? null, ...rest }
+    return { part: part.name, given, data: known, state: states.get(box.place) ?? null, ...rest }
   }
 
-  function draw(box) {
+  function draw(box, now = true) {
     const next = document.createElement("template")
     try {
       box.given = givenTo(box)
@@ -177,6 +222,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       next.content.firstChild.textContent = `${box.entry.full} crashed. The rest of the page still works.`
     }
     for (const el of next.content.querySelectorAll("textarea[value]")) el.value = el.getAttribute("value")
+    if (!now && holdsStill(box, next.content)) return
+    for (const el of next.content.querySelectorAll("time[at]")) el.textContent = when(Number(el.getAttribute("at")))
     morph(box, next.content)
     for (const slot of box.querySelectorAll("roam-slot")) if (slot.closest("roam-part") === box) fill(slot)
   }
@@ -207,6 +254,170 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
   }
 
+  // ---- A list with `keep-still` stays as it is while a person points at it or scrolls. What comes, goes or changes places meanwhile
+  // is drawn a moment after they left off, so nobody presses the row that has just come under their finger.
+  const REST = 1200
+  const LATE = 350 // who presses this soon after rows changed places meant what stood there before
+  const late = new Set() // the parts to draw then
+  let busy = -REST
+  let resting
+  const rowsOf = (list) => [...list.querySelectorAll("[key]")].map((row) => row.getAttribute("key"))
+  function holdsStill(box, next) {
+    const list = box.querySelector("[keep-still]")
+    if (!list) return false
+    const [stood, rows] = [rowsOf(list), rowsOf(next)]
+    if (stood.every((key, i) => rows[i] === key)) return false
+    if (performance.now() - busy < REST) return late.add(box)
+    list.moved = { from: stood, at: performance.now() }
+    return false
+  }
+  function pointsAt({ target }) {
+    if (!root.querySelector("[keep-still]") || !(target.closest?.("[keep-still]") || target.querySelector?.("[keep-still]"))) return
+    busy = performance.now()
+    clearTimeout(resting)
+    resting = setTimeout(() => {
+      busy = -REST
+      for (const box of late) if (box.isConnected) draw(box)
+      late.clear()
+      settle()
+    }, REST)
+  }
+  for (const kind of ["pointermove", "pointerdown", "scroll"]) root.addEventListener(kind, pointsAt, { capture: true, passive: true })
+  let wrong = false
+  root.addEventListener("pointerdown", ({ target }) => {
+    const { from, at } = target.closest?.("[keep-still]")?.moved ?? {}
+    const key = target.closest?.("[key]")?.getAttribute("key")
+    wrong = Boolean(from) && performance.now() - at < LATE && from.indexOf(key) !== rowsOf(target.closest("[keep-still]")).indexOf(key)
+  }, true)
+
+  // ---- What lies over the page: a dialog, and an element with `on-back`, such as a list that slid in. Each is a step of the browser's Back,
+  // so Back closes it before it leaves the page.
+  let steps = 0
+  let leaving = false // this page itself goes back, and nobody pressed anything
+  let after = null // where to go once it did
+  const layers = () => [...root.querySelectorAll("dialog[open], [on-back]")]
+  function shut(layer) {
+    if (layer.nodeName === "DIALOG") layer.close()
+    else happened(layer.closest("roam-part"), { name: layer.getAttribute("on-back") })
+  }
+  function countLayers() {
+    if (leaving) return
+    const open = layers().length
+    if (open > steps) {
+      history.pushState({ over: open }, "")
+      steps = open
+    } else if (open < steps) {
+      leaving = true
+      history.go(open - steps)
+      steps = open
+    }
+  }
+  addEventListener("popstate", () => {
+    if (leaving) {
+      leaving = false
+      const to = after
+      after = null
+      return to === null ? countLayers() : go(to)
+    }
+    if (!steps) return
+    steps--
+    const top = layers().at(-1)
+    if (top) shut(top)
+  })
+  // Going somewhere from a layer closes it, and the new place takes the place of its step.
+  function go(to) {
+    if (leaving) return void (after = to)
+    const open = layers()
+    const here = decodeURI(location.hash.slice(1)) === decodeURI(to)
+    if (!steps) return void (location.hash = to)
+    if (!here) steps = 0
+    for (const layer of open) shut(layer)
+    if (!here) location.replace(`#${to}`)
+  }
+  root.addEventListener("close", () => setTimeout(countLayers), true)
+  root.addEventListener("click", (event) => {
+    if (wrong) {
+      wrong = false
+      event.stopImmediatePropagation()
+      return event.preventDefault()
+    }
+    const { target } = event
+    // Beside a dialog is on its backdrop, which is the dialog itself for the browser.
+    if (target.nodeName === "DIALOG" && target.open) {
+      const { left, right, top, bottom } = target.getBoundingClientRect()
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) target.close()
+    }
+    const link = target.closest("a[href^='#']")
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || !steps) return
+    event.preventDefault()
+    go(link.getAttribute("href").slice(1))
+  }, true)
+
+  // ---- A dialog with `at-press` is a menu at what was pressed last. A phone shows it as a sheet, by its style.
+  let pressed = { left: 0, right: 0, top: 0, bottom: 0 }
+  for (const kind of ["click", "contextmenu"]) root.addEventListener(kind, (event) => {
+    const el = event.target.closest("a, button")
+    if (event.target.closest("dialog") || !el) return
+    const { clientX: x, clientY: y } = event
+    pressed = kind === "click" ? el.getBoundingClientRect() : { left: x, right: x, top: y, bottom: y }
+  }, true)
+  function toPress(dialog) {
+    const { width, height } = dialog.getBoundingClientRect()
+    const GAP = 6
+    const start = dialog.getAttribute("at-press") === "end" ? pressed.right - width : pressed.left
+    const top = pressed.bottom + GAP + height > innerHeight - GAP ? Math.max(GAP, pressed.top - GAP - height) : pressed.bottom + GAP
+    dialog.style.setProperty("--left", `${Math.max(GAP, Math.min(start, innerWidth - width - GAP))}px`)
+    dialog.style.setProperty("--top", `${top}px`)
+  }
+
+  root.addEventListener("keydown", (event) => {
+    const el = event.key === "Escape" && !event.isComposing && event.target.closest("[on-escape]")
+    if (!el) return
+    event.preventDefault()
+    happened(el.closest("roam-part"), { name: el.getAttribute("on-escape") })
+  })
+
+  // ---- A letter with Cmd or Ctrl presses the element with it as its `shortcut`: "mod+j", "mod+shift+j".
+  addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
+    const el = root.querySelector(`[shortcut="mod+${event.shiftKey ? "shift+" : ""}${CSS.escape(event.key.toLowerCase())}"]`)
+    if (!el) return
+    event.preventDefault()
+    el.click()
+  })
+
+  // ---- An element with `flies` is one thing on two places, such as a session's creature on Home and in the bar: it goes from where it stood on
+  // the page before to where it stands now. What moves is a copy over the page, so nothing waits for it.
+  const standing = () => new Map([...root.querySelectorAll("[flies]")].filter((el) => el.checkVisibility()).map((el) => [el.getAttribute("flies"), { box: el.getBoundingClientRect(), size: Number.parseFloat(getComputedStyle(el).fontSize) }]))
+  function fly(before) {
+    if (still.matches) return
+    for (const el of root.querySelectorAll("[flies]")) {
+      const from = before.get(el.getAttribute("flies"))
+      if (!from || !el.checkVisibility()) continue
+      const to = el.getBoundingClientRect()
+      const seen = (box) => box.width > 0 && box.bottom > 0 && box.top < innerHeight
+      if (!seen(from.box) || !seen(to)) continue
+      const look = getComputedStyle(el)
+      const copy = el.cloneNode(true)
+      copy.removeAttribute("flies")
+      // Words change their size, and a picture its width.
+      const scale = el.hasAttribute("style") ? from.box.width / to.width : from.size / Number.parseFloat(look.fontSize)
+      Object.assign(copy.style, { position: "fixed", zIndex: 50, left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px`, margin: 0, font: look.font, letterSpacing: look.letterSpacing, color: look.color, transformOrigin: "0 50%", pointerEvents: "none" })
+      copy.setAttribute("aria-hidden", "true")
+      document.body.append(copy)
+      el.style.opacity = 0
+      const y = from.box.top + from.box.height / 2 - to.top - to.height / 2
+      const moving = copy.animate([{ transform: `translate(${from.box.left - to.left}px, ${y}px) scale(${scale})` }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(0.35, 0, 0.1, 1)" })
+      const end = () => {
+        copy.remove()
+        el.style.removeProperty("opacity")
+      }
+      moving.onfinish = end
+      moving.oncancel = end
+      setTimeout(end, 600) // a page that isn't drawn ends no animation
+    }
+  }
+
   const boxes = () => [...root.querySelectorAll("roam-part")]
 
   // The item of the chat that is to be shown, until it was. It is marked for a moment.
@@ -229,15 +440,44 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       let around = dialog.parentElement
       while (getComputedStyle(around).display === "contents") around = around.parentElement
       if (around.checkVisibility() !== dialog.open) dialog.open ? dialog.close() : dialog.showModal()
+      if (dialog.open && dialog.hasAttribute("at-press") && !phone.matches) toPress(dialog)
     }
-    for (const el of root.querySelectorAll("[keep-end]")) if (!el.away) el.scrollTop = el.scrollHeight
+    countLayers()
+    for (const el of root.querySelectorAll("[keep-end]")) {
+      if (!el.kept) {
+        el.kept = new ResizeObserver(() => hold(el))
+        el.kept.observe(el)
+        if (el.firstElementChild) el.kept.observe(el.firstElementChild, { box: "border-box" })
+      }
+      // Also now: what came and what went can be as high as each other, and nothing tells of that.
+      hold(el)
+    }
+    for (const el of root.querySelectorAll("[on-seen]")) {
+      if (el.watched) continue
+      el.watched = true
+      const box = el.closest("roam-part")
+      const seen = new IntersectionObserver(([one]) => {
+        if (!el.isConnected || !one.isIntersecting) return
+        seen.disconnect()
+        happened(box, { name: el.getAttribute("on-seen") })
+      }, { root: el.closest("[keep-end]"), rootMargin: "600px" })
+      seen.observe(el)
+    }
+    for (const el of root.querySelectorAll("[high-as]")) {
+      if (el.measured) continue
+      el.measured = new ResizeObserver(() => document.documentElement.style.setProperty(el.getAttribute("high-as"), `${el.offsetHeight}px`))
+      el.measured.observe(el)
+    }
+    showEnds()
     // Once, when it comes. On a phone that would only bring up the keyboard.
     // The open tab stays in sight when there are more than fit.
-    for (const tabs of root.querySelectorAll(".tabs")) {
+    for (const tabs of root.querySelectorAll(".tabs, [keep-current]")) {
       const open = tabs.querySelector("[aria-current]")
       if (open && tabs.shown !== open) open.scrollIntoView({ block: "nearest", inline: "nearest" })
       tabs.shown = open
     }
+    // What rests has no use for the cursor, and a phone's keyboard goes with it.
+    if (document.activeElement?.closest("[at-rest]")) document.activeElement.blur()
     for (const list of root.querySelectorAll("[picks]")) if (!list.querySelector("[aria-selected]")) mark(list, 0)
     for (const el of root.querySelectorAll("[autofocus]")) {
       if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
@@ -265,12 +505,93 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       happened(box, { name: el.getAttribute("on-size"), value: size })
     }
   })
+
+  // What scrolls with `keep-end` holds everything in its first element. At its end it stays there while it grows.
+  // Further up, what the person reads stays where it is, whatever comes, goes or gets longer over it. Safari before 27 does not do that by itself.
+  const NEAR = 80 // this close to the end counts as being there
+  const leftOf = (el) => el.scrollHeight - el.scrollTop - el.clientHeight
+  const toEnd = (el) => {
+    el.scrollTop = el.scrollHeight
+    el.last = el.scrollTop
+  }
+  // Rows can be in slots, which have no box of their own.
+  function* rowsIn(el) {
+    for (const one of el.children) {
+      if (one.nodeName === "ROAM-SLOT" || one.nodeName === "ROAM-PART") yield* rowsIn(one)
+      else yield one
+    }
+  }
+  const topIn = (el, row) => row.getBoundingClientRect().top - el.getBoundingClientRect().top
+  // The first rows in sight. More than one, because one of them may go.
+  function read(el) {
+    el.rows = []
+    if (!el.away || !el.firstElementChild) return
+    const from = el.getBoundingClientRect().top
+    for (const row of rowsIn(el.firstElementChild)) {
+      const box = row.getBoundingClientRect()
+      if (box.height && box.bottom > from) el.rows.push({ row, top: box.top - from })
+      if (el.rows.length === 4) break
+    }
+  }
+  // Runs after the page was laid out and before it is painted, so nobody sees it move.
+  function hold(el) {
+    // What was just pressed stays under the finger, also at the end.
+    const pressed = el.pressed && performance.now() - el.pressed.at < 400 && el.pressed.row.isConnected ? el.pressed : null
+    if (!el.away && !pressed) toEnd(el)
+    // An iPhone stops a list that still runs when it is moved, so it is left alone meanwhile.
+    else if (pressed || performance.now() - (el.moved ?? 0) > 120) {
+      const kept = pressed ?? el.rows?.find(({ row }) => row.isConnected)
+      const off = kept ? topIn(el, kept.row) - kept.top : 0
+      if (Math.abs(off) > 1) el.scrollTop += off
+      el.away = leftOf(el) > NEAR
+      el.last = el.scrollTop
+    }
+    read(el)
+    showEnds()
+  }
+  // Before anything is drawn: someone may have scrolled, and the browser tells of it only later.
+  function catchUp() {
+    for (const el of root.querySelectorAll("[keep-end]")) {
+      if (!el.kept || Math.abs(el.scrollTop - el.last) <= 1) continue
+      el.away = leftOf(el) > NEAR
+      el.last = el.scrollTop
+      read(el)
+    }
+  }
   // Only scrolling up leaves the end. More below it, which may come before the browser tells of the last scroll, doesn't.
   root.addEventListener("scroll", ({ target: el }) => {
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 80) el.away = false
+    const was = el.away
+    if (leftOf(el) <= NEAR) el.away = false
     else if (el.scrollTop < el.last) el.away = true
     el.last = el.scrollTop
+    if (!el.kept) return
+    read(el)
+    if (was === el.away) return
+    showEnds()
+    if (!el.away) atEnd()
   }, true)
+  for (const kind of ["wheel", "touchmove"]) root.addEventListener(kind, ({ target }) => {
+    const el = target.closest("[keep-end]")
+    if (!el) return
+    el.moved = performance.now()
+    el.pressed = null
+  }, { capture: true, passive: true })
+  root.addEventListener("click", ({ target }) => {
+    const el = target.closest("[keep-end]")
+    const row = target.closest(PRESSED)
+    if (el && row && el.contains(row)) el.pressed = { row, top: topIn(el, row), at: performance.now() }
+  }, true)
+  // A button with `end-of`, the id of something with `keep-end`, goes to its end, and is marked `data-now-shown` while there is more below.
+  function showEnds() {
+    for (const button of root.querySelectorAll("[end-of]")) {
+      const away = Boolean(document.getElementById(button.getAttribute("end-of"))?.away)
+      if (button.hasAttribute("data-now-shown") !== away) button.toggleAttribute("data-now-shown", away)
+    }
+  }
+  root.addEventListener("click", ({ target }) => {
+    const el = document.getElementById(target.closest("[end-of]")?.getAttribute("end-of"))
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: still.matches ? "auto" : "smooth" })
+  })
   root.addEventListener("load", settle, true) // a picture gets its height late
   addEventListener("resize", settle)
 
@@ -282,6 +603,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       return report(box.entry.plugin, error)
     }
     if ("state" in answer) {
+      catchUp()
       states.set(box.place, answer.state)
       if (box.isConnected) draw(box)
       settle()
@@ -301,12 +623,52 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     const el = event.target.closest?.(`[on-${kind}]`)
     const box = el?.closest("roam-part")
     if (!box) return
-    if (kind === "submit") event.preventDefault()
+    if (kind === "click") {
+      // A link or button in something that can be pressed has its own press, and selecting words in it is none.
+      const own = event.target.closest(PRESSED)
+      if (own && own !== el && el.contains(own)) return
+      if (!el.matches(PRESSED) && !getSelection().isCollapsed) return
+    }
+    if (kind === "submit" || kind === "contextmenu") event.preventDefault()
     const fields = kind === "submit" ? Object.fromEntries([...new FormData(el)].filter(([, v]) => typeof v === "string")) : {}
     happened(box, { name: el.getAttribute(`on-${kind}`), value: el.getAttribute("data-value") ?? String(el.value ?? ""), fields })
   }
   // A dialog tells only itself that it closed, so that is caught on the way down.
-  for (const kind of ["click", "input", "change", "submit", "close"]) root.addEventListener(kind, (event) => heard(event, kind), kind === "close")
+  for (const kind of ["click", "contextmenu", "input", "change", "submit", "close", "focusout"]) root.addEventListener(kind, (event) => heard(event, kind), kind === "close")
+  root.addEventListener("focusin", (event) => heard(event, "focus"))
+  // A button with `focuses`, the id of a field, puts the cursor at the end of it. In the press itself and after the page was drawn,
+  // because an iPhone brings its keyboard only then.
+  // Which one is asked first, because the drawing can make another button of the one that was pressed.
+  let aim = ""
+  root.addEventListener("click", ({ target }) => (aim = target.closest("[focuses]")?.getAttribute("focuses") ?? ""), true)
+  root.addEventListener("click", () => {
+    const field = aim && document.getElementById(aim)
+    if (!field) return
+    field.focus({ preventScroll: true })
+    field.setSelectionRange?.(field.value.length, field.value.length)
+  })
+
+  // An element with `on-leave` is told when the person is done with it: "focus" went elsewhere, a "press" or a "scroll" beside it, or the "keyboard" was put down.
+  // Not while something it opened lies over it.
+  function left(how, by) {
+    for (const el of root.querySelectorAll("[on-leave]")) {
+      if (by && el.contains(by) || el.querySelector("dialog[open]")) continue
+      if (how === "press" && el.contains(document.activeElement)) document.activeElement.blur()
+      happened(el.closest("roam-part"), { name: el.getAttribute("on-leave"), value: how })
+    }
+  }
+  root.addEventListener("focusout", ({ target }) => {
+    const el = target.closest("[on-leave]")
+    if (el) setTimeout(() => document.hasFocus() && !el.contains(document.activeElement) && left("focus"))
+  })
+  root.addEventListener("click", ({ target }) => target.isConnected && !target.closest(`${PRESSED}, dialog`) && left("press", target))
+  let finger = null
+  root.addEventListener("touchstart", ({ touches }) => (finger = touches[0]), { passive: true })
+  root.addEventListener("touchmove", ({ target, touches }) => {
+    if (!finger || Math.abs(touches[0].clientY - finger.clientY) < 10) return
+    finger = null
+    left("scroll", target)
+  }, { passive: true })
   // A list with `picks` in a form is used from the form's text field: the arrows go through its buttons, Enter and Tab press the marked one,
   // and Escape hides it until the list is drawn again.
   function mark(list, at) {
@@ -334,7 +696,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     event.stopImmediatePropagation()
   })
   root.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends")) return
+    // Under a finger it is a new line, and Send is beside it.
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends") || matchMedia("(pointer: coarse)").matches) return
     event.preventDefault()
     event.target.form.requestSubmit()
   })
@@ -383,29 +746,82 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     if (event.target.closest("label")?.querySelector("[on-keys]") && !getSelection().isCollapsed) event.preventDefault()
   })
 
+  // A phone's keyboard, told to the whole page by `data-keyboard` on its root, so what stands at the foot can make way. It goes by what is seen of the page and
+  // not by which field has the focus, because a keyboard can be put down without that. `over` lies over the page, as on an iPhone, which pushes the page up itself.
+  // `beside` made the page shorter, as on Android.
+  if (window.visualViewport) {
+    const view = window.visualViewport
+    const touch = matchMedia("(pointer: coarse)")
+    const KEYBOARD = 150 // more than a browser's own bar, less than any keyboard
+    let width = 0
+    let tallest = 0
+    const measure = () => {
+      const wide = Math.round(view.width * view.scale)
+      const height = view.height * view.scale // a page that is zoomed in shows less of itself
+      if (wide !== width) tallest = 0
+      width = wide
+      tallest = Math.max(tallest, height, innerHeight)
+      const at = document.documentElement
+      const was = at.dataset.keyboard
+      const now = touch.matches && height < tallest - KEYBOARD ? (innerHeight < tallest - KEYBOARD ? "beside" : "over") : undefined
+      if (now === was) return
+      if (now) at.dataset.keyboard = now
+      else delete at.dataset.keyboard
+      if (was) left("keyboard")
+      // Safari pushes the page up only as far as the field needed where it stood, and without what made way it stands lower.
+      if (now === "over") setTimeout(() => {
+        const box = document.activeElement?.form ?? document.activeElement
+        if (box && box !== document.body && box.getBoundingClientRect().bottom > view.offsetTop + view.height + 1) box.scrollIntoView({ block: "end" })
+      }, 220)
+    }
+    measure()
+    view.addEventListener("resize", measure)
+  }
+
   // Takes a change to several pieces of data at once and draws each part that uses one of them, once.
   function setData(changes) {
+    catchUp()
+    const before = changes.place && JSON.stringify(changes.place) !== JSON.stringify(data.place) ? standing() : null
     Object.assign(data, changes)
+    for (const name of gathered()) if (slots.get(name.slice(6))?.some((part) => part.reads?.some((one) => one in changes))) data[name] = changes[name] = gather(name)
     for (const box of boxes()) {
-      if (box.isConnected && (box.parentNode.getAttribute("from") in changes || box.entry.reads?.some((name) => name in changes))) draw(box)
+      if (box.isConnected && (box.parentNode.getAttribute("from") in changes || box.entry.reads?.some((name) => name in changes))) draw(box, false)
     }
     settle()
+    if (before?.size) fly(before)
   }
 
   // Data with an argument is dropped once nothing on the page shows it, so a long visit doesn't keep every folder and file.
   function tidy() {
     const used = new Set([...root.querySelectorAll("roam-slot[from]")].map((slot) => slot.getAttribute("from")))
     for (const name of asked) {
-      if ((name.split("/").length < 3 && !name.startsWith("access/")) || used.has(name)) continue
+      if ((name.split("/").length < 3 && !/^(access|doing)\//.test(name)) || used.has(name)) continue
       asked.delete(name)
       delete data[name]
     }
   }
 
   return {
-    states,
+    // What is worth keeping over a reload: all but what only says that something lies over the page.
+    states() {
+      const over = new Set(layers().map((layer) => layer.closest("roam-part").place))
+      return [...states].filter(([place]) => !over.has(place))
+    },
+    views: () => views,
+    go,
+    // The states of parts that keep theirs for good.
+    kept: () => [...states].filter(([place]) => byName.get(place.split("/").slice(-2).join("/"))?.kept),
     tidy,
     setData,
+    // Whether the person sees the end of the element with this id, and going to it. What isn't on the page has no end to miss.
+    isAtEnd: (id) => !document.getElementById(id)?.away,
+    toEnd(id) {
+      const el = document.getElementById(id)
+      if (!el) return
+      el.away = false
+      toEnd(el)
+      showEnds()
+    },
     // Puts new code in: a list of { name, version, bytes }. Each must first draw every one of its parts that is on the page now.
     // When one can't, its old code stays.
     async swap(list) {
@@ -424,9 +840,13 @@ export function createPage(root, { call, need, report, saved, version: today, ol
           report(name, error)
         }
       }
+      const before = String(data.slots)
       arrange()
+      for (const name of gathered()) data[name] = gather(name)
       fill(root)
-      settle()
+      for (const box of boxes()) if (box.entry.reads?.some((name) => name.startsWith("parts/"))) draw(box)
+      if (String(data.slots) === before) settle()
+      else setData({ slots: data.slots })
     },
     remove(name) {
       plugins.delete(name)

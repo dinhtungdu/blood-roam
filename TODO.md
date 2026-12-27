@@ -27,6 +27,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] The agent can't open a view on the page, make a project, share, or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
 - [ ] Building an app from a plain request with a real cheap model, now that the starter is a counter
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
+- [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call
 

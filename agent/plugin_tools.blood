@@ -103,7 +103,7 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
             if !said.refuse.is_empty() { fail ToolFailed { message: said.refuse.clone() } }
             if said.wait is .Some(w) {
                 let out = waiting(w)
-                out.waits = .Some(Waits { until: w.until, state: w.state.clone(), gate: name.clone(), person: w.person })
+                out.waits = .Some(Waits { until: w.until, state: w.state.clone(), gate: name.clone(), person: w.person || w.ask.is_some(), ask: w.ask.clone() })
                 return out
             }
             if said.input is .Some(changed) {
@@ -116,7 +116,7 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
         ToolFailed { message } => Event { kind: "result", text: message.clone(), failed: true }
     }
     if out.waits is .Some(w) {
-        out.waits = .Some(Waits { until: w.until, state: w.state.clone(), input, person: w.person })
+        out.waits = .Some(Waits { until: w.until, state: w.state.clone(), input, person: w.person, ask: w.ask.clone() })
         return out
     }
     for name in added.after {

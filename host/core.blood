@@ -38,11 +38,19 @@ pub struct Choice { pub model: str = "", pub level: str = "" }
 @derive(std.Json, roam.Shape)
 struct ToStop { pub conversation: str }
 
+/// A person's answer to the question that a tool call asks.
+@derive(std.Json, roam.Shape)
+struct ToAnswer { pub conversation: str, pub call: str, pub value: std.json.Value }
+
 @derive(std.Json, roam.Shape)
 struct ToChoose { pub conversation: str, pub model: str, pub level: str }
 
 @derive(std.Json, roam.Shape)
-struct ToMake { pub cwd: str = "", pub project: str = "", pub on: str = "" }
+struct ToMake { pub cwd: str = "", pub project: str = "", pub on: str = "", pub text: str = "" }
+
+/// `undo` is the call that takes back what was done.
+@derive(std.Json, roam.Shape)
+struct ToTell { pub said: str, pub undo: Option<roam.Call> = Option.None }
 
 @derive(std.Json, roam.Shape)
 struct ToPart { pub part: str, pub name: str, pub value: str = "" }
@@ -60,7 +68,7 @@ fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Metho
 pub fn core() -> roam.About {
     let none = std.json.Value.Null
     let text = roam.shape<str>()
-    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }], methods: [
+    let out = roam.About { version: roam.VERSION, roam: roam.VERSION, events: [roam.Value { name: "settled", shape: roam.shape<ConversationNow>() }, roam.Value { name: "deleted", shape: text.clone() }], methods: [
         asks("check", roam.shape<Check>(), none.clone())
         asks("role", roam.shape<RoleOf>(), text.clone())
         asks("path", text.clone(), roam.shape<Vec<str>>())
@@ -72,6 +80,7 @@ pub fn core() -> roam.About {
         asks("choice", text.clone(), roam.shape<Choice>())
         asks("choose", roam.shape<ToChoose>(), none.clone())
         asks("begin", roam.shape<Begin>(), text.clone())
+        asks("change", roam.shape<Change>(), none.clone())
         asks("say", roam.shape<Say>(), none.clone())
         asks("signal", roam.shape<Signal>(), none.clone())
         asks("stop", text.clone(), none.clone())
@@ -81,6 +90,15 @@ pub fn core() -> roam.About {
         asks("page/session", none.clone(), roam.shape<roam.Session>())
         asks("page/items", none.clone(), roam.shape<Vec<roam.ItemLine>>())
         asks("page/item", text.clone(), roam.shape<roam.Item>())
+        asks("page/slots", none.clone(), roam.shape<Vec<str>>())
+        asks("page/archived", none.clone(), roam.shape<Vec<roam.Session>>())
+        asks("page/doing", text.clone(), text.clone())
+        asks("page/apps", none.clone(), roam.shape<Vec<roam.App>>())
+        asks("page/narrow", none.clone(), roam.shape<bool>())
+        asks("page/choice", none.clone(), roam.shape<Choice>())
+        asks("page/offset", none.clone(), roam.shape<i64>())
+        asks("page/minute", none.clone(), roam.shape<i64>())
+        asks("page/done", none.clone(), roam.shape<roam.Done>())
         asks("page/me", none.clone(), roam.shape<roam.Me>())
         asks("page/access", text.clone(), roam.shape<roam.Access>())
         asks("page/providers", none.clone(), roam.shape<Vec<roam.Provider>>())
@@ -89,8 +107,11 @@ pub fn core() -> roam.About {
         asks("page/now", none.clone(), roam.shape<roam.Now>())
         asks("page/roam/say", roam.shape<ToSay>(), none.clone())
         asks("page/roam/stop", roam.shape<ToStop>(), none.clone())
+        asks("page/roam/answer", roam.shape<ToAnswer>(), none.clone())
         asks("page/roam/new", roam.shape<ToMake>(), none.clone())
         asks("page/roam/choose", roam.shape<ToChoose>(), none.clone())
+        asks("page/roam/done", roam.shape<ToTell>(), none.clone())
+        asks("page/roam/undo", none.clone(), none.clone())
         asks("page/roam/part", roam.shape<ToPart>(), none.clone())
         asks("page/roam/go", std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"}},\"required\":[\"to\"]}") ?? none.clone(), none.clone())
         asks("page/roam/copy", roam.shape<Typed>(), none.clone())
@@ -152,13 +173,17 @@ fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.
             if b.from.kind != "agent" { b.from = c.by.clone() }
             std.json.encode(begin_for(root, b)?)
         }
+        "change" => {
+            change_in(root, given<Change>(c)?)?
+            "null"
+        }
         "say" => {
             let s = given<Say>(c)?
             let said = s.said.clone()
             if said.by.kind != "agent" { said.by = c.by.clone() }
             // A plugin's entries have its name in front, so no two mean the same one.
             if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail Refused { message: "the message is empty" } }
-            say_in(root, known(root, s.conversation)?.id, said)?
+            say_in(root, awake(root, s.conversation)?.id, said)?
             "null"
         }
         "signal" => {
@@ -242,6 +267,9 @@ pub fn conversation_now(id: str) -> ConversationNow needs { Reach } fails { Refu
 
 /// Starts a conversation with a first message, and answers its id. The agent in it begins within a second.
 pub fn begin_conversation(b: Begin) -> str needs { Reach } fails { Refused } { asked<str>("begin", std.json.encode(b))? }
+
+/// Renames, archives, moves, pins or deletes a session. It asks for no role, so check with `host.may` who wants it.
+pub fn change(c: Change) needs { Reach } fails { Refused } { let _ = of_roam("change", std.json.encode(c))? }
 
 /// Sends a message to a conversation, under this plugin's name. A busy agent reads it after the step it is on.
 pub fn say(conversation: str, text: str) needs { Reach } fails { Refused } { add(conversation, Said { text: text.clone() })? }

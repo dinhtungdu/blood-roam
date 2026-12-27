@@ -113,6 +113,13 @@ pub fn Book.reaches_out(b: Book, session: str) -> bool {
     false
 }
 
+/// Forgets a session that is gone: the roles in it, those of its agents, and its invites.
+pub fn Book.forget(mut b: Book, session: str) {
+    b.rows = b.rows.filter { r => r.at != session && r.who != "agent/$session" }
+    b.invites = b.invites.filter { i => i.at != session }
+    b.private = b.private.filter { p => p != session }
+}
+
 /// Signs a browser in, and answers what it must show from then on. Only its hash is kept.
 pub fn Book.sign_in(mut b: Book, person: str, label: str, secret: str, now: i64) -> str {
     let id = b.new_id()

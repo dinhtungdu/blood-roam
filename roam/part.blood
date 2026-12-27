@@ -16,6 +16,13 @@ pub struct Part {
     /// For data that depends on something, such as a folder, use `slot_from` with "plugin/method/ARGUMENT".
     /// The page draws the part again when that data changes.
     @std.Json(omit_empty: true) pub reads: Vec<str> = []
+    /// For a part in `view.NAME`: what the app is called in the bar, and its icon, such as `roam.icons.APPS`. Without a title it is its name.
+    /// With `settings` it isn't an app but one of the settings, for whoever has at least that role in all of Roam.
+    @std.Json(omit_empty: true) pub title: str = ""
+    @std.Json(omit_empty: true) pub icon: str = ""
+    @std.Json(omit_empty: true) pub settings: str = ""
+    /// Its state is kept in this browser for good, and not only as long as its tab is open. For how the person set something up.
+    pub kept: bool = false
 }
 
 /// Something the person did. `name` is what the element's `on-click`, `on-input` or `on-submit` says.
@@ -97,8 +104,27 @@ pub struct Add { pub to: str, pub value: std.json.Value }
 /// `text` says it to the person after the word "waiting", as in "for the build". `until` is the time in milliseconds at which it goes on, 0 for none.
 /// A signal or a message of the person wakes it earlier. `state` is what it wants to know then.
 /// `person` says that a person has to do something before it goes on. Lists then show that the session needs them.
+/// With `ask` the chat shows a card with the question and its answers, and what the person presses is the signal.
 @derive(std.Json, Shape)
-pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null, pub person: bool = false }
+pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null, pub person: bool = false, @std.Json(omit_empty: true) pub ask: Option<Question> = Option.None }
+
+/// What a person is asked. `about` is a sentence or two under the question. The first of the `answers` is the recommended one, and the card's main button.
+/// Who writes a message instead wakes the call too, with `message`.
+@derive(std.Json, Shape)
+pub struct Question { pub question: str, @std.Json(omit_empty: true) pub about: str = "", pub answers: Vec<Reply> = [] }
+
+/// One answer to press: the words on the button, half a line of why, and what the signal is. Without a `value` the signal is the words.
+@derive(std.Json, Shape)
+pub struct Reply { pub label: str, @std.Json(omit_empty: true) pub why: str = "", pub value: std.json.Value = std.json.Value.Null }
+
+/// What the signal is when this answer was pressed.
+pub fn Reply.signal(r: Reply) -> std.json.Value { if r.value.is_null() { json(r.label) } else { r.value.clone() } }
+
+/// The words of the answer that a signal stands for. None when it is none of them.
+pub fn Question.words_for(q: Question, value: std.json.Value) -> Option<str> {
+    for r in q.answers { if r.signal().encode() == value.encode() { return .Some(r.label.clone()) } }
+    .None
+}
 
 /// What a tool can answer with `host.answer` when it is more than text. `images` are files it put in the session's folder of pictures, which
 /// `host.images_dir` names, and the chat shows them. `usage` is what another model cost, as `ai.Usage`.
@@ -147,6 +173,8 @@ pub struct Answer {
     /// The new state. None keeps the old one.
     @std.Json(omit_empty: true) pub state: Option<std.json.Value> = Option.None
     @std.Json(omit_empty: true) pub calls: Vec<Call> = []
+    /// For a part in a place that nobody draws but another part reads as "parts/SLOT": what it gives there.
+    @std.Json(omit_empty: true) pub gives: Option<std.json.Value> = Option.None
     /// The version of these libraries, which `serve` writes in with the parts.
     pub roam: u64 = 0
 }

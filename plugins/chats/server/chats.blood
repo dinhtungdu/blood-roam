@@ -1,5 +1,6 @@
-/// The agent's way to other chats: it finds them, starts one, writes to it, reads its answer, stops it and picks its model, as a person does on the page.
-/// Its role decides, as for a person. A chat's own agents have none outside of it until someone gives them one under Share, and in their own chat they can pick the model.
+/// What is done with chats. The first half is the agent's way to other chats: it finds them, starts one, writes to it, reads its answer, stops it and picks its model.
+/// The second half is what a chat's menu does, for people and agents alike: rename, move, archive and delete.
+/// The role decides, of an agent as of a person. A chat's own agents have none outside of it until someone gives them one under Share, and in their own chat they can pick the model.
 namespace chats.server
 
 @derive(std.Json, roam.Shape)
@@ -37,6 +38,24 @@ struct Choose {
     /// How much it thinks. Without it, as much as now. A level the model lacks becomes the nearest one.
     @roam.Shape(one_of: "off,minimal,low,medium,high,xhigh,max") pub level: str = ""
 }
+
+@derive(std.Json, roam.Shape)
+struct Rename {
+    /// The chat's id.
+    pub at: str
+    pub name: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Move {
+    /// The chat's id.
+    pub at: str
+    /// Where it goes: "roam", or "project/ID".
+    pub to: str
+}
+
+@derive(std.Json, roam.Shape)
+struct Pin { pub at: str, pub on: bool }
 
 /// `how` is new, working, waiting, done, failed or stopped, and `text` its last answer, or what went wrong.
 @derive(std.Json, roam.Shape)
@@ -85,6 +104,66 @@ fn make(c: host.Call, d: Make) -> str needs { host.Reach, std.sys.Env, std.sys.P
     host.session(made)?.id.clone()
 }
 
+/// Whether who asks may take a chat away from where it is: an editor of the place around it, or a person who manages the chat itself, such as whoever made it.
+/// A chat's agents are editors of the chat, which isn't enough.
+fn may_take(c: host.Call, session: str) -> bool needs { host.Reach } fails { host.Refused } {
+    let around = host.path_of(session)?.get_cloned(1) ?? "roam"
+    host.may(c, around, "editor") || c.by.kind == "person" && host.may(c, session, "admin")
+}
+
+fn need_take(c: host.Call, session: str) needs { host.Reach } fails { host.Refused } {
+    if may_take(c, session)? { return }
+    fail no(if c.by.kind == "agent" { "The agents of this chat need the role editor in the place that chat is in. A person can give it to them under Share." } else { "Your role in the place that chat is in doesn't allow that." })
+}
+
+fn to(what: str, session: str, value: str) -> host.Change { host.Change { session: session.clone(), what: what.clone(), value: value.clone() } }
+
+/// What a chat's menu does.
+fn change(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    match c.method {
+        "rename" => {
+            let d = args<Rename>(c.input)?
+            host.change(to("rename", host.session(d.at)?.id, d.name))?
+            "\"renamed\""
+        }
+        "move" => {
+            let d = args<Move>(c.input)?
+            let s = host.session(d.at)?
+            need_take(c, s.id)?
+            if d.to != "roam" && !d.to.starts_with("project/") { fail no("`to` is \"roam\" or \"project/ID\", as `chats__list` names them.") }
+            if !host.may(c, d.to, "editor") { fail no("Only an editor of the place it goes to can move a chat there.") }
+            host.change(to("move", s.id, if d.to == "roam" { "" } else { d.to["project/".len()..d.to.len()].clone() }))?
+            "\"moved\""
+        }
+        "archive" => {
+            let s = host.session(args<Which>(c.input)?.at)?
+            // Its own agent finishes its answer first.
+            let own = c.by.kind == "agent" && s.id == c.session
+            if !own { need_take(c, s.id)? }
+            host.change(to(if own { "archive" } else { "freeze" }, s.id, ""))?
+            if own { "\"archived. Your answer still ends as usual, and nobody can write here until it is restored\"" } else { "\"archived\"" }
+        }
+        "restore" => {
+            let s = host.session(args<Which>(c.input)?.at)?
+            need_take(c, s.id)?
+            host.change(to("restore", s.id, ""))?
+            "\"restored\""
+        }
+        "delete" => {
+            let s = host.session(args<Which>(c.input)?.at)?
+            if c.by.kind == "agent" && s.id == c.session { fail no("An agent can't delete its own chat.") }
+            need_take(c, s.id)?
+            host.change(to("delete", s.id, ""))?
+            "\"deleted\""
+        }
+        _ => {
+            let d = args<Pin>(c.input)?
+            host.change(to(if d.on { "pin" } else { "unpin" }, host.session(d.at)?.id, c.by.id))?
+            "null"
+        }
+    }
+}
+
 fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
     match c.method {
         "list" => std.json.encode(host.reached(c)?)
@@ -120,14 +199,13 @@ fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process 
             host.choose(at, now)?
             std.json.encode("${now.model}, thinking ${now.level}, from the next request on")
         }
-        _ => fail no("there is no ${c.method}")
+        _ => change(c)?
     }
 }
 
 /// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.
 layer Chats(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Process } {
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.session.is_empty() { fail no("only an agent can use this") }
         try { provide { std.sys.Env.Fixed(env.clone()) } { answer(c)? } } catch {
             host.Refused { message } => fail no(message)
         }
@@ -138,12 +216,18 @@ layer Chats(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Proces
 
 fn about() -> roam.About {
     roam.About { version: 1, methods: [
-        roam.Method { name: "list", answers: roam.shape<host.Reached>(), agents: "viewer", safe: true, tool: "The chats and projects that you have a role in, the newest first." }
+        roam.Method { name: "list", answers: roam.shape<host.Reached>(), agents: "viewer", safe: true, tool: "The chats and projects that you have a role in, the newest first, and the chats in the archive." }
         roam.Method { name: "make", takes: roam.shape<Make>(), answers: roam.shape<str>(), agents: "editor", at: "input", tool: "Start a new chat with an agent of its own, and get its id. You need the role editor where it goes." }
         roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Write to the agent of another chat." }
         roam.Method { name: "read", takes: roam.shape<Which>(), answers: roam.shape<Now>(), agents: "viewer", at: "input", safe: true, tool: "How another chat is doing, and its last answer." }
         roam.Method { name: "stop", takes: roam.shape<Which>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Stop the agent of another chat." }
         roam.Method { name: "choose", takes: roam.shape<Choose>(), answers: roam.shape<str>(), agents: "editor", safe: true, tool: "Change the model of this chat or another one, and how much it thinks." }
+        roam.Method { name: "rename", takes: roam.shape<Rename>(), answers: roam.shape<str>(), people: "editor", agents: "editor", at: "input", safe: true, tool: "Give a chat another name, this one or another." }
+        roam.Method { name: "move", takes: roam.shape<Move>(), answers: roam.shape<str>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "Move a chat to a project, or out of one. Its folder stays." }
+        roam.Method { name: "archive", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "Put a chat away: it leaves the lists and its agents rest until it is restored. For this chat only when a person asked for it." }
+        roam.Method { name: "restore", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "Take a chat out of the archive. Its agents go on where they were." }
+        roam.Method { name: "delete", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "viewer", agents: "viewer", at: "input", tool: "Delete a chat for good, with its files in Roam. Only when a person asked for exactly that. To put one away, archive it." }
+        roam.Method { name: "pin", takes: roam.shape<Pin>(), people: "viewer", at: "input", safe: true, people_only: "each person's pins are their own" }
     ] }
 }
 
