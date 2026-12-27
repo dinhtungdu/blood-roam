@@ -514,8 +514,8 @@ fn about() -> roam.About {
     let wrote = roam.shape<Wrote>()
     let none = std.json.Value.Null
     let frames = "it is what a widget's own frame uses"
-    roam.About { version: 1, tools: "Widgets: HTML that you make for a person, such as a chart, a form, a checklist, a game or a small tool, shown next to the chat. What people do in it is shared live with you, and it can send you values. Look up how before you make one.", how: HOW.clone(), hooks: ["prompt"], kinds: [
-        roam.Kind { name: "widget", icon: roam.icons.SHAPES, takes: roam.shape<Begin>(), tool: "Make a widget: one HTML document that runs in a frame of its own, in `input.html`. Answers its id. The person doesn't see it before you call widgets__show with that id." }
+    roam.About { version: 1, tools: "Widgets: HTML that you make for a person, such as a chart, a form, a checklist, a game or a small tool, shown next to the chat. What people do in it is shared live with you, and it can send you values. `await describeNamespace(\"widgets\")` says how: read it before you make one.", how: HOW.clone(), hooks: ["prompt"], kinds: [
+        roam.Kind { name: "widget", icon: roam.icons.SHAPES, takes: roam.shape<Begin>(), tool: "Make a widget: one HTML document that runs in a frame of its own, in `input.html`. Answers its id. The person doesn't see it before you call widgets__show with that id. Two things only work through `pi` in its script. What people tick, add or choose is kept and shared with everyone and you by `pi.state`: draw in `pi.state.watch((state) => ...)`, change with `pi.state.change((draft) => { ... })`. What a form collects reaches you as a message by `await pi.send(value)` when it is sent, so end your turn and wait for it. `await describeNamespace(\"widgets\")` has an example and the look: read it before your first one." }
     ], methods: [
         tool("read", roam.shape<OneVersion>(), roam.shape<Read>(), "viewer", true, "Read the HTML of a widget. Every version is kept.")
         tool("write", roam.shape<Write>(), wrote.clone(), "participant", false, "Write a widget anew, as its next version. Its state stays.")

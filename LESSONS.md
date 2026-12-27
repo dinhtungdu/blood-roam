@@ -133,6 +133,7 @@ Use what works on both, and don't ask which system it is.
 - Results of tool calls go back in the order of the calls.
 - A plugin can change the tools in the middle of a chat. Newer Claude models then refuse their old thinking, unless the request asks to drop it. `ai/anthropic.blood` does.
 - An agent that runs without the server waits 15 seconds for plugins with hooks. `test/agent.sh` writes `run/NAME.failed` for each of them to skip that.
+- A cheap model often makes something before it reads how. What it can't guess has to stand in the tool's own words: with `pi.state` and `pi.send` only in the longer guide, Claude Haiku made a list that nobody shared and a form that told nobody.
 - An example in a tool's words is taken as advice. `tools` of a subagent named "read" as its example, and Claude Haiku then gave each helper only that, for a task that needed `bash`.
 - For the same reason the words of `codemode` name a time limit without a number. With one, every script would get it, also one that asks a person.
 - A cheap model copies what the guide says. When it got something wrong, the fix was nearly always a clearer line in `PLUGINS.md`.
