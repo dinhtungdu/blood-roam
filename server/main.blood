@@ -149,14 +149,30 @@ priv fn attached(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
     as_file(http.Response.bytes(200, bytes).with_content_type(if kind.is_empty() { "application/octet-stream" } else { kind.clone() }).with_header("Cache-Control", "private, max-age=31536000, immutable"), kind)
 }
 
+/// An iPhone's photo as a JPEG, because neither models nor most browsers can read HEIC. A Mac has `sips` for it. Where that isn't there, the photo stays as it came.
+priv fn readable(dir: str, file: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let end = std.path.extension(file) ?? ""
+    if std.text.lower(end) != "heic" && std.text.lower(end) != "heif" { return file.clone() }
+    let out = "${file[0..file.len() - end.len()]}jpg"
+    let cmd = std.sys.command("sips")
+    for a in ["-s", "format", "jpeg", "$dir/$file", "--out", "$dir/$out"] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let done = std.sys.Process.run_status(cmd) ?? return file.clone()
+    // It can fail and still say that all is well.
+    if !(done.status is std.sys.Exit.Code { code: 0 }) || !std.sys.Fs.exists("$dir/$out")? { return file.clone() }
+    std.sys.Fs.remove("$dir/$file")?
+    out
+}
+
 /// Keeps a file that someone attaches until its message is sent.
-priv fn take_upload(data: str, a: world.Asker, req: http.Request) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { host.Refused, std.sys.IoError, std.Malformed } {
+priv fn take_upload(data: str, a: world.Asker, req: http.Request) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError, std.Malformed } {
     let name = ""
     std.enc.push_percent_decode(mut name, req.param(0) ?? "")?
     let letters = ""
     std.enc.push_hex_in(mut letters, (std.sys.Random.bytes(4) catch { std.os.Errno { .. } => fail host.Refused { message: "the system gave no random numbers" } }).view_of(), 4, .Lower)
-    let file = host.upload(data, a.who.id, name, letters, req.body_bytes())?
-    http.Response.json(201, Uploaded { file: file.clone(), name: host.name_of_upload(file), size: req.body_bytes().len(), picture: !picture_kind(file).is_empty() })
+    let dir = host.uploads_dir(data, a.who.id)
+    let file = readable(dir, host.upload(data, a.who.id, name, letters, req.body_bytes())?)?
+    http.Response.json(201, Uploaded { file: file.clone(), name: host.name_of_upload(file), size: std.sys.Fs.stat("$dir/$file")?.len, picture: !picture_kind(file).is_empty() })
 }
 
 /// The log from byte `from` on. The page asks again whenever it hears the log grew, so it never misses an event.

@@ -6,7 +6,7 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Documents** that people and agents write together, the **command menu**, and **what goes into a message**: files, `@`, sending while it works. Each on a branch of its own. They share version 2 of what plugins get, which is frozen once it is in use
+- [ ] **Documents** that people and agents write together, on `work/documents`. They share version 2 of what plugins get, which is frozen once it is in use
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
@@ -23,7 +23,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
-- [ ] Files on a real iPhone: the + with the camera and the library, whether a photo comes as JPEG or HEIC (which no browser but Safari shows and no model reads), and holding Send
+- [ ] Files on a real iPhone: the + with the camera and the library, a photo in HEIC, which a Mac turns into a JPEG, and holding Send
 - [ ] A real model with an attached picture and a `<mention>`
 - [ ] A pane next to the chat asks plugins as the main conversation, so `@` and `/` in a subagent's box look in the folder of the chat
 - [ ] The bars, the list, the sheets and Back on a real iPhone. Only Chrome was tried. The lifted card under the app and the row in use needs Safari 26 to glide, and stands still before

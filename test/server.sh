@@ -67,6 +67,13 @@ upload() { me --data-binary "@$work/$1" "$url/api/uploads/$2"; }
 want "$(status -b "roam=$token" -H 'X-Roam: 1' -d x "$url/api/uploads/..%2Fx")" 400 "a name can't leave the folder"; want "$(status -b "roam=$token" -d x "$url/api/uploads/x")$(status -d x "$url/api/uploads/x")" 403401 "a file from another site, and from nobody"
 shot=$(upload shot.png shot.png | jq -r .file); notes=$(upload "näme b.txt" "n%C3%A4me%20b.txt" | jq -r .file); want "$notes" "-näme b.txt" "a file keeps its name"
 want "$(status -b "roam=$token" "$url/api/uploads/$shot")" 200 "a picture shows before it is sent"
+# An iPhone's photo becomes one that models can read, where there is something to do it with.
+if command -v sips > /dev/null; then
+  python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))' > "$work/dot.png"
+  sips -s format heic "$work/dot.png" --out "$work/dot.heic" > /dev/null 2>&1
+  want "$(upload dot.heic IMG_1.HEIC)" '"name":"IMG_1.jpg","size":' "a photo of an iPhone"; want "$(upload dot.heic IMG_1.HEIC)" '"picture":true' "is a picture"
+  echo hi > "$work/not-one"; want "$(upload not-one not-one.heic)" '"name":"not-one.heic"' "what isn't one stays as it is"
+fi
 head -c 27000000 /dev/zero > "$work/huge"; want "$(status -b "roam=$token" -H 'X-Roam: 1' -H 'Expect:' --data-binary "@$work/huge" "$url/api/uploads/huge")" 413 "one that is too large"; rm "$work/huge"
 send() { me -d "$1" $url/api/sessions/$id/say; }; request() { jq -c '.messages[-1].content' "$work/data/sessions/$id/1/request.json"; }
 send "$(jq -nc --arg a "$shot" --arg b "$notes" --arg p "$work" '{text:"",files:[$a,$b]}')"; rest

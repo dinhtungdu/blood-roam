@@ -113,7 +113,8 @@ want "$(last 3)" 'The time is up. It is now'
 want "$(last)" '"done"'
 say $'RUN {"name":"wait","input":{"seconds":900,"reason":"a"}}\nRUN {"name":"bash","input":{"command":"echo meanwhile"}}'
 bin/agent "$work" "$work"
-want "$(last)" 'meanwhile'
+# They run at the same time, so either can come first.
+want "$(last 2)" 'meanwhile'; want "$(last 2)" '"kind":"waiting"'
 say 'how is it going?'
 bin/agent "$work" "$work"
 want "$(last 3)" 'you were woken with 89'
