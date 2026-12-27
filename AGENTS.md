@@ -29,16 +29,19 @@ In `PORTING.md`, change the mark of the line, the state after the plugin's name,
 
 ## Build and test
 
-It needs Blood 0.0.22 and Linux. `LESSONS.md` says how to install them.
+It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` says how to install it.
 
     export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
+    blood pkg fetch                 # once in a new clone or worktree
     blood check --all-errors        # all errors at once
     blood test                      # unit tests
     blood lint 2>&1 | grep warning  # two old silent_catch warnings in server/main.blood are known
     ./build.sh --dev                # about a minute
     for t in agent server people computers prompt roam codemode; do test/$t.sh || break; done   # about 10 minutes
 
-The tests in `test/` use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs.
+The tests in `test/` use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Every run has ports and a data folder of its own, so tests of several worktrees can run at the same time.
+
+What runs in a shell must work on both systems: a Mac has Bash 3.2 and other options for `stat`, `sed -i`, `find` and `base64`. `LESSONS.md` has the list.
 
 To try it: `ROAM_DATA=/tmp/roam-try ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam 8801`. Use a cheap model. Before you call a feature for the agent done, let a real model use it once from a plain request. That found mistakes the tests did not.
 

@@ -128,7 +128,7 @@ fn uncommitted(at: At) -> Diff needs { std.sys.Fs, std.sys.Process } fails { hos
 fn print(at: At) -> str needs { std.sys.Fs, std.sys.Process } {
     let out = git(at, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) ?? ""
     let root = (git(at, ["rev-parse", "--show-toplevel"]) ?? "").trim().clone()
-    let far: Vec<str> = ["stat", "-c", "%s %y", "--"]
+    let far: Vec<str> = []
     for one in status(at) ?? [] {
         out.push(one)
         if at.on.is_some() {
@@ -137,12 +137,8 @@ fn print(at: At) -> str needs { std.sys.Fs, std.sys.Process } {
         }
         if one.len() > 3 { if (try std.sys.Fs.stat("$root/${one[3..one.len()]}")).ok() is .Some(s) { out.push(" ${s.len} ${s.modified.ns}\n") } }
     }
-    // Deleted files make it fail, and what it says of the others would be lost, so it can't.
-    if at.on is .Some(c) { if far.len() > 4 {
-        let words: Vec<str> = ["bash", "-c", "\"$$@\" 2>/dev/null; true", "roam"]
-        for w in far { words.push(w.clone()) }
-        out.push(host.run_there("../..", c, words, 15) ?? "")
-    } }
+    // Some can be deleted.
+    if at.on is .Some(c) { if !far.is_empty() { out.push(host.stat_there("../..", c, far, false, true) ?? "") } }
     out
 }
 

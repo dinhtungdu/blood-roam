@@ -159,11 +159,13 @@ fn apply(data: str, shipped: str) -> str needs { std.sys.Clock, std.sys.Fs, std.
     if !old.is_empty() { std.sys.Fs.write_atomic("$core/previous", std.bytes.of_str(old))? }
     std.sys.Fs.write_atomic("$core/live", std.bytes.of_str(version))?
     for d in std.sys.Fs.list(core)? { if d.name.byte(0) <= '9' && d.name != version && d.name != old { std.sys.Fs.remove_tree("$core/${d.name}")? } }
+    // The server says where its program is without links, and on a Mac /tmp and /var are links.
+    let place = std.path.resolve("$core/$version")?
     let until = now_ms() + START_MS + 15_000
     while now_ms() < until {
         let why = std.sys.Fs.read_text("$core/problem") ?? ""
         if !why.is_empty() { fail Refused { message: "it did not come up, so the version before it is back: $why" } }
-        if (std.sys.Fs.read_text("$data/run/server") ?? "").starts_with("$core/$version\n") { return "the new Roam is live, and open pages load it now" }
+        if (std.sys.Fs.read_text("$data/run/server") ?? "").starts_with("$place\n") { return "the new Roam is live, and open pages load it now" }
         std.sys.Clock.sleep(std.time.millis(100))
     }
     "it works, but Roam wasn't started with `roam`, so it only counts from the next start"

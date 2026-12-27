@@ -1,15 +1,27 @@
 # What we learned
 
-Things that cost time, and the reasons behind the design. All of it is about Blood 0.0.22, on Linux.
+Things that cost time, and the reasons behind the design. All of it is about Blood 0.0.22, on macOS and Linux.
 
 ## Set up a machine
 
-    sudo apt-get install -y clang lld curl git jq
+On a Mac with Apple Silicon and macOS 15 or newer, with [Homebrew](https://brew.sh):
+
+    xcode-select --install          # clang, git and python3, if they aren't there
+    brew install llvm lld
+
+On Linux:
+
+    sudo apt-get install -y clang lld curl git jq python3 openssh-server
+
+Then on both, the last line in the clone of this repo:
+
     git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood /tmp/src/b22
     sh /tmp/src/b22/tools/install/install.sh --version 0.0.22
     export PATH=$HOME/.blood/bin:$PATH
+    blood pkg fetch
 
 - Clone the tag. The code on Blood's `main` needs a newer compiler than the released one.
+- Blood finds Homebrew's `llvm` and `lld` by itself, also when Roam runs in the background with a short `PATH`.
 - Cloning this repo needs Git 2.29 or newer, because it uses SHA-256 commit IDs.
 - `~/.blood/default/share/skill/std.sig` has every signature of the standard library. Search it instead of guessing a name.
 - `/tmp/src/b22/docs/guide` and `pkg/*/README.md` are the best docs. `blood guide TOPIC` prints the guides.
@@ -56,6 +68,26 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
 - The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
 
+### macOS and Linux
+
+Use what works on both, and don't ask which system it is.
+
+| Only on Linux | On both |
+| --- | --- |
+| `setsid` | `detached` in `std.sys.SpawnOptions`. The program that starts it must end, or it stays behind as a dead process: that is what `agent start` is for |
+| `pkill -s`, `ps -o sid` | `getsid`, as in `host/sessions.blood`. A Mac's `ps` doesn't show the session |
+| `/proc/self/cwd` | `std.path.resolve(".")` |
+| `exec 9<> <(:)`, a pipe that stays open | `mkfifo`, open it with `9<>`, then remove it |
+| `stat -c`, `find -printf` | `host.stat_there`, and a loop in Bash as in `plugins/files/server` |
+| `base64 -w0` | `base64`, and take the line breaks out |
+| `sed -i`, `wc -l` without spaces, `pgrep -a` | the functions in `test/lib.sh` |
+
+- A Mac's Bash is 3.2. In `"$(ask "{\"a\":1,\"b\":2}")"` it takes the braces apart and sends two halves. `set +B` stops that. The test looked right and tested nothing.
+- `/tmp` and `/var` are links on a Mac, and a program gets its own path without them. Put both through `std.path.resolve` before you compare.
+- A socket's path has at most 103 letters on a Mac and 107 on Linux, and `ssh` adds 17 to its own. Start the program in the socket's folder and give it only the name. `mktemp -d` alone is 63 letters on a Mac.
+- On a Mac, the end that `shutdown_write` sends over a Unix socket is lost once in some ten thousand times, and the reader waits forever. A C program of 40 lines shows it on macOS 15. So a message says itself where it ends: ours are one line each.
+- `ps -o comm=` is the whole path on a Mac and at most 15 letters on Linux.
+
 ### WebAssembly
 
 - Name each export twice: `@export("part")` in the code and `symbols: ["part"]` in `package.blood`.
@@ -93,7 +125,8 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
-- The tests use the ports 8086, 8093 to 8096, 8098, 8793 to 8797, 2293 and 2294. A taken port looks like a broken model.
+- `test/lib.sh` gives each run free ports. Put `$port` in the name of a program that a test starts and looks for, as in `sleep 77.$port`. Otherwise it finds another run's, and stops it.
+- Wait for what should happen with `comes` or `soon` from `test/lib.sh`, not with `sleep 3`, because a busy computer is slower. Keep a `sleep` only to see that something does not happen, or happens in time.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.

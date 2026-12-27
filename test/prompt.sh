@@ -2,11 +2,11 @@
 # Tries what agents are told besides their tools: instructions, AGENTS.md files, skills and saved prompts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-port=8793
+. test/lib.sh
 work=$(mktemp -d)
-sed 's/:1"/:8086"/g' test/models.json > "$work/models.json"
-python3 test/model.py 8086 & model=$!
-export HOME=$work/home ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8086 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
+sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
+python3 test/model.py $model_port & model=$!
+export HOME=$work/home ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
 repo="$work/it's a repo"
 mkdir -p "$HOME/.config/pi/prompts" "$HOME/.agents/skills/tidy" "$repo/.git" "$repo/app/.pi/prompts" "$repo/.agents/skills/release" "$work/.agents/skills/outside"
 echo 'HOME-RULES' > "$HOME/.config/pi/AGENTS.md"
@@ -18,7 +18,7 @@ printf -- '---\ndescription: Review a file\nargument-hint: FILE\n---\nNEAR revie
 echo 'far review' > "$HOME/.config/pi/prompts/review.md"
 bin/server $port 2> "$work/err" & server=$!
 trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
-sleep 1.5
+up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")
 want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }
@@ -27,7 +27,8 @@ me() { curl -s -b "roam=$token" -H 'X-Roam: 1' "$@"; }
 ask() { me -H "X-Roam-At: ${3:-$id}" -d "$2" $url/api/ask/prompt/$1; }
 id=$(me -d "$(jq -nc --arg cwd "$repo/app" '{$cwd}')" $url/api/sessions | jq -r .id)
 other=$(me -d "$(jq -nc --arg cwd "$HOME" '{$cwd}')" $url/api/sessions | jq -r .id)
-say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/${2:-$id}/say; for _ in $(seq 40); do sleep 0.25; [ -e "$work/data/sessions/${2:-$id}/working" ] || return 0; done; echo "FAIL: no answer"; exit 1; }
+say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/${2:-$id}/say; rest "${2:-$id}"; }
+rest() { soon 60 [ ! -e "$work/data/sessions/$1/working" ]; [ ! -e "$work/data/sessions/$1/working" ] || { echo "FAIL: no answer"; exit 1; }; }
 sent() { cat "$work/data/sessions/${1:-$id}/request.json"; }
 system() { sent "${1:-$id}" | jq -r '.system | if type=="array" then map(.text)|join("") else . end'; }
 last() { sent | jq -r '.messages[-1].content | if type=="array" then map(.text // "")|join("") else . end'; }
@@ -70,7 +71,7 @@ ask use "{\"what\":\"template\",\"at\":\"$id\",\"on\":true}" > /dev/null
 link=$(me -d "{\"at\":\"$id\",\"role\":\"participant\",\"uses\":1}" $url/api/people/invite | jq -r .path); both=${link#*#}
 curl -s -c "$work/kim" -H 'X-Roam: 1' -d "{\"id\":\"${both%%.*}\",\"secret\":\"${both#*.}\",\"name\":\"Kim\"}" $url/api/join
 kim() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $id" -d "$2" $url/api/$1; }
-kim sessions/$id/say '{"text":"/review kims.txt"}'; sleep 2.5; want "$(last)" "NEAR review of kims.txt." "for someone who may only write"
+kim sessions/$id/say '{"text":"/review kims.txt"}'; rest "$id"; want "$(last)" "NEAR review of kims.txt." "for someone who may only write"
 me -d "{\"at\":\"$id\",\"who\":\"person/$(kim people/me '{}' | jq -r .id)\",\"role\":\"editor\"}" $url/api/people/role > /dev/null
 want "$(kim ask/prompt/write '{"at":"roam","text":"KIM"}')" "nothing here" "an editor of one chat can't change it for all"
 want "$(kim ask/prompt/write "{\"at\":\"$id\",\"text\":\"KIM\"}")" null "but can there"

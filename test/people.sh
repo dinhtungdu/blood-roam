@@ -3,14 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . test/lib.sh
-port=8795
 work=$(mktemp -d)
-sed 's/:1"/:8094"/g' test/models.json > "$work/models.json"
-python3 test/model.py 8094 & model=$!
-export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8094 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
+sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
+python3 test/model.py $model_port & model=$!
+export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
 trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
-sleep 1
+up $model_port; up $port
 url=http://127.0.0.1:$port
 want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }
 lacks() { [[ $1 != *"$2"* ]] || { echo "FAIL ($3): found $2 in: $1"; exit 1; }; }
@@ -51,7 +50,7 @@ kim=$(as kim POST /api/people/me '{}' | jq -r .id)
 role() { as owner POST /api/people/role "{\"at\":\"$1\",\"who\":\"person/$2\",\"role\":\"$3\"}"; }
 role "$one" "$kim" participant > /dev/null
 want "$(code kim POST "/api/sessions/$one/say" '{"text":"hello"}')" 204 "a participant writes"
-sleep 2; want "$(as kim GET "/api/sessions/$one/log/0")" '"by":"Kim"' "a message has its writer"
+comes 'as kim GET "/api/sessions/$one/log/0"' '"by":"Kim"' "a message has its writer"
 ask() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $1" -X POST -d "\"$work\"" $url/api/ask/files/list; }
 want "$(ask "$one")" "doesn't allow" "a participant has no files"
 want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d null $url/api/ask/prompt/here)" '"at":"roam","text":"","may":false' "but can use what a plugin has for them"

@@ -7,7 +7,7 @@ To work on it, start with [AGENTS.md](AGENTS.md). [PORTING.md](PORTING.md) has w
     ./build.sh
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
-It needs `clang` 16 or newer, `curl`, `git`, `ps`, `setsid` and `pkill`, so Linux only for now. For other computers it needs `ssh`, and they need Bash and the GNU tools. It prints a sign-in link.
+It runs on macOS 15 or newer on Apple Silicon, and on Linux. It needs `clang` 16 or newer, `wasm-ld`, `curl`, `git` and `ps`. On a Mac those are Apple's command line tools and `brew install llvm lld`. For other computers it needs `ssh`, and they need Bash, on Linux or macOS. It prints a sign-in link.
 The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh`, `test/computers.sh` (which needs `sshd`), `test/prompt.sh`, `test/codemode.sh` and `test/roam.sh` test the built programs without a key.
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
@@ -43,7 +43,7 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 100 | 38 | 235 | 7 |
+| Their features, with the base | 101 | 38 | 234 | 7 |
 | Studio's features | 0 | 1 | 39 | 0 |
 
 Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.

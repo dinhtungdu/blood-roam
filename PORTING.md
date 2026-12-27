@@ -6,14 +6,14 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 - Studio: `d5560c2` of [pi-roam-plugins](https://github.com/unreallucas/pi-roam-plugins), 2026-12-27.
 - Paths after "We:" are in this repo.
 - It was made by reading the code of both, not by using every feature side by side.
-- Ours is `dc3513f`. That was written on Linux. On a Mac it builds, but no agent starts there yet, because the server needs `setsid`. Another branch works on that.
+- Ours is `dc3513f`, with what made it run on a Mac. The tests in `test/` passed there.
 
 ## 1. Summary
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 100 | 38 | 235 | 7 |
+| Their features, with the base | 101 | 38 | 234 | 7 |
 | Studio's features | 0 | 1 | 39 | 0 |
 
 Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.
@@ -196,7 +196,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | E4 | Settings in files, and an admin's rules | missing | decide |
 
 - **E1.** Pi: a supervisor, and base changes need a restart. We: `roam` does the same, tries a new core with empty data first, and goes back by itself. Pi: `src/supervisor.ts`. We: `launch/main.blood`.
-- **E2.** Pi: a small daemon on the other computer. We: SSH commands, so nothing is put there. It needs Bash and GNU tools. Pi: `plugins/environments/keeper.ts`. We: `host/computers.blood`.
+- **E2.** Pi: a small daemon on the other computer. We: SSH commands, so nothing is put there. It needs Bash there, on Linux or macOS. Pi: `plugins/environments/keeper.ts`. We: `host/computers.blood`.
 - **E3.** Pi: an encrypted vault, a value for each thing. Only the server reads it, and a worker gets what one request needs. `plugins/secrets`. We: `keys.json`, which only the owner's account can read, and each agent reads it itself. `ai/keys.blood`.
 - **E4.** Pi: `pi.json` and others, read live, with locks an admin sets. `src/config/config-reader.ts`. We: four environment variables.
 
@@ -606,7 +606,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [ ] Put Roam's key there with the password
 - [ ] Change a computer. Here you remove it and add it again
 - [ ] Names from the SSH setup to pick from
-- [ ] A Mac as the other computer. Its `stat`, `find` and `base64` differ
+- [x] The other computer can be a Mac or run Linux
 
 ### pi.subagents · missing
 

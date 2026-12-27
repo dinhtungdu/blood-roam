@@ -26,7 +26,7 @@ const ROOT: str = "../.."
 
 /// Changes when the file does, or when something is added to or taken from the folder.
 fn print(on: Option<host.Computer>, path: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    if on is .Some(c) { return host.run_there(ROOT, c, ["stat", "-L", "-c", "%s %y", "--", path.clone()], 15) ?? "gone" }
+    if on is .Some(c) { return host.stat_there(ROOT, c, [path.clone()], true, false) ?? "gone" }
     let s = (try std.sys.Fs.stat(path)).ok() ?? return "gone"
     "${s.len} ${s.modified.ns}"
 }
@@ -55,16 +55,26 @@ fn sort(mut entries: Vec<Entry>) {
     entries.sort_by({ a, b => if a.dir != b.dir { b.dir.cmp(a.dir) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } })
 }
 
+/// Prints a letter for the kind, the size and the name of the first `$2` entries, with a zero byte after each, and then how many more there are.
+/// When one goes away meanwhile, the sizes are left out. The folder then changed, so the page asks again.
+const LIST: str = r#"
+cd -- "$1" && ls >/dev/null || exit 1
+shopt -s dotglob nullglob; all=(*); some=("${all[@]:0:$2}"); sizes=()
+[ ${#some[@]} = 0 ] || { how=(-f %z); stat -c %s / >/dev/null 2>&1 && how=(-c %s); sizes=($(stat "${how[@]}" -- "${some[@]}" 2>/dev/null)); }
+[ ${#sizes[@]} = ${#some[@]} ] || sizes=()
+for i in "${!some[@]}"; do kind=f; [ ! -d "${some[i]}" ] || kind=d; printf '%s\t%s\t%s\0' $kind "${sizes[i]:-0}" "${some[i]}"; done
+echo $((${#all[@]} - ${#some[@]}))
+"#
+
 /// The same for another computer.
 fn list_there(c: host.Computer, path: str) -> Folder needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    let said = host.run_there(ROOT, c, ["find", "$path/", "-mindepth", "1", "-maxdepth", "1", "-printf", "%Y\\t%s\\t%f\\0"], 30)?
+    let said = host.run_there(ROOT, c, ["bash", "-c", LIST.clone(), "roam", path.clone(), "$MOST_ENTRIES"], 30)?
     let entries: Vec<Entry> = []
     let more: u64 = 0
     for one in said.split("\0") {
         let p = one.split("\t")
-        if p.len() < 3 { continue }
-        if entries.len() >= MOST_ENTRIES {
-            more += 1
+        if p.len() < 3 {
+            more = std.num.parse_u64(one.trim()) ?? 0
             continue
         }
         // A name can have a tab in it.
@@ -75,7 +85,7 @@ fn list_there(c: host.Computer, path: str) -> Folder needs { std.sys.Fs, std.sys
 }
 
 fn read_there(c: host.Computer, path: str) -> File needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    let size = std.num.parse_u64(host.run_there(ROOT, c, ["stat", "-L", "-c", "%s", "--", path.clone()], 30)?.trim()) ?? 0
+    let size = std.num.parse_u64(host.stat_there(ROOT, c, [path.clone()], true, false)?.split(" ")[0]) ?? 0
     let out = File { path: path.clone(), size }
     if size > MOST_TEXT { return out }
     let bytes = host.read_there(ROOT, c, path)?

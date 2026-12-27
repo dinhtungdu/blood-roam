@@ -26,10 +26,11 @@ fn try_ask(socket: str, question: str, patience: i64, until: i64) -> Option<str>
     defer std.sys.Net.close_quiet(move fd)
     let taken = std.bytes.Bytes.new()
     if !(ready(fd, patience) ?? false) || (std.sys.Net.recv_upto(fd, mut taken, 1) ?? 0) == 0 { return .None }
-    std.sys.Net.send(fd, std.bytes.of_str(question))?
-    std.sys.Net.shutdown_write(fd)?
+    std.sys.Net.send(fd, std.bytes.of_str("$question\n"))?
+    // A plugin that was built before questions ended with a line break waits for this. Another may have answered and closed by now.
+    std.sys.Net.shutdown_write(fd) ?? ()
     let got = std.bytes.Bytes.new()
-    while got.len() < LONGEST {
+    while !is_whole(got) {
         if !ready(fd, until)? { fail Refused { message: "it did not answer in time" } }
         if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break }
     }
