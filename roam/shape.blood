@@ -1,0 +1,148 @@
+/// What a method takes and answers, as JSON Schema, made from the struct that holds it, so the two can't differ:
+/// `@derive(std.Json, roam.Shape)` on the struct, and `roam.shape<Line>()` where the shape is asked for.
+///
+/// A field with a default can be left out. The `///` above a field is told to the model.
+namespace roam
+
+/// `name` is for a field that `std.Json` renames, and `one_of` lists the only texts it can have, with commas between them.
+pub struct ShapeAttrs { pub name: str = "", pub one_of: str = "" }
+
+@deriver(roam.derive_shape, attrs: roam.ShapeAttrs, uses: [roam.no_fields, roam.add_field, roam.all_fields])
+pub trait Shape {
+    /// The schema as JSON text.
+    fn schema() -> str from {}
+}
+
+impl Shape for str { fn schema() -> str { "{\"type\":\"string\"}" } }
+impl Shape for bool { fn schema() -> str { "{\"type\":\"boolean\"}" } }
+impl Shape for u64 { fn schema() -> str { "{\"type\":\"integer\"}" } }
+impl Shape for i64 { fn schema() -> str { "{\"type\":\"integer\"}" } }
+impl Shape for f64 { fn schema() -> str { "{\"type\":\"number\"}" } }
+/// Any JSON.
+impl Shape for std.json.Value { fn schema() -> str { "{}" } }
+impl<T: Shape> Shape for Vec<T> { fn schema() -> str { "{\"type\":\"array\",\"items\":${Shape.schema<T>()}}" } }
+impl<T: Shape> Shape for Option<T> { fn schema() -> str { "{\"anyOf\":[${Shape.schema<T>()},{\"type\":\"null\"}]}" } }
+impl<T: Shape> Shape for std.Map<str, T> { fn schema() -> str { "{\"type\":\"object\",\"additionalProperties\":${Shape.schema<T>()}}" } }
+
+pub struct Fields { all: str = "", need: str = "" }
+
+pub fn no_fields() -> Fields { Fields {} }
+
+pub fn add_field<T: Shape>(move to: Fields, name: str, needed: bool, words: str, one_of: str) -> Fields {
+    let one = Shape.schema<T>()
+    // More about the field goes in front of the closing brace.
+    let more = ""
+    if !words.is_empty() { more.push(",\"description\":${std.json.encode(words)}") }
+    if !one_of.is_empty() { more.push(",\"enum\":${std.json.encode(one_of.split(","))}") }
+    if !more.is_empty() { one = "${one[0..one.len() - 1]}${if one == "{}" { more[1..more.len()].clone() } else { more.clone() }}}" }
+    let comma = if to.all.is_empty() { "" } else { "," }
+    to.all.push("$comma${std.json.encode(name)}:$one")
+    if needed { to.need.push("${if to.need.is_empty() { "" } else { "," }}${std.json.encode(name)}") }
+    to
+}
+
+pub fn all_fields(f: Fields) -> str { "{\"type\":\"object\",\"properties\":{${f.all}},\"required\":[${f.need}]}" }
+
+@budget(max_steps: 4000000)
+pub fn derive_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = match std.meta.def_info(s, s.target).shape {
+        std.meta.DefShape.Struct { linear: false, fields } => fields
+        _ => fail std.meta.Refused { field: "", reason: "roam.Shape is for a struct" }
+    }
+    let start = std.meta.declared_use(s, "roam.no_fields")?
+    let add = std.meta.declared_use(s, "roam.add_field")?
+    let end = std.meta.declared_use(s, "roam.all_fields")?
+    let b = std.meta.builder(s)
+    let all = std.meta.fn_call(mut b, start, [])
+    for f in fields {
+        let name = std.meta.attr_str(f.attrs, "name", f.name)?
+        let words = f.doc.trim().replace("\n", " ")
+        let args: Vec<std.meta.CallArg> = [std.meta.CallArg { convention: .Move, value: all }]
+        for e in [std.meta.str_lit(mut b, name), std.meta.bool_lit(mut b, f.default is .Required), std.meta.str_lit(mut b, words), std.meta.str_lit(mut b, std.meta.attr_str(f.attrs, "one_of", "")?)] { args.push(std.meta.read_arg(e)) }
+        all = std.meta.push_expr(mut b, .Call { callee: add, type_args: [f.ty], has_member: false, member: "", args })
+    }
+    let body = std.meta.fn_call(mut b, end, [std.meta.read_arg(all)])
+    std.meta.emit(b, [std.meta.ImplFn { name: "schema", overflow: .Default, body }])
+}
+
+pub fn shape<T: Shape>() -> std.json.Value { std.json.Value.parse(Shape.schema<T>()) ?? std.json.Value.Null }
+
+@derive(std.Json, Shape)
+struct TestInner { pub n: i64 }
+
+@derive(std.Json, Shape)
+struct TestLine {
+    /// What it says.
+    pub text: str
+    pub done: bool = false
+    @std.Json(rename: "type") @roam.Shape(name: "type", one_of: "a,b") pub kind: str = "a"
+    pub more: Vec<TestInner> = []
+}
+
+test "a struct says its own shape" {
+    assert shape<TestLine>().encode() == """
+{"type":"object","properties":{"text":{"type":"string","description":"What it says."},"done":{"type":"boolean"},"type":{"type":"string","enum":["a","b"]},"more":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}}},"required":["text"]}
+""".trim()
+}
+
+/// Says what about a value doesn't fit a shape, or nothing when it fits. A field that the shape doesn't name is fine.
+pub fn misfit(shape: std.json.Value, v: std.json.Value) -> str { wrong_at(shape, v, "") }
+
+priv fn wrong_at(shape: std.json.Value, v: std.json.Value, at: str) -> str {
+    let here = if at.is_empty() { "it" } else { "`$at`" }
+    if shape.get_view("anyOf") is .Some(all) {
+        let why = ""
+        for i in 0..all.len() {
+            why = wrong_at(all.at(i) ?? .Null, v, at)
+            if why.is_empty() { return "" }
+        }
+        return why
+    }
+    if shape.get_view("enum") is .Some(all) {
+        let found = false
+        for i in 0..all.len() { if (all.at(i) ?? .Null).encode() == v.encode() { found = true } }
+        if !found { return "$here must be one of ${all.encode()}" }
+    }
+    let kind = (shape.get("type") ?? .Null).as_str() ?? return ""
+    let fits = match kind {
+        "string" => v.is_str()
+        "boolean" => v.is_bool()
+        "number" => v.is_number()
+        "integer" => v.as_i64().is_some() || v.as_u64().is_some()
+        "array" => v.is_array()
+        "object" => v.is_object()
+        "null" => v.is_null()
+        _ => true
+    }
+    if !fits { return "$here must be ${if kind == "array" || kind == "object" || kind == "integer" { "an" } else { "a" }} $kind" }
+    if kind == "array" {
+        let items = shape.get("items") ?? return ""
+        for i in 0..v.len() {
+            let why = wrong_at(items, v.at(i) ?? .Null, "$at[$i]")
+            if !why.is_empty() { return why }
+        }
+    }
+    if v is .Object { keys, values } {
+        let inside = if at.is_empty() { "" } else { "$at." }
+        if shape.get_view("required") is .Some(all) { for i in 0..all.len() {
+            let name = (all.at(i) ?? .Null).as_str() ?? continue
+            if v.get_view(name).is_none() { return "`$inside$name` is missing" }
+        } }
+        let named = shape.get("properties") ?? .Null
+        let other = shape.get("additionalProperties") ?? .Null
+        for i in 0..keys.len() {
+            let one = named.get(keys.get(i)) ?? other.clone()
+            let why = wrong_at(one, values.get(i), "$inside${keys.get(i)}")
+            if !why.is_empty() { return why }
+        }
+    }
+    ""
+}
+
+test "what doesn't fit a shape is named" {
+    let s = shape<TestLine>()
+    let told: Vec<str> = []
+    for text in ["{\"text\":\"a\",\"x\":1}", "{}", "3", "{\"text\":1}", "{\"text\":\"a\",\"type\":\"c\"}", "{\"text\":\"a\",\"more\":[{\"n\":1},{\"n\":\"2\"}]}"] { told.push(misfit(s, std.json.Value.parse(text)?)) }
+    assert std.text.join(told, "; ") == "; `text` is missing; it must be an object; `text` must be a string; `type` must be one of [\"a\",\"b\"]; `more[1].n` must be an integer"
+    assert misfit(shape<Option<bool>>(), .Null) == "" && misfit(shape<std.Map<str, u64>>(), std.json.Value.parse("{\"a\":true}")?) == "`a` must be an integer"
+}

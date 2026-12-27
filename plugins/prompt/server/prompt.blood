@@ -7,19 +7,24 @@ namespace prompt.server
 struct Kept { pub at: str, pub text: str = "", pub off: Vec<str> = [] }
 
 /// A place of the chat on screen, from all of Roam down to the chat. `may` says whether the person can change it.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Spot { pub at: str, pub text: str = "", pub may: bool = false }
 
 /// What the page gets. `off` has, for agents, skill and template, the place where it is turned off, or nothing.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = [], pub off: std.Map<str, str> = std.Map.new(), pub problem: str = "" }
 
-@derive(std.Json)
-struct Write { pub at: str, pub text: str = "" }
+@derive(std.Json, roam.Shape)
+struct Write {
+    /// "roam" for all chats, "project/ID", or a chat's id.
+    pub at: str
+    /// All of the text. It replaces the one that is there.
+    pub text: str = ""
+}
 
-/// Turns something off in a place, or on again when `at` is empty.
-@derive(std.Json)
-struct Use { pub what: str, pub at: str = "" }
+/// Turns something off in a place, or on again.
+@derive(std.Json, roam.Shape)
+struct Use { @roam.Shape(one_of: "agents,skill,template") pub what: str, pub at: str, pub on: bool = false }
 
 const KINDS: [str; 3] = ["agents", "skill", "template"]
 
@@ -49,11 +54,8 @@ fn off_at(all: [Kept], places: Vec<str>, what: str) -> str {
     ""
 }
 
-/// Someone may change what holds in a place when they are an editor there. A command of the agent has no person.
-fn may(c: host.Call, at: str) -> bool {
-    if c.person.is_empty() { return true }
-    roam.may(if at == "roam" { c.role_in_all } else if at.starts_with("project/") { c.role_in_project } else { c.role }, "editor")
-}
+/// Whether who asks may change what holds in a place. Agents need more, as in Pi, because what stands there tells other agents what to do.
+fn may(c: host.Call, at: str) -> bool needs { std.sys.Fs } { host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
 
 /// The files that count where a call comes from.
 fn look_for(c: host.Call) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
@@ -83,7 +85,7 @@ fn here(all: [Kept], c: host.Call) -> Here needs { std.sys.Fs, std.sys.Process }
 fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
 /// What the agent reads before every answer. It is the same as long as nothing changed, so the model's cache keeps it.
-fn told(all: [Kept], places: Vec<str>, docs: [Doc]) -> str {
+fn told(all: [Kept], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
     let out = ""
     for at in places {
         let text = text_of(all, at)
@@ -99,12 +101,16 @@ fn told(all: [Kept], places: Vec<str>, docs: [Doc]) -> str {
     }
     if !files.is_empty() { out.push("Project-specific instructions and guidelines:\n$files\n") }
     if !skills.is_empty() { out.push("The following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n$skills</available_skills>\n\n") }
+    if may.is_empty() {
+        out.push("When the person wants something to hold from now on, in this chat or beyond it, say that they can write it under Instructions next to the chat. You can't write there yourself, unless they make this chat's agents admin there under Share.")
+        return out
+    }
     let where = ""
-    for at in places {
+    for at in may {
         let name = if at == "roam" { "all chats" } else if at.starts_with("project/") { "this project" } else { "this chat" }
         where.push("\n- \"$at\" for $name, ${if text_of(all, at).is_empty() { "where nothing is written yet" } else { "where the instructions above are the whole text now" }}")
     }
-    out.push("When the person wants something to hold from now on, keep it at once with `plugin ask prompt write '{\"at\":\"roam\",\"text\":\"...\"}'`. The text replaces the one in that place, so repeat what should stay. `at` is one of:$where")
+    out.push("When the person wants something to hold from now on, keep it at once with the tool `prompt__write`. The text replaces the one in that place, so repeat what should stay. `at` is one of:$where")
     out
 }
 
@@ -137,26 +143,16 @@ fn is_end(word: str, name: str) -> bool {
 }
 
 fn change(mut all: Vec<Kept>, c: host.Call) needs { std.sys.Fs } fails { host.Refused } {
-    let places = places(c.session)
     if c.method == "write" {
         let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that needs an at and a text") }
-        // The agent says its chat's id itself.
-        let known = places.contains(w.at) || c.person.is_empty() && (w.at.starts_with("project/") || !host.places_in(ROOT, w.at).is_empty())
-        if !known { fail no("there is no place ${w.at}") }
-        if !may(c, w.at) { fail no("You can't change the instructions there.") }
         if w.text.len() > 100_000 { fail no("That is too long. Put it in a file and name the file here.") }
         let i = place_of(mut all, w.at)
         all[i].text = w.text.trim().clone()
     } else {
         let u = std.json.decode<Use>(c.input) catch { std.json.Bad { .. } => fail no("that needs a what") }
-        if !KINDS.to_vec().contains(u.what) || !u.at.is_empty() && !places.contains(u.at) { fail no("there is nothing like that to turn off") }
-        let now = off_at(all, places, u.what)
-        if !now.is_empty() && !may(c, now) || !u.at.is_empty() && !may(c, u.at) { fail no("You can't change that there.") }
-        for k in mut all { if places.contains(k.at) && may(c, k.at) { k.off.retain { one => one != u.what } } }
-        if !u.at.is_empty() {
-            let i = place_of(mut all, u.at)
-            all[i].off.push(u.what.clone())
-        }
+        let i = place_of(mut all, u.at)
+        all[i].off.retain { one => one != u.what }
+        if !u.on { all[i].off.push(u.what.clone()) }
     }
     all.retain { k => !k.text.is_empty() || !k.off.is_empty() }
     host.save("places", all)?
@@ -191,7 +187,10 @@ layer Prompt: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
         }
         let all = kept.with { mut all => all.clone() }
         match c.method {
-            "prompt" => told(all, places(c.session), look_for(c)?)
+            "prompt" => {
+                let places = places(c.session)
+                told(all, places, look_for(c)?, places.filter { at => may(c, at) })
+            }
             "message" => {
                 let m = std.json.decode<roam.Message>(c.input) catch { std.json.Bad { .. } => fail no("that is not a message") }
                 // Most messages need nothing, and then nothing is looked for.
@@ -200,7 +199,7 @@ layer Prompt: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
             }
             "here" => {
                 let out = here(all, c)
-                if !c.person.is_empty() && !c.session.is_empty() {
+                if c.by.kind == "person" && !c.session.is_empty() {
                     let now = std.sys.Clock.wall().ns / 1_000_000
                     shown.with { mut s =>
                         s.retain { one => one.call.session != c.session && now - one.asked < FORGET_MS }
@@ -231,7 +230,13 @@ layer Prompt: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
     }
 }
 
-fn about() -> roam.About { roam.About { hooks: ["prompt", "message"] } }
+fn about() -> roam.About {
+    roam.About { hooks: ["prompt", "message"], methods: [
+        roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer" }
+        roam.Method { name: "write", takes: roam.shape<Write>(), people: "editor", agents: "admin", at: "input", tool: "Write the instructions that agents get in a place, from their next step on: in all chats, a project or one chat.", safe: true }
+        roam.Method { name: "use", takes: roam.shape<Use>(), people: "editor", at: "input" }
+    ] }
+}
 
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Prompt } { host.serve()? } }? }
@@ -240,9 +245,9 @@ pub fn main() fails { std.sys.IoError } {
 test "instructions add up from far to near, and what is off is left out" {
     let all: Vec<Kept> = [Kept { at: "1", text: "near" }, Kept { at: "roam", text: "far" }, Kept { at: "2", text: "other", off: ["skill"] }, Kept { at: "project/3", off: ["agents"] }]
     let docs: Vec<Doc> = [Doc { kind: "agents", from: "project", path: "/w/AGENTS.md", text: "RULES" }, Doc { kind: "skill", from: "home", path: "/s/SKILL.md", name: "a", about: "x < y", text: "STEPS" }, Doc { kind: "skill", from: "home", path: "/t/SKILL.md", name: "b", about: "hidden", asked_for: true, text: "MORE" }]
-    let got = told(all, ["roam", "1"], docs)
+    let got = told(all, ["roam", "1"], docs, [])
     assert (got.find("far") ?? 9999) < (got.find("near") ?? 0) && !got.contains("other") && got.contains("RULES") && got.contains("x &lt; y") && !got.contains("hidden") && !got.contains("STEPS")
-    assert !told(all, ["roam", "project/3", "1"], docs).contains("RULES") && !told(all, ["roam", "2"], docs).contains("available_skills")
+    assert !told(all, ["roam", "project/3", "1"], docs, []).contains("RULES") && !told(all, ["roam", "2"], docs, []).contains("available_skills")
     // A skill that is only used when it is named, and one at the end of a sentence.
     let said = filled(all, ["roam"], docs, "Use @b, then @a. Mail a@a.com, not @ab")
     assert said.starts_with("Use @b, then @a. Mail a@a.com, not @ab\n\n<skill name=\"b\"") && said.contains("MORE") && said.contains("STEPS")

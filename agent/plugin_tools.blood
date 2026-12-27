@@ -6,28 +6,38 @@ struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, p
 /// Tools that may run twice, because running them changes nothing.
 const SAFE: [str; 2] = ["read", "wait"]
 
+/// The agents of a session as the ones who ask. Those of a session that belongs to another one count as that one's.
+priv fn myself(s: Settings) -> roam.Who needs { std.sys.Env, std.sys.Fs } { roam.Who { kind: "agent", id: host.places_in(ai.data_dir(), s.session()).get_cloned(0) ?? "" } }
+
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
 priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
-    plugin.ask(ai.data_dir(), name, host.Call { method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
+    let got = plugin.ask(ai.data_dir(), name, host.Call { by: myself(s), method: method.clone(), input: input.clone(), cwd: s.cwd.clone(), session: s.session(), call: o.call.id.clone(), wake: o.wake.clone(), value: o.value.clone(), state: match o.waits { .Some(w) => w.state.encode(), .None => "null" } }, 600) catch {
         host.Refused { message } => fail ToolFailed { message: message.clone() }
     }
+    if got.ok { got.text.clone() } else { fail ToolFailed { message: got.text.clone() } }
 }
 
-/// All tools, Roam's own first. A plugin's tool with the name of another one takes its place.
+/// Whether the agent may use a tool at all. One whose place is in its input counts when there is any place where it may.
+priv fn may_use(m: roam.Method, by: roam.Who, places: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for at in places { if (m.at == "input" || at == (if m.at == "roam" { "roam" } else { places[0] })) && roam.may(host.role_in(ai.data_dir(), by, at), m.agents) { return true } }
+    false
+}
+
+/// All tools, Roam's own first. A plugin's are called PLUGIN__METHOD.
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let safe: Vec<str> = []
     for name in SAFE { safe.push(name.clone()) }
     let out = Added { tools: tools(!s.on.is_empty()), owners: std.Map.new(), safe, prompt: "", message: [], before: [], after: [], shorten: [] }
+    let by = myself(s)
+    let places = host.places_in(ai.data_dir(), s.session())
     for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
-        for t in about.tools {
-            let tool = ai.Tool { name: t.name.clone(), description: t.description.clone(), schema: t.schema.encode() }
-            let at: u64 = 0
-            while at < out.tools.len() && out.tools[at].name != t.name { at += 1 }
-            if at < out.tools.len() { out.tools[at] = tool } else { out.tools.push(tool) }
-            out.owners.insert(t.name.clone(), name.clone())
-            out.safe.retain { one => one != t.name }
-            if t.safe { out.safe.push(t.name.clone()) }
+        for m in about.methods {
+            if m.tool.is_empty() || m.agents.is_empty() || !may_use(m, by, places) { continue }
+            let full = "${name}__${m.name}"
+            out.tools.push(ai.Tool { name: full.clone(), description: m.tool.clone(), schema: if m.takes.is_null() { object("", "") } else { m.takes.encode() } })
+            out.owners.insert(full.clone(), name.clone())
+            if m.safe { out.safe.push(full) }
         }
         let words = about.prompt.clone()
         // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.

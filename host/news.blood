@@ -82,7 +82,7 @@ priv fn once(socket: str, c: Call) -> Option<Reply> needs { std.sys.Clock, std.s
 
 /// Says no in the log, because nobody waits for an answer.
 priv fn bring(method: str, news: News) needs { Plugin, std.sys.Stdio } {
-    let _ = Plugin.call(Call { method: method.clone(), input: std.json.encode(news) }) catch { Refused { message } => {
+    let _ = Plugin.call(Call { method: method.clone(), input: std.json.encode(news), by: roam.Who { kind: "roam" } }) catch { Refused { message } => {
         std.sys.Stdio.eprintln("$method ${news.name}: $message")
         ""
     } }
@@ -101,7 +101,7 @@ fn listen(about: roam.About, run: str, ended: std.sync.Atomic<bool>) needs { Plu
             let now = mark(run, from)
             if marks.lookup(name) == .Some(now.clone()) { continue }
             let method = if name.len() > from.len() { name[from.len() + 1..name.len()].clone() } else { "" }
-            let reply = once("$run/$from.sock", Call { method, input: "null" }) ?? continue
+            let reply = once("$run/$from.sock", Call { method, input: "null", by: myself() }) ?? continue
             if reply.ok && values.lookup(name) != .Some(reply.text.clone()) {
                 let value = std.json.Value.parse(reply.text) ?? std.json.Value.Null
                 bring("followed", News { name: name.clone(), value })

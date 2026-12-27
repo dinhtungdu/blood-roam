@@ -29,12 +29,12 @@ fn words(role: str) -> str {
     }
 }
 
-const HELP: str = "<details><summary>What the roles mean</summary><ul class=\"note\"><li>Can look: reads the chats</li><li>Can write: also writes to the agent and stops it</li><li>Can edit: also uses files and terminals, and makes chats</li><li>Can manage: also decides who gets in</li></ul><p class=\"note\">The agent runs commands on this computer. Only let people write who you would let use it.</p></details>"
+const HELP: str = "<details><summary>What the roles mean</summary><ul class=\"note\"><li>Can look: reads the chats</li><li>Can write: also writes to the agent and stops it</li><li>Can edit: also uses files and terminals, and makes chats</li><li>Can manage: also decides who gets in</li></ul><p class=\"note\">A chat's agents can edit in their own chat. A role elsewhere makes that chat private, because whoever writes to them could use it.</p><p class=\"note\">The agent runs commands on this computer. Only let people write who you would let use it.</p></details>"
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "share", slot: "chat.header", order: 150, reads: ["session", "me"] },
-        roam.Part { name: "access", slot: "people.access", reads: ["me"] },
+        roam.Part { name: "access", slot: "people.access", reads: ["me", "session"] },
         roam.Part { name: "you", slot: "sidebar.foot", reads: ["me", "place"] },
         roam.Part { name: "view", slot: "view.people", reads: ["me"] },
     ] } }
@@ -53,7 +53,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a, look) }
     let html = match a.part {
-        "access" => access(roam.from<roam.Access>(a.given), me, look)
+        "access" => access(roam.from<roam.Access>(a.given), me, (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).id, look)
         "you" => {
             let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
             "<div class=\"list\"><a href=\"#view/people\"${if place.kind == "view" && place.name == "people" { " aria-current=\"page\"" } else { "" }}>${roam.safe(me.name)}</a></div>"
@@ -133,14 +133,14 @@ fn link(path: str, me: roam.Me, look: Look) -> str {
     "<div class=\"line\"><input readonly value=\"$url\" aria-label=\"Link\"><button type=\"button\" on-click=\"copy\" data-value=\"$url\">${if look.copied == "${me.origin}$path" { "Copied" } else { "Copy" }}</button></div>${if me.origin.starts_with("http://localhost") || me.origin.starts_with("http://127.") { "<p class=\"note\">You opened Roam at an address of this computer, so the link works only on it.</p>" } else { "" }}"
 }
 
-fn access(got: Option<roam.Access>, me: roam.Me, look: Look) -> str {
+fn access(got: Option<roam.Access>, me: roam.Me, session: str, look: Look) -> str {
     let x = got ?? return "<p class=\"note\">Loading…</p>"
     if !x.problem.is_empty() { return "<p class=\"note\">${roam.safe(x.problem)}</p>" }
     let admin = x.role == "admin"
     let out = "<ul class=\"have\">"
     for p in x.people {
         let owner = p.who == "person/1"
-        let name = "${p.name}${if p.who == "person/${me.id}" { " (you)" } else if p.who.starts_with("group/") { " (group)" } else { "" }}"
+        let name = "${p.name}${if p.who == "person/${me.id}" { " (you)" } else if p.who.starts_with("group/") { " (group)" } else if p.who.starts_with("agent/") { " (its agents)" } else { "" }}"
         let small = if owner { "owner" } else if p.from != x.at { from_words(p.from) } else { "" }
         let role = if !admin || owner { "<span>${words(p.role)}</span>" } else { "<select on-change=\"role\" aria-label=\"Role of ${roam.safe(p.name)}\">${role_options(p.who, p.role, p.from == x.at && x.at != "roam")}</select>" }
         out.push("<li key=\"${roam.safe(p.who)}\"><span class=\"who\">${roam.safe(name)}</span><small>$small</small>$role</li>")
@@ -150,6 +150,7 @@ fn access(got: Option<roam.Access>, me: roam.Me, look: Look) -> str {
     let others = ""
     for p in me.everyone { if !listed(x, "person/${p.id}") { others.push("<option value=\"person/${p.id} participant\">${roam.safe(p.name)}</option>") } }
     for g in me.groups { if !listed(x, "group/${g.id}") { others.push("<option value=\"group/${g.id} participant\">${roam.safe(g.name)} (group)</option>") } }
+    if !session.is_empty() && !listed(x, "agent/$session") { others.push("<option value=\"agent/${roam.safe(session)} ${if x.at == session { "editor" } else { "viewer" }}\">This chat's agents</option>") }
     if !others.is_empty() { out.push("<select key=\"add${look.form}\" on-change=\"role\" aria-label=\"Add someone\"><option value=\"\">Add someone who is here already</option>$others</select>") }
     if x.at != "roam" { out.push("<label class=\"check\"><input type=\"checkbox\" on-click=\"private\" data-value=\"${if x.private { "off" } else { "on" }}\"${if x.private { " checked" } else { "" }}> Private: only the people added here, and whoever manages all of it</label>") }
     out.push("<h3>Invite links</h3>")

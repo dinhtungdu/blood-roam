@@ -1,15 +1,48 @@
 /// The agent's tools that use other models: `models` lists them, `classify` asks one questions and `generate_images` makes pictures.
 namespace modeltools.server
 
-@derive(std.Json)
-struct ListArgs { @std.Json(rename: "type") pub kind: str, pub query: str = "" }
+@derive(std.Json, roam.Shape)
+struct ListArgs {
+    @std.Json(rename: "type") @roam.Shape(name: "type", one_of: "image,classifier") pub kind: str
+    /// Narrows the list by the starts of words in a provider's or model's name.
+    pub query: str = ""
+}
 
-@derive(std.Json)
-struct ClassifyArgs { pub provider: str, pub model: str, pub state: std.json.Value, pub questions: std.json.Value, pub images: Vec<str> = [] }
+@derive(std.Json, roam.Shape)
+struct Question {
+    @std.Json(rename: "type") @roam.Shape(name: "type", one_of: "bool,choice,score") pub kind: str
+    pub instructions: str
+    /// For bool {"true": meaning, "false": meaning}, for choice {label: meaning}, for score [lowest level, ..., highest level].
+    pub criteria: std.json.Value
+}
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
+struct ClassifyArgs {
+    pub provider: str
+    pub model: str
+    /// Any JSON object.
+    pub state: std.Map<str, std.json.Value>
+    /// By an id for each.
+    pub questions: std.Map<str, Question>
+    /// Paths of pictures, only for a model whose input has image.
+    pub images: Vec<str> = []
+}
+
+@derive(std.Json, roam.Shape)
 @std.Json(rename_all: "camelCase")
-struct DrawArgs { pub provider: str, pub model: str, pub prompt: str, pub images: Vec<str> = [], pub aspect_ratio: str = "", pub size: str = "", pub name: str = "image" }
+struct DrawArgs {
+    pub provider: str
+    pub model: str
+    pub prompt: str
+    /// Paths of pictures to change or to take ideas from, only for a model whose input has image.
+    pub images: Vec<str> = []
+    /// Such as 16:9.
+    @roam.Shape(name: "aspectRatio") pub aspect_ratio: str = ""
+    /// 1K, 2K or 4K.
+    pub size: str = ""
+    /// What the files are called.
+    pub name: str = "image"
+}
 
 @derive(std.Json)
 struct FoundModel { pub model: str, pub name: str, pub input: Vec<str>, @std.Json(omit_empty: true) pub output: Vec<str> }
@@ -62,7 +95,7 @@ priv fn list_models(all: std.Map<str, Vec<ai.Model>>, a: ListArgs) -> Vec<FoundP
 priv fn asked_model( provider: str, id: str, kind: str, images: u64) -> (ai.Model, ai.Access) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
     let m = match ai.find(ai.models(), "$provider/$id", kind) {
         .Some(m) => m.located()
-        .None => fail host.Refused { message: "$provider has no $kind model called $id. The models tool lists them." }
+        .None => fail host.Refused { message: "$provider has no $kind model called $id. modeltools__models lists them." }
     }
     if !ai.can_use(m.api) { fail host.Refused { message: "Roam can't use ${m.api} models yet" } }
     if images > 0 && !m.input.contains("image") { fail host.Refused { message: "$id can't take pictures" } }
@@ -92,9 +125,8 @@ priv fn args<T: std.Json>(input: str) -> T fails { host.Refused } {
 }
 
 priv fn classify(c: host.Call, a: ClassifyArgs) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused, std.sys.IoError } {
-    if !a.state.is_object() || !a.questions.is_object() { fail host.Refused { message: "state and questions must be JSON objects" } }
     let (m, access) = asked_model( a.provider, a.model, "classifier", a.images.len())?
-    let got = ai.classify(m, ai.Judging { state: a.state.encode(), questions: a.questions.encode(), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, "../../sessions/${c.session}/media.json")?
+    let got = ai.classify(m, ai.Judging { state: std.json.encode(a.state), questions: std.json.encode(a.questions), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, "../../sessions/${c.session}/media.json")?
     roam.ToolAnswer { text: if got.error.is_empty() { got.answers.clone() } else { got.error.clone() }, failed: !got.error.is_empty(), usage: roam.json(got.usage) }
 }
 
@@ -126,25 +158,18 @@ priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { std.sys.C
     out
 }
 
-fn schema(fields: str, required: str) -> std.json.Value { std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null }
-
 fn about() -> roam.About {
-    let text = r#"{"type":"string"}"#
-    let model = "\"provider\":$text,\"model\":$text"
-    let images = "\"images\":{\"type\":\"array\",\"items\":$text}"
-    roam.About { tools: [
-        roam.Tool { name: "models", description: "List the image or classifier models you may use, by provider. `query` narrows the list by the starts of words in a provider's or model's name.", schema: schema("\"type\":{\"type\":\"string\",\"enum\":[\"image\",\"classifier\"]},\"query\":$text", "\"type\""), safe: true },
-        roam.Tool { name: "classify", description: "Ask a classifier model questions about `state`, any JSON object, and about pictures (paths; only for a model whose input has image). One call answers all questions. Each question has an id and a `type`: `bool` with criteria {\"true\": meaning, \"false\": meaning}, `choice` with criteria {label: meaning}, or `score` with criteria [lowest level, ..., highest level]. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each.", schema: schema("$model,\"state\":{\"type\":\"object\"},$images,\"questions\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\",\"enum\":[\"bool\",\"choice\",\"score\"]},\"instructions\":$text,\"criteria\":{\"type\":[\"object\",\"array\"]}},\"required\":[\"type\",\"instructions\",\"criteria\"]}}", "\"provider\",\"model\",\"state\",\"questions\""), safe: true },
-        roam.Tool { name: "generate_images", description: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. `images` are paths of pictures to change or to take ideas from (only for a model whose input has image). `aspectRatio` is like 16:9, `size` is 1K, 2K or 4K, and `name` names the files. It costs money and can take minutes.", schema: schema("$model,\"prompt\":$text,$images,\"aspectRatio\":$text,\"size\":$text,\"name\":$text", "\"provider\",\"model\",\"prompt\"") },
+    roam.About { methods: [
+        roam.Method { name: "models", takes: roam.shape<ListArgs>(), agents: "viewer", safe: true, tool: "List the image or classifier models you may use, by provider." }
+        roam.Method { name: "classify", takes: roam.shape<ClassifyArgs>(), agents: "viewer", safe: true, tool: "Ask a classifier model questions about `state` and about pictures. One call answers all questions. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each." }
+        roam.Method { name: "generate_images", takes: roam.shape<DrawArgs>(), agents: "viewer", tool: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. It costs money and can take minutes." }
     ] }
 }
 
 fn answer(c: host.Call) -> roam.ToolAnswer needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError } {
     if c.method == "classify" { return classify(c, args<ClassifyArgs>(c.input)?)? }
     if c.method == "generate_images" { return generate(c, args<DrawArgs>(c.input)?)? }
-    if c.method != "models" { fail host.Refused { message: "there is no ${c.method}" } }
     let a = args<ListArgs>(c.input)?
-    if a.kind != "image" && a.kind != "classifier" { fail host.Refused { message: "type must be image or classifier" } }
     let found = list_models(ai.models(), a)?
     let none = found.is_empty() && a.query.trim().is_empty()
     roam.ToolAnswer { text: if none { "There is no key for a provider with ${a.kind} models. The person can add one with the Keys button, for example for openrouter." } else { std.json.encode(found) } }

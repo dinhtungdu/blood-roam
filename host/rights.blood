@@ -1,0 +1,93 @@
+/// Who may use which method of a plugin. The program of a server side checks every call before the plugin's own code hears of it.
+///
+/// A place is an id with a parent: a session, a project, and all of Roam above them. Rights are asked of a place, for each method.
+namespace host
+
+/// Where something is, from itself up to all of Roam. Empty when it isn't there, so nobody has a role in it.
+pub fn path_in(root: str, book: people.Book, at: str) -> Vec<str> needs { std.sys.Fs } {
+    if at == people.ROOT { return [at.clone()] }
+    for p in book.projects { if at == "project/${p.id}" { return [at.clone(), people.ROOT.clone()] } }
+    places_in(root, at)
+}
+
+/// What someone may do in a place: viewer, participant, editor, admin or none. Plugins and Roam itself may do everything.
+pub fn role_in(root: str, by: roam.Who, at: str) -> str needs { std.sys.Fs } {
+    if by.kind == "plugin" || by.kind == "roam" { return "admin" }
+    if by.kind != "person" && by.kind != "agent" || by.id.is_empty() { return "none" }
+    // A damaged book lets nobody in.
+    let book = people.read_book(root) ?? return "none"
+    people.word(book.role("${by.kind}/${by.id}", path_in(root, book, at)))
+}
+
+/// For a plugin: whether who asks has at least this role in a place, for what a method can't say by itself.
+pub fn may(c: Call, at: str, least: str) -> bool needs { std.sys.Fs } { roam.may(role_in(ROOT, c.by, at), least) }
+
+/// Why a call isn't let through. `code` is "role" when they may do less here, "none" when there is nothing here that they can see,
+/// and "fit" when there is no such method or the input doesn't fit it.
+struct No { code: str, message: str }
+
+/// The place whose roles count for a call.
+priv fn place_of(m: roam.Method, c: Call) -> str {
+    if m.at == "roam" { return people.ROOT.clone() }
+    if m.at == "input" { return ((std.json.Value.parse(c.input) ?? .Null).get("at") ?? .Null).as_str() ?? "" }
+    if c.session.is_empty() { people.ROOT.clone() } else { c.session.clone() }
+}
+
+fn words_for(at: str) -> str { if at == people.ROOT { "in all of Roam" } else if at.starts_with("project/") { "in the project" } else { "here" } }
+
+/// Lets a call through, or says why not.
+fn let_through(root: str, about: roam.About, c: Call) needs { std.sys.Fs } fails { No } {
+    // What the agent asks while it works isn't a method, and no person can ask it.
+    if c.by.kind == "agent" && about.hooks.contains(c.method) { return }
+    for m in about.methods {
+        if m.name != c.method { continue }
+        let least = if c.by.kind == "person" { m.people.clone() } else if c.by.kind == "agent" { m.agents.clone() } else { "viewer" }
+        // The shape comes first, because the input can name the place.
+        let why = if m.takes.is_null() { "" } else { roam.misfit(m.takes, std.json.Value.parse(c.input) ?? fail No { code: "fit", message: "the input is not JSON" }) }
+        if !why.is_empty() { fail No { code: "fit", message: "the input of ${m.name} doesn't fit: $why" } }
+        let at = place_of(m, c)
+        let has = role_in(root, c.by, at)
+        if has == "none" { fail No { code: "none", message: "There is nothing here that you can see." } }
+        if least.is_empty() { fail No { code: "role", message: if c.by.kind == "agent" { "Agents can't use ${m.name}." } else { "Only agents and plugins use ${m.name}." } } }
+        if roam.may(has, least) { return }
+        fail No { code: "role", message: if c.by.kind == "agent" { "The agents of this chat need the role $least ${words_for(at)} for that. A person can give it to them under Share." } else { "Your role ${words_for(at)} doesn't allow that." } }
+    }
+    fail No { code: "fit", message: "there is no ${c.method}" }
+}
+
+/// What about an answer doesn't fit what the method says it answers, or nothing.
+fn wrong_answer(about: roam.About, method: str, text: str) -> str {
+    for m in about.methods { if m.name == method && !m.answers.is_null() { return roam.misfit(m.answers, std.json.Value.parse(text) ?? return "it is not JSON") } }
+    ""
+}
+
+test "a method is only for those whose role is high enough where it counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let s = begin_in("/r", Begin { text: "a", cwd: "/" })?.id.clone()
+        let b = people.new_book()
+        b.people.push(people.Person { id: "5", name: "Kim" })
+        b.set_role(s, "person/5", "editor")?
+        people.write_book("/r", b)?
+        let about = roam.About { hooks: ["prompt"], methods: [
+            roam.Method { name: "read", people: "viewer", agents: "viewer" }
+            roam.Method { name: "all", people: "editor", agents: "admin", at: "roam" }
+            roam.Method { name: "there", people: "editor", agents: "editor", at: "input" }
+            roam.Method { name: "inside", takes: roam.shape<u64>() }
+        ] }
+        let said: Vec<str> = []
+        let agent = roam.Who { kind: "agent", id: s.clone() }
+        let here = "{\"at\":\"$s\"}"
+        for one in [("5", "read", ""), ("5", "all", ""), ("5", "there", here.clone()), ("5", "there", "{\"at\":\"roam\"}"), ("5", "inside", "1"), ("5", "prompt", ""), ("1", "all", ""), ("1", "there", "{\"at\":\"77\"}"), ("agent", "read", ""), ("agent", "all", ""), ("agent", "there", here.clone()), ("agent", "prompt", ""), ("plugin", "all", ""), ("plugin", "inside", "1"), ("plugin", "inside", "\"1\""), ("", "read", ""), ("plugin", "gone", "")] {
+            let by = if one.0 == "agent" { agent.clone() } else if one.0 == "plugin" { roam.Who { kind: "plugin", id: "x" } } else { roam.Who { kind: "person", id: one.0.clone() } }
+            let c = Call { method: one.1.clone(), input: if one.2.is_empty() { "null" } else { one.2.clone() }, session: s.clone(), by }
+            said.push(match (try let_through("/r", about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
+        }
+        assert std.text.join(said, " ") == "ok none ok none role fit ok none ok none ok ok ok ok fit none fit"
+        // An agent gets more only where a person gave it that.
+        b.set_role("roam", "agent/$s", "admin")?
+        b.set_role(s, "agent/$s", "viewer")?
+        people.write_book("/r", b)?
+        assert role_in("/r", agent, "roam") == "admin" && role_in("/r", agent, s) == "admin" && role_in("/r", roam.Who { kind: "agent", id: "5" }, s) == "none"
+    }
+}

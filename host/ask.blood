@@ -38,6 +38,12 @@ fn try_ask(socket: str, question: str, patience: i64, until: i64) -> Option<str>
 
 /// Asks the plugin `name` and answers what it said. A refusal has the reason.
 pub fn ask(run: str, name: str, c: Call, seconds: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
+    let reply = reply_of(run, name, c, seconds)?
+    if reply.ok { reply.text.clone() } else { fail Refused { message: reply.text.clone() } }
+}
+
+/// The same, with why a call wasn't let through.
+pub fn reply_of(run: str, name: str, c: Call, seconds: u64) -> Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
     let patience = now_ms() + PATIENCE_MS
     let until = now_ms() + seconds.to_i64() * 1000
     let question = std.json.encode(c)
@@ -47,9 +53,7 @@ pub fn ask(run: str, name: str, c: Call, seconds: u64) -> str needs { std.sys.Cl
             std.sys.IoError { .. } | std.Malformed { .. } => .Some("")
         }
         if got is .Some(text) {
-            let reply = std.json.decode<Reply>(text) catch { std.json.Bad { .. } => fail Refused { message: "$name stopped before it answered" } }
-            if reply.ok { return reply.text.clone() }
-            fail Refused { message: reply.text.clone() }
+            return std.json.decode<Reply>(text) catch { std.json.Bad { .. } => fail Refused { message: "$name stopped before it answered" } }
         }
         let why = std.sys.Fs.read_text("$run/$name.failed") ?? ""
         if !why.is_empty() { fail Refused { message: "$name is not running: $why" } }
@@ -58,7 +62,18 @@ pub fn ask(run: str, name: str, c: Call, seconds: u64) -> str needs { std.sys.Cl
     }
 }
 
-/// Asks another plugin's server side, from inside a plugin. A plugin runs in `plugin-data/NAME`, two folders below `run`.
+/// This plugin as the one who asks. A plugin runs in `plugin-data/NAME`, two folders below `run`.
+pub fn myself() -> roam.Who needs { std.sys.Fs } {
+    let name = std.path.file_name(std.path.resolve(".") ?? "") ?? ""
+    roam.Who { kind: "plugin", id: name.clone(), name }
+}
+
+/// Asks another plugin's server side, from inside a plugin. The other one lets this plugin do everything, whoever made it ask.
 pub fn other(name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
-    ask("../../run", name, Call { method: method.clone(), input: input.clone() }, 60)?
+    ask("../../run", name, Call { method: method.clone(), input: input.clone(), by: myself() }, 60)?
+}
+
+/// The same in the name of whoever made this call, so the other plugin lets it do only what they may do there.
+pub fn other_for(c: Call, name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
+    ask("../../run", name, Call { method: method.clone(), input: input.clone(), cwd: c.cwd.clone(), session: c.session.clone(), by: c.by.clone() }, 60)?
 }

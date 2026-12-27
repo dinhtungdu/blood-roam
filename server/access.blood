@@ -5,7 +5,7 @@ namespace server
 struct Asker { id: str, name: str, sign_in: str, book: people.Book }
 
 /// The role they have in the first of these places, which go up from there to all of Roam.
-fn Asker.role(a: Asker, places: [str]) -> u64 { a.book.role(a.id, places) }
+fn Asker.role(a: Asker, places: [str]) -> u64 { a.book.role("person/${a.id}", places) }
 
 fn no(status: u16, text: str) -> http.Answered { http.Answered { answer: http.Response.text(status, text.clone()) } }
 
@@ -22,13 +22,6 @@ fn asker(data: str, token: str, shown: str, now: i64) -> Asker needs { std.sys.F
     if same(shown, token) { return Asker { id: people.OWNER.clone(), name: book.person(people.OWNER).map({ move p => p.name }) ?? "", sign_in: "", book } }
     let (person, sign_in) = book.who(shown, now) ?? fail no(401, "Open the sign-in link that the server printed when it started, or an invite link.")
     Asker { id: person.id.clone(), name: person.name.clone(), sign_in, book }
-}
-
-/// Where something is, from itself up to all of Roam: "roam", "project/ID" or a session's id. Empty when it isn't there.
-fn places_of(data: str, book: people.Book, at: str) -> Vec<str> needs { std.sys.Fs } {
-    if at == people.ROOT { return [at.clone()] }
-    for p in book.projects { if at == "project/${p.id}" { return [at.clone(), people.ROOT.clone()] } }
-    host.places_in(data, at)
 }
 
 /// The token is made once and kept in a file only the owner can read.

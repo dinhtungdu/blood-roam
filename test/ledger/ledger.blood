@@ -8,7 +8,9 @@ struct Line { pub id: i64, pub text: str, pub cents: i64 }
 struct Import { pub count: i64 = 0, pub fails: bool = false }
 
 fn about() -> roam.About {
-    roam.About { jobs: [roam.Job { name: "import", safe: true, most: 1 }, roam.Job { name: "once" }], adds: [roam.Add { to: "ledger.names", value: std.json.Value.parse("\"itself\"") ?? std.json.Value.Null }] }
+    let methods: Vec<roam.Method> = []
+    for name in ["add", "count", "done", "find", "import", "once", "jobs", "names", "stop"] { methods.push(roam.Method { name: name.clone(), people: "editor" }) }
+    roam.About { methods, jobs: [roam.Job { name: "import", safe: true, most: 1 }, roam.Job { name: "once" }], adds: [roam.Add { to: "ledger.names", value: std.json.Value.parse("\"itself\"") ?? std.json.Value.Null }] }
 }
 
 /// The tables. A change to them is a new entry at the end, because the ones before it ran already.

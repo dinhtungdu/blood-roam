@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 98 | 39 | 236 | 7 |
+| Their features, with the base | 100 | 38 | 235 | 7 |
 | Studio's features | 0 | 1 | 39 | 0 |
 
-Of 44 design decisions, 9 are the same, 23 differ and 12 are missing here.
+Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.
 
 The marks, as in the lists below:
 
@@ -44,11 +44,12 @@ These get costlier with every plugin, because each plugin would build on what is
 - Why first: of Pi's 44 plugins, 25 bring kinds of things or places: documents, boards, widgets, MCP servers, model providers, defaults, every set of tools. Each one built without this needs its data, ids, rights and screens changed later.
 - Do: the core keeps places, things, roles and what is hidden where, in one table file with the server as its only writer. A plugin names its kinds in `about()`, and keeps its own data by the thing's id. Two programs can't share one commit, so making and deleting are written down first and tried again, as Pi does between its own stores.
 
-**2. Who asks, and what they may do.** (A6, A7)
-- Now: a server side is open to editors and closed to everyone else. Someone who may only look gets nothing from any plugin, so a shared document could not be read. A call by an agent has no name at all: an empty `person` means agent, plugin or command, and `prompt` and `computers` then allow everything.
-- Why first: it is in the first line of every `call(c)`.
-- Do: each call says who asks: a person, a chat's agent, a plugin or the server. Each method says in `about()` the lowest role it needs, for people and for agents. The server checks before the plugin hears of it.
-- It is the smallest of these, and 1 needs it, so build it before 1.
+**2. Who asks, and what they may do.** (A6, A7) Done.
+- `about()` names every method of a server side, with the shape of what it takes and answers (`roam/shape.blood`, made from the struct) and the lowest role for people and for agents. Empty means only other plugins.
+- A call has `by`: a person, the agents of a session, a plugin or Roam. `host/rights.blood` in the plugin's program checks each call before the plugin's code hears of it. That one check holds for the page, agents, other plugins and commands.
+- The role counts in the place the call comes from, in all of Roam, or in the place that the input names. A place is an id with a parent, so 1 only has to add things to it.
+- A session's agents are editors of it, and nothing elsewhere until someone gives them a role. The session is private then, as in Pi.
+- A tool is a method with words for the agent. An agent whose role is too low doesn't get it.
 
 **3. A session with several conversations.** (B1, B5)
 - Now: one session is one log. A helper is a session of its own that points at its parent, with its own terminals and its own pictures.
@@ -90,9 +91,9 @@ These get costlier with every plugin, because each plugin would build on what is
 | A3 | What comes down from above | differs | follow |
 | A4 | Making, moving, archiving, deleting | missing | follow |
 | A5 | Many kinds behind one shape | missing | follow, later |
-| A6 | Rights for each action | differs | follow |
-| A7 | Who is asking | differs | follow |
-| A8 | Roles beyond places | missing | follow |
+| A6 | Rights for each action | same | keep |
+| A7 | Who is asking | same | keep |
+| A8 | Roles beyond places | differs | follow |
 | A9 | Lists, facts and marks | missing | follow |
 | A10 | Requests and the inbox | missing | follow |
 | A11 | Which role wins | same | keep |
@@ -102,9 +103,9 @@ These get costlier with every plugin, because each plugin would build on what is
 - **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: each plugin does it by hand. `plugins/prompt/server/prompt.blood` (`Kept`, `off_at`), `host/computers.blood` (`at`).
 - **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: sessions and projects can be made, and that is all. `server/main.blood`.
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
-- **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the whole server side from editor up. `server/main.blood` (`ASK`).
-- **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: `Call.person`, empty for all others. `host/host.blood`.
-- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people and groups in places, one owner. `people/roles.blood`.
+- **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `host/rights.blood`.
+- **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: the same, as `Call.by`. `host/host.blood`.
+- **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places, one owner. `people/roles.blood`.
 - **A9.** Pi: each row has its last activity, whether it works or needs someone, a summary, and marks for each person such as read and pinned. Lists come in pages. `src/things/{row-facts,marks,selection-list}.ts`. We: `{id, title, cwd, created}`, all of them each time. `server/main.blood` (`Seen`).
 - **A10.** Pi: an agent, plugin or person asks someone. The question shows in the chat and in the inbox, and the answer wakes who asked. `src/things/request-*.ts`. We: a tool can wait for a signal, which is the lower half. `host/sessions.blood`, `agent/waits.blood`.
 - **A11.** The same rules. Pi's table of cases is our test. Pi: `src/things/role-at.ts`. We: `people/roles.blood`.
@@ -499,7 +500,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [x] `/` fills in a saved prompt, with its arguments
 - [x] Lists of what was found, and why a file isn't used
 - [~] Each kind off for a place. Missing: only the home folder's, or only the project's
-- [~] The agent writes instructions with a command. Missing: that only an admin's agent may
+- [x] The agent writes instructions, where a person made it admin
 - [ ] Several texts for one place, each with a name
 
 ### pi.providers · part
@@ -650,7 +651,7 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 - [x] Take a person out of Roam
 - [~] Everyone and all groups, on one page. Missing: a page for each, and all invite links
 - [ ] A role on one thing
-- [ ] A role for a chat's agents
+- [x] A role for a chat's agents
 - [ ] Roles of a plugin's own
 - [ ] Admin for a while
 - [ ] More than one owner

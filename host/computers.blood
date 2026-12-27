@@ -27,8 +27,7 @@ pub fn may_agents(c: Computer) fails { Refused } { if !c.agents { fail Refused {
 pub fn computer(c: Call) -> Option<Computer> needs { std.sys.Fs } fails { Refused } {
     let s = session_in(ROOT, c.session) ?? return .None
     let out = computer_in(ROOT, s.on)?
-    // Only a call from the page has a person.
-    if c.person.is_empty() { if out is .Some(one) { may_agents(one)? } }
+    if c.by.kind == "agent" { if out is .Some(one) { may_agents(one)? } }
     out
 }
 

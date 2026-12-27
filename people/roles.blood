@@ -14,12 +14,23 @@ pub const PARTICIPANT: u64 = 2
 pub const EDITOR: u64 = 3
 pub const ADMIN: u64 = 4
 
-/// `who` is "person/ID" or "group/ID". There is one row for each of them in a place.
+/// `who` is "person/ID", "group/ID", or "agent/SESSION" for the agents of a session. There is one row for each of them in a place.
 @derive(std.Json)
 pub struct Row { pub at: str, pub who: str, pub role: str }
 
 /// A place on the way up. A private one lets no role in from further up, except admin.
 pub struct Step { pub at: str, pub private: bool = false }
+
+/// A role as a word.
+pub fn word(role: u64) -> str {
+    match role {
+        1 => "viewer"
+        2 => "participant"
+        3 => "editor"
+        4 => "admin"
+        _ => "none"
+    }
+}
 
 /// A role as a number, so that a higher one can do more. An unknown word gives nothing.
 pub fn rank(role: str) -> u64 {

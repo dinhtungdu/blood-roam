@@ -56,9 +56,9 @@ pub fn changes_roam(root: str, name: str) -> bool needs { std.sys.Fs } fails { s
 }
 
 /// Asks a plugin's server side for something.
-pub fn ask(root: str, name: str, c: host.Call, seconds: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
+pub fn ask(root: str, name: str, c: host.Call, seconds: u64) -> host.Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
     if !is_name(name) { fail host.Refused { message: "there is no plugin named $name" } }
-    host.ask("$root/run", name, c, seconds)?
+    host.reply_of("$root/run", name, c, seconds)?
 }
 
 /// What each plugin adds to the agent, by the plugin's name. One that isn't running adds nothing.
@@ -79,10 +79,10 @@ pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std
     if !changes_roam(root, name)? { fail Refused { message: "no plugin named $name" } }
     let builds = "$root/builds/$name"
     let work = "$builds/work"
-    let members = "\"ai\", \"host\", \"roam\""
+    let members = "\"ai\", \"host\", \"people\", \"roam\""
     std.sys.Fs.make_dir_all(work)?
-    for part in ["ai", "host", "roam", "page", "server"] { if std.sys.Fs.exists("$work/$part")? { std.sys.Fs.remove_tree("$work/$part")? } }
-    for part in ["ai", "host", "roam"] { copy_tree("$home/$part", "$work/$part", "starter")? }
+    for part in ["ai", "host", "people", "roam", "page", "server"] { if std.sys.Fs.exists("$work/$part")? { std.sys.Fs.remove_tree("$work/$part")? } }
+    for part in ["ai", "host", "people", "roam"] { copy_tree("$home/$part", "$work/$part", "starter")? }
     for part in ["page", "server"] {
         if !std.sys.Fs.exists("$root/plugins/$name/$part")? { continue }
         copy_tree("$root/plugins/$name/$part", "$work/$part", "starter")?

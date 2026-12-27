@@ -15,7 +15,7 @@ The agent can run any command as you, so keep the link private, and let only peo
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing.
 - `agent/` answers one session in a process of its own and writes every event to that session's `log.jsonl`.
   An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in `images/` next to it.
-- `people/` has the rules for who may do what: people, groups, projects, invites and signed-in browsers, in `people.json`. The server checks every request with them.
+- `people/` has the rules for who may do what: people, groups, projects, invites and signed-in browsers, in `people.json`. The server checks every request with them, and each plugin's program every call.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
@@ -34,7 +34,7 @@ If a change of your own makes the page unusable, open `/safe`: Roam as it was sh
 ## What is core, and what is a plugin
 
 The core is what must work for the agent to repair the rest: the server with its sign-in and roles, the sessions' logs, the agent's loop with shortening and waiting, the models' APIs, and the building and running of plugins.
-It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wait`. A plugin's tool with the same name takes their place. Everything else is a plugin, and new things should be too.
+It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wait`. Everything else is a plugin, and new things should be too.
 
 ## What is ported from Pi Roam
 
@@ -43,10 +43,10 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 98 | 39 | 236 | 7 |
+| Their features, with the base | 100 | 38 | 235 | 7 |
 | Studio's features | 0 | 1 | 39 | 0 |
 
-Of 44 design decisions, 9 are the same, 23 differ and 12 are missing here.
+Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.
 
 ## License
 

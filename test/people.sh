@@ -54,12 +54,13 @@ want "$(code kim POST "/api/sessions/$one/say" '{"text":"hello"}')" 204 "a parti
 sleep 2; want "$(as kim GET "/api/sessions/$one/log/0")" '"by":"Kim"' "a message has its writer"
 ask() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $1" -X POST -d "\"$work\"" $url/api/ask/files/list; }
 want "$(ask "$one")" "doesn't allow" "a participant has no files"
+want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d null $url/api/ask/prompt/here)" '"at":"roam","text":"","may":false' "but can use what a plugin has for them"
 role "$one" "$kim" editor > /dev/null
 want "$(ask "$one")" '"entries"' "an editor of a session has files there"
 want "$(ask "$two")" "nothing here" "but not from another one"
 want "$(ask roam)" "nothing here" "or from everywhere"
 role "$one" "$kim" admin > /dev/null
-want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d '{"name":"x","address":"x"}' $url/api/ask/computers/add)" "manages all of Roam" "managing one session is not managing Roam"
+want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d '{"name":"x","address":"x"}' $url/api/ask/computers/add)" "nothing here" "managing one session is not managing Roam"
 
 # Projects, and a private session in one.
 project=$(as owner POST /api/people/project '{"name":"Shop"}' | jq -r .)

@@ -26,15 +26,8 @@ struct Joining { pub id: str = "", pub secret: str, pub name: str = "" }
 const HOUR_MS: i64 = 3_600_000
 const MOST_HOURS: i64 = 90 * 24
 
-fn role_name(role: u64) -> str {
-    match role {
-        1 => "viewer"
-        2 => "participant"
-        3 => "editor"
-        4 => "admin"
-        _ => "none"
-    }
-}
+/// 32 random bytes as text.
+fn new_secret() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.hex_str(std.sys.Random.bytes(32)?) }
 
 fn wrong(message: str) -> people.Refused { people.Refused { message: message.clone() } }
 
@@ -42,16 +35,18 @@ fn wrong(message: str) -> people.Refused { people.Refused { message: message.clo
 priv fn called(b: people.Book, who: str) -> str fails { people.Refused } {
     for p in b.people { if who == "person/${p.id}" { return p.name.clone() } }
     for g in b.groups { if who == "group/${g.id}" { return g.name.clone() } }
+    // The page shows it with the chat's title, which isn't in the book.
+    if who.starts_with("agent/") && host.is_id(who["agent/".len()..who.len()]) { return "" }
     fail wrong("There is nobody like that.")
 }
 
 fn me(a: Asker) -> roam.Me {
     let role = a.role([people.ROOT.clone()])
-    let out = roam.Me { id: a.id.clone(), name: a.name.clone(), owner: a.id == people.OWNER, role: role_name(role) }
+    let out = roam.Me { id: a.id.clone(), name: a.name.clone(), owner: a.id == people.OWNER, role: people.word(role) }
     for s in a.book.sign_ins { if s.person == a.id { out.browsers.push(roam.Browser { id: s.id.clone(), label: s.label.clone(), used: s.used, here: s.id == a.sign_in }) } }
     for p in a.book.projects {
         let has = a.role(["project/${p.id}", people.ROOT.clone()])
-        if has != people.NONE { out.projects.push(roam.Project { id: p.id.clone(), name: p.name.clone(), role: role_name(has) }) }
+        if has != people.NONE { out.projects.push(roam.Project { id: p.id.clone(), name: p.name.clone(), role: people.word(has) }) }
     }
     if role < people.ADMIN { return out }
     for p in a.book.people { out.everyone.push(roam.Named { id: p.id.clone(), name: p.name.clone() }) }
@@ -62,7 +57,7 @@ fn me(a: Asker) -> roam.Me {
 /// Everyone with a role in a place, by the row nearest to it. Only an admin sees the links, because a link gives its role to anyone who has it.
 fn shared(a: Asker, places: [str], now: i64) -> roam.Access {
     let role = a.role(places)
-    let out = roam.Access { at: places[0].clone(), private: a.book.private.contains(places[0]), role: role_name(role), now }
+    let out = roam.Access { at: places[0].clone(), private: a.book.private.contains(places[0]), role: people.word(role), now }
     let seen: Vec<str> = []
     for at in places {
         for r in a.book.rows {
@@ -79,6 +74,14 @@ fn shared(a: Asker, places: [str], now: i64) -> roam.Access {
         out.links.push(roam.Link { id: i.id.clone(), role: i.role.clone(), note: i.note.clone(), left: i.left, until: i.until, path: "/join#${i.id}.${i.secret}", came })
     }
     out
+}
+
+/// Makes a session private once its agents have a role outside of it, because whoever writes to them can use that role.
+/// Whoever gave the role stays inside.
+fn close_in(mut b: people.Book, session: str, a: Asker) fails { people.Refused } {
+    if !b.reaches_out(session) || b.private.contains(session) { return }
+    b.private.push(session.clone())
+    if a.id != people.OWNER { b.set_role(session, "person/${a.id}", "admin")? }
 }
 
 /// Makes one change in the book for someone, or refuses. `places` are those of `d.at`, and `secret` is for a new link.
@@ -143,10 +146,12 @@ fn change(mut b: people.Book, a: Asker, what: str, d: Act, places: [str], secret
     if what == "role" {
         let _ = called(b, d.who)?
         b.set_role(places[0], d.who, d.role)?
+        if d.who.starts_with("agent/") { close_in(mut b, d.who["agent/".len()..d.who.len()].clone(), a)? }
         return "null"
     }
     if what == "private" {
         if places[0] == people.ROOT { fail wrong("All of Roam can't be private.") }
+        if !d.on && b.reaches_out(places[0]) { fail wrong("Its agents have a role outside of it, so it stays private. Whoever writes to them could use that role.") }
         b.private = b.private.filter { p => p != places[0] }
         if d.on {
             b.private.push(places[0].clone())
@@ -173,15 +178,25 @@ fn change(mut b: people.Book, a: Asker, what: str, d: Act, places: [str], secret
     fail wrong("There is no $what.")
 }
 
+/// A session's title, for someone who can see it.
+fn title_for(data: str, a: Asker, session: str) -> str needs { std.sys.Fs } {
+    let s = host.session_in(data, session) ?? return "a chat that is gone"
+    if a.role(host.places_in(data, session)) == people.NONE { "a chat you can't see" } else { s.title.clone() }
+}
+
 /// Answers one question about people.
 fn about_people(data: str, a: Asker, what: str, d: Act, now: i64) -> str needs { std.sys.Fs, std.sys.Random } fails { people.Refused, http.Answered, std.sys.IoError, std.os.Errno } {
     if what == "me" { return std.json.encode(me(a)) }
-    let places = places_of(data, a.book, d.at)
+    let places = host.path_in(data, a.book, d.at)
     if what == "shared" {
         a.need(places, people.VIEWER)?
-        return std.json.encode(shared(a, places, now))
+        let out = shared(a, places, now)
+        for p in mut out.people { if p.who.starts_with("agent/") { p.name = title_for(data, a, p.who["agent/".len()..p.who.len()]) } }
+        return std.json.encode(out)
     }
-    let secret = people.new_secret()?
+    // Nobody gives a role to agents of a session they can't see.
+    if what == "role" && d.who.starts_with("agent/") { a.need(host.places_in(data, d.who["agent/".len()..d.who.len()]), people.VIEWER)? }
+    let secret = new_secret()?
     std.sys.Fs.with_lock("$data/people.lock", .Exclusive) {
         let b = people.read_book(data)?
         // Their role is looked up again, because it may have changed since the request came in.
@@ -194,7 +209,7 @@ fn about_people(data: str, a: Asker, what: str, d: Act, now: i64) -> str needs {
 
 /// Signs in whoever opened an invite or a device link, and answers what their browser shows from then on.
 fn join(data: str, j: Joining, signed_in: str, label: str, now: i64) -> str needs { std.sys.Fs, std.sys.Random } fails { people.Refused, std.sys.IoError, std.os.Errno } {
-    let secret = people.new_secret()?
+    let secret = new_secret()?
     std.sys.Fs.with_lock("$data/people.lock", .Exclusive) {
         let b = people.read_book(data)?
         let person = if j.id.is_empty() { b.use_link(j.secret, now)? } else { b.join(j.id, j.secret, signed_in, j.name, now)? }
@@ -216,7 +231,7 @@ fn give_to_maker(data: str, at: str, person: str) needs { std.sys.Fs } fails { p
 
 /// Signs in the owner, who opened the link that the server printed.
 fn sign_in_owner(data: str, label: str, now: i64) -> str needs { std.sys.Fs, std.sys.Random } fails { people.Refused, std.sys.IoError, std.os.Errno } {
-    let secret = people.new_secret()?
+    let secret = new_secret()?
     std.sys.Fs.with_lock("$data/people.lock", .Exclusive) {
         let b = people.read_book(data)?
         let shown = b.sign_in(people.OWNER, label, secret, now)
@@ -245,12 +260,17 @@ test "only an admin of a place changes who gets in, and nobody can give themself
     assert refused.is_none()
     let elsewhere: Option<str> = try change(mut b, six, "role", up, ["roam"], "x", 1)
     assert elsewhere.is_none()
-    assert change(mut b, six, "role", up, places, "x", 1)? == "null" && b.role("5", places) == people.ADMIN
+    assert change(mut b, six, "role", up, places, "x", 1)? == "null" && b.role("person/5", places) == people.ADMIN
     let taken: Option<str> = try change(mut b, six, "remove", Act { id: "5" }, places, "x", 1)
     assert taken.is_none()
+    // Agents with a role elsewhere make their session private.
+    let _ = change(mut b, Asker { id: people.OWNER.clone(), name: "", sign_in: "", book: b.clone() }, "role", Act { who: "agent/7", role: "admin" }, ["roam"], "x", 1)?
+    assert b.private.contains("7") && b.role("agent/7", ["roam"]) == people.ADMIN
+    let opened: Option<str> = try change(mut b, Asker { id: people.OWNER.clone(), name: "", sign_in: "", book: b.clone() }, "private", Act {}, ["7", "roam"], "x", 1)
+    assert opened.is_none()
     // An editor sees who is here, but not the links.
     let _ = change(mut b, six, "invite", Act { role: "viewer" }, places, "secret", 1)?
     five.book = b.clone()
     five.book.set_role("s", "person/5", "editor")?
-    assert !std.json.encode(shared(five, places, 1)).contains("secret") && shared(five, places, 1).people.len() == 3
+    assert !std.json.encode(shared(five, places, 1)).contains("secret") && shared(five, places, 1).people.len() == 4
 }

@@ -4,7 +4,7 @@ namespace prompt.server
 
 /// `kind` is agents, skill or template, and `from` is home, project, or roam for a file of the computer Roam runs on when the session works on another one.
 /// `asked_for` is a skill that is only used when a person names it. `why` says why a file isn't used, empty when it is.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Doc { pub kind: str, pub from: str, pub path: str, pub name: str = "", pub about: str = "", pub hint: str = "", pub asked_for: bool = false, pub why: str = "", pub text: str = "" }
 
 /// Prints a kind, a path and a text for each file, with a zero byte after each. `$1` is `home` for only the AGENTS.md of the home folder.

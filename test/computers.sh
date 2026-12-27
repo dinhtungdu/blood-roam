@@ -64,7 +64,7 @@ want "$(ask changes/stack "$(path "$repo")" "$id")" "not in a Git repository" "a
 git -C "$repo" init -qb main; git -C "$repo" add -A; git -C "$repo" -c user.name=a -c user.email=a@b.c commit -qm First; echo two >> "$repo/a.txt"; echo new > "$repo/c d.txt"
 want "$(ask changes/stack "$(path "$repo")" "$id")" '"dirty":2,"commits":[{' "changed files"
 want "$(ask changes/diff "$(path "work$repo")" "$id")" '+two' "a change"; want "$(ask changes/diff "$(path "work$repo")" "$id")" '+new' "a new file"
-window=$(ask terminals/open "$(jq -nc --arg cwd "$repo" --arg session "$id" '{$session,$cwd}')" "$id" | jq -r .id)
+window=$(ask terminals/start "$(jq -nc --arg cwd "$repo" '{$cwd}')" "$id" | jq -r .id)
 sleep 2; ask terminals/keys "{\"id\":\"$window\",\"keys\":[{\"text\":\"echo t-\$WHERE; pwd\"},{\"key\":\"Enter\"}],\"cols\":120,\"rows\":20}" "$id" > /dev/null; sleep 1
 want "$(ask terminals/screen "\"$window\"" "$id")" 't-far' "a terminal there"; want "$(ask terminals/screen "\"$window\"" "$id")" "it's a repo" "in the folder"
 

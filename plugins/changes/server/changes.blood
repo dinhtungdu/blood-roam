@@ -4,15 +4,15 @@
 /// as they do for any Git command. It never takes a lock, so it can't get in the way of the agent's own commands.
 namespace changes.server
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Commit { pub id: str, pub title: str, pub who: str, pub when: str }
 
 /// `base` is the branch this one is compared with. Without one all commits are listed, up to the limit.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Stack { pub root: str, pub branch: str, pub base: str, pub dirty: u64, pub commits: Vec<Commit> }
 
 /// `left_out` counts new files that are too many or too large to show.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Diff { pub patch: str, pub left_out: u64 = 0, pub cut: bool = false }
 
 /// A folder the page shows, and what its repository looked like then.
@@ -199,8 +199,15 @@ layer Changes: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } 
     }
 }
 
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "stack", takes: roam.shape<str>(), answers: roam.shape<Stack>(), people: "editor" }
+        roam.Method { name: "diff", takes: roam.shape<str>(), answers: roam.shape<Diff>(), people: "editor" }
+    ] }
+}
+
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Changes } { host.serve()? } }? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Changes } { host.serve()? } }? }
 }
 
 test "a long diff ends at a whole line" {

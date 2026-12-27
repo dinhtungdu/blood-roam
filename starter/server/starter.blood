@@ -2,17 +2,19 @@
 /// The page and the agent call it, and `work` runs in the background as long as it is live.
 namespace starter.server
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Line { pub text: str, pub done: bool = false }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Which { pub text: str }
 
-/// What the plugin adds to Roam. A tool is a method too, called with the tool's input.
+/// What can be asked of the plugin. Each method says what it takes and answers, and the lowest role for people and for agents.
+/// The one with words in `tool` is also a tool of the agent, called `starter__add`.
 fn about() -> roam.About {
-    let text = std.json.Value.parse(r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#) ?? std.json.Value.Null
-    roam.About { tools: [
-        roam.Tool { name: "starter_add", description: "Add a line to starter, a list the person sees and ticks off.", schema: text }
+    roam.About { methods: [
+        roam.Method { name: "lines", answers: roam.shape<Vec<Line>>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "tick", takes: roam.shape<Which>(), people: "participant" }
+        roam.Method { name: "add", takes: roam.shape<Which>(), people: "participant", agents: "participant", tool: "Add a line to starter, a list the person sees and ticks off." }
     ] }
 }
 
@@ -41,7 +43,6 @@ layer Starter: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
 
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "lines" { return lines.with { mut all => std.json.encode(all) } }
-        if c.method != "add" && c.method != "starter_add" && c.method != "tick" { fail host.Refused { message: "there is no ${c.method}" } }
         let which = std.json.decode<Which>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "a line needs a text" } }
         if which.text.trim().is_empty() { fail host.Refused { message: "the line is empty" } }
         lines.with { mut all => change(mut all, c.method, which.text)? }

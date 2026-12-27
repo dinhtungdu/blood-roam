@@ -48,10 +48,28 @@ pub struct Asked {
 @derive(std.Json)
 pub struct Call { pub to: str, pub args: std.json.Value = std.json.Value.Null, pub then: str = "" }
 
-/// A tool a plugin's server side gives the agent. `schema` is the JSON Schema of its input.
+/// Who does something: `kind` is person, agent, plugin or roam, which is Roam itself. An agent's `id` is its session, and a plugin's its name.
+@derive(std.Json, Shape)
+pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
+
+/// A method of a plugin's server side. One that isn't named in `About` can't be asked.
+/// `takes` and `answers` are shapes, as `roam.shape<Line>()`. What doesn't fit is refused. Without one, anything goes.
+/// `people` and `agents` are the lowest role that may ask it: viewer, participant, editor or admin. Empty means none of them, only other plugins.
+/// The role counts where the call comes from. With `at: "roam"` it is the one in all of Roam, and with `at: "input"` the one in the place
+/// that the field `at` of the input names.
+/// With words in `tool`, the agent gets it as a tool, and the words tell it what the tool is for. What the method answers is what the agent reads.
 /// `safe` says it can run twice without harm, so it simply runs again when the agent was cut off in the middle of it.
 @derive(std.Json)
-pub struct Tool { pub name: str, pub description: str, pub schema: std.json.Value, pub safe: bool = false }
+pub struct Method {
+    pub name: str
+    pub takes: std.json.Value = std.json.Value.Null
+    pub answers: std.json.Value = std.json.Value.Null
+    @std.Json(omit_empty: true) pub people: str = ""
+    @std.Json(omit_empty: true) pub agents: str = ""
+    @std.Json(omit_empty: true) pub at: str = ""
+    @std.Json(omit_empty: true) pub tool: str = ""
+    pub safe: bool = false
+}
 
 /// A kind of job a plugin has: work that goes on after the call that started it. See `host/jobs.blood`.
 /// `safe` says it can run again without harm, so it does when a crash or new code cut it off. `most` is how many can run at the same time, 0 for any.
@@ -73,11 +91,11 @@ pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Va
 @derive(std.Json)
 pub struct ToolAnswer { pub text: str = "", pub failed: bool = false, pub images: Vec<str> = [], pub usage: std.json.Value = std.json.Value.Null }
 
-/// What a plugin's server side adds to the agent: tools, words for its instructions, and hooks.
+/// What a plugin's server side has and adds: its methods, of which some are the agent's tools, words for the agent's instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "message", "before_tool", "after_tool" and "before_shorten".
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 @derive(std.Json)
-pub struct About { pub tools: Vec<Tool> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
+pub struct About { pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json)

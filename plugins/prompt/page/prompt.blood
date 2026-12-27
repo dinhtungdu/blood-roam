@@ -14,7 +14,7 @@ struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = 
 struct Write { pub at: str, pub text: str }
 
 @derive(std.Json)
-struct Use { pub what: str, pub at: str }
+struct Use { pub what: str, pub at: str, pub on: bool }
 
 /// What came of the last change, and the place it was in.
 @derive(std.Json)
@@ -63,23 +63,25 @@ fn answer(a: roam.Asked) -> roam.Answer {
         return roam.Answer { html: menu(got ?? return roam.Answer {}, typed.text) }
     }
     let look = roam.from<Look>(a.state) ?? Look {}
-    if a.what == "happened" { return happened(a.happened, look) }
+    if a.what == "happened" { return happened(a.happened, look, got ?? return roam.Answer {}) }
     let name = "this project"
     for p in (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects { if p.id == s.project { name = p.name.clone() } }
     roam.Answer { html: "<style>$STYLE</style><div class=\"told\" key=\"${roam.safe(s.id)}\">${pane(got ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, s, name, look)}</div>" }
 }
 
-fn happened(h: roam.Happened, look: Look) -> roam.Answer {
+fn happened(h: roam.Happened, look: Look, now: Here) -> roam.Answer {
     if h.name == "changed" { return roam.state(Look { at: look.at.clone(), said: if h.ok { "Saved. The agent reads it from its next step on." } else { h.value.clone() }, failed: !h.ok }) }
     if h.name == "save" {
         let out = roam.state(Look { at: h.value.clone() })
         out.calls = [roam.Call { to: "prompt/write", args: roam.json(Write { at: h.value.clone(), text: h.fields.lookup("text") ?? "" }), then: "changed" }]
         return out
     }
-    // One for each kind: "off-skill" with the place as its value.
+    // One for each kind: "off-skill" with the place as its value, or nothing to turn it on again where it is off.
     let what = h.name["off-".len()..h.name.len()].clone()
     let out = roam.state(Look { at: what.clone() })
-    out.calls = [roam.Call { to: "prompt/use", args: roam.json(Use { what, at: h.value.clone() }), then: "changed" }]
+    let off = now.off.lookup(what) ?? ""
+    if !off.is_empty() { out.calls.push(roam.Call { to: "prompt/use", args: roam.json(Use { what: what.clone(), at: off, on: true }), then: "changed" }) }
+    if !h.value.is_empty() { out.calls.push(roam.Call { to: "prompt/use", args: roam.json(Use { what, at: h.value.clone(), on: false }), then: "changed" }) }
     out
 }
 

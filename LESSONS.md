@@ -46,6 +46,8 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - `Env.arg(0)` is the first argument, not the program's name.
 - `$name` in a text puts a value in. Write `$$` for a dollar sign, also in shell scripts inside Blood.
 - `write_out` adds no line break.
+- A `@deriver` of your own is short and works in a package of the workspace: `roam/shape.blood` makes JSON Schema from a struct, with the `///` of its fields.
+- `caps` of a `Dep` must cover all the package needs, also what you don't call. So `people` has no random numbers, or every plugin would need the right to them.
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
 - A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`.

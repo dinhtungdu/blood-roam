@@ -54,9 +54,6 @@ pub fn hash_of(secret: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.
 
 fn matches(secret: str, hash: str) -> bool { std.crypto.ct_eq(std.bytes.of_str(hash_of(secret)), std.bytes.of_str(hash)) }
 
-/// 32 random bytes as text.
-pub fn new_secret() -> str needs { std.sys.Random } fails { std.os.Errno } { std.enc.hex_str(std.sys.Random.bytes(32)?) }
-
 pub fn new_book() -> Book {
     Book { people: [Person { id: OWNER.clone(), name: "Owner" }], rows: [Row { at: ROOT.clone(), who: "person/$OWNER", role: "admin" }] }
 }
@@ -96,11 +93,24 @@ pub fn Book.groups_of(b: Book, person: str) -> Vec<str> {
     out
 }
 
-/// The role of a person in the first of `places`, which go up from there to all of Roam.
-pub fn Book.role(b: Book, person: str, places: [str]) -> u64 {
+/// The role of "person/ID" or "agent/SESSION" in the first of `places`, which go up from there to all of Roam.
+/// The agents of a session are editors of it unless a row there says something else, and nothing anywhere else until someone gives them a role.
+pub fn Book.role(b: Book, who: str, places: [str]) -> u64 {
     let path: Vec<Step> = []
     for at in places { path.push(Step { at: at.clone(), private: b.private.contains(at) }) }
-    role_at(path, b.rows, "person/$person", b.groups_of(person))
+    if !who.starts_with("agent/") { return role_at(path, b.rows, who, b.groups_of(who.replace("person/", ""))) }
+    let rows = b.rows.clone()
+    let own = who["agent/".len()..who.len()].clone()
+    let said = false
+    for r in rows { if r.at == own && r.who == who { said = true } }
+    if !said { rows.push(Row { at: own, who: who.clone(), role: "editor" }) }
+    role_at(path, rows, who, [])
+}
+
+/// Whether the agents of a session have a role outside it. It has to be private then, or whoever writes to them could use that role.
+pub fn Book.reaches_out(b: Book, session: str) -> bool {
+    for r in b.rows { if r.who == "agent/$session" && r.at != session && r.role != "none" { return true } }
+    false
 }
 
 /// Signs a browser in, and answers what it must show from then on. Only its hash is kept.
@@ -205,11 +215,11 @@ test "an invite gives its role as often as it says, and not after its time" {
     assert (try b.join("7", "s", "", " ", 1)) is .Err(_)
     assert (try b.join("7", "s", "", "Kim", 100)) is .Err(_)
     let kim = b.join("7", "s", "", "Kim", 1)?
-    assert b.role(kim, ["p", ROOT]) == PARTICIPANT && b.role(kim, [ROOT]) == NONE && b.role(OWNER, ["p", ROOT]) == ADMIN
+    assert b.role("person/$kim", ["p", ROOT]) == PARTICIPANT && b.role("person/$kim", [ROOT]) == NONE && b.role("person/$OWNER", ["p", ROOT]) == ADMIN
     assert (try b.join("7", "s", "", "Leo", 1)) is .Err(_)
     b.set_role("p", "person/$kim", "editor")?
     b.invites.push(Invite { id: "8", secret: "t", at: "p", role: "viewer", by: OWNER.clone(), left: -1, until: 100 })
-    assert b.join("8", "t", kim, "", 1)? == kim && b.role(kim, ["p", ROOT]) == EDITOR
+    assert b.join("8", "t", kim, "", 1)? == kim && b.role("person/$kim", ["p", ROOT]) == EDITOR
     assert b.join("8", "t", "", "Leo", 1)? != kim
 }
 
@@ -222,7 +232,7 @@ test "a device link works once, and the owner can't be shut out" {
     assert (try b.use_link("two", 1)) is .Err(_)
     assert (try b.set_role(ROOT, "person/$OWNER", "none")) is .Err(_) && (try b.remove(OWNER)) is .Err(_)
     b.private.push("s")
-    assert b.role(OWNER, ["s", ROOT]) == ADMIN
+    assert b.role("person/$OWNER", ["s", ROOT]) == ADMIN
 }
 
 test "a damaged book lets nobody in" {

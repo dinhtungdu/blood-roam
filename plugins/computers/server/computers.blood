@@ -4,14 +4,14 @@ namespace computers.server
 
 /// `known` says that a person trusted its host key, `shown` is that key's fingerprint, and `seen` one that waits for a yes.
 /// Someone who doesn't manage all of Roam only gets `id`, `name` and `at`.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Listed { pub id: str, pub name: str, pub at: str, pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true, pub known: bool = false, pub shown: str = "", pub seen: str = "" }
 
 /// `key` is the line that lets this Roam sign in on another computer.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct All { pub computers: Vec<Listed> = [], pub key: str = "" }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
 
 const ROOT: str = "../.."
@@ -96,7 +96,7 @@ fn change(mut all: Vec<host.Computer>, c: host.Call, d: Act) -> str needs { std.
         if !is_word(d.address) { fail no("That isn't an address, such as box.example.com or 192.168.1.20.") }
         if !d.user.is_empty() && !is_word(d.user) { fail no("That isn't a user's name.") }
         if d.port == 0 || d.port > 65535 { fail no("A port is a number from 1 to 65535.") }
-        if d.own && !c.person.is_empty() && c.person != "1" { fail no("Only the owner of this computer can use its SSH setup.") }
+        if d.own && c.by.id != "1" { fail no("Only the owner of this computer can use its SSH setup.") }
         let new = host.Computer { id: next_id(all), name: d.name.trim().clone(), address: d.address.clone(), user: d.user.clone(), port: d.port, own: d.own, at: d.at.clone() }
         // One that can't be reached isn't kept.
         look(new)?
@@ -139,10 +139,7 @@ layer Computers: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process 
     let all: std.sync.Mutex<Vec<host.Computer>> = open_list()?
 
     fn call(c: host.Call) -> str fails { host.Refused } {
-        // A command on this computer has no person.
-        let manages = c.person.is_empty() || c.role_in_all == "admin"
-        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, manages)?) }
-        if !manages { fail no("Only someone who manages all of Roam can do that.") }
+        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, host.may(c, "roam", "admin"))?) }
         let d = std.json.decode<Act>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
         if c.method == "test" {
             let one = find(all.with { mut a => a.clone() }, d.id)?
@@ -157,8 +154,19 @@ layer Computers: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process 
     fn work() -> Option<i64> { .None }
 }
 
+fn about() -> roam.About {
+    let out = roam.About { methods: [
+        // Whoever can make a chat picks one of these.
+        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer" }
+        roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam" }
+        roam.Method { name: "test", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam" }
+    ] }
+    for name in ["look", "trust", "agents", "remove"] { out.methods.push(roam.Method { name: name.clone(), takes: roam.shape<Act>(), people: "admin", at: "roam" }) }
+    out
+}
+
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Computers } { host.serve()? } }? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Computers } { host.serve()? } }? }
 }
 
 test "an address can't become an option of ssh" {

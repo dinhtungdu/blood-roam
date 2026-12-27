@@ -1,13 +1,13 @@
 /// Folders and files of the computer the session on screen works on, for the page. `list` and `read` take a full path.
 namespace files.server
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Entry { pub name: str, pub dir: bool, pub size: u64 }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Folder { pub path: str, pub entries: Vec<Entry>, pub more: u64 = 0 }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct File { pub path: str, pub size: u64, pub text: Option<str> = Option.None }
 
 /// A place the page shows, and what it looked like when it was last asked for.
@@ -120,7 +120,6 @@ layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let shown: std.sync.Mutex<Vec<Shown>> = no_places()
 
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.method != "list" && c.method != "read" { fail host.Refused { message: "there is no ${c.method}" } }
         let path = std.json.decode<str>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is not a path" } }
         if !path.starts_with("/") { fail host.Refused { message: "the path must be a full one" } }
         let now = std.sys.Clock.wall().ns / 1_000_000
@@ -145,8 +144,15 @@ layer Files: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     }
 }
 
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "list", takes: roam.shape<str>(), answers: roam.shape<Folder>(), people: "editor" }
+        roam.Method { name: "read", takes: roam.shape<str>(), answers: roam.shape<File>(), people: "editor" }
+    ] }
+}
+
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(roam.About {}) { provide { Files } { host.serve()? } }? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Files } { host.serve()? } }? }
 }
 
 test "folders come first, and a file that isn't text says so" {

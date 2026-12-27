@@ -7,7 +7,7 @@ namespace terminals.server
 struct Info { pub id: str, pub session: str, pub number: u64, pub name: str = "", pub cwd: str, pub agent: bool = false, pub shell: str, pub args: Vec<str> = [] }
 
 /// A key with the browser's name for it, or typed text, or pasted text.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Press { pub key: str = "", pub text: str = "", pub paste: str = "", pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false }
 
 /// Without `cols` the size stays.
@@ -16,7 +16,7 @@ struct Typed { pub keys: Vec<Press> = [], pub cols: u64 = 0, pub rows: u64 = 0 }
 
 /// A piece of a line in one look. `w` is its width in cells where letters may not have the width of one. Colors are a number from 0 to 255, #rrggbb, or empty.
 /// `l` has a letter for each of bold, dim, italic, underlined, struck and reversed.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Run {
     pub t: str
     @std.Json(omit_empty: true) pub w: Option<u64> = Option.None
@@ -25,20 +25,20 @@ struct Run {
     @std.Json(omit_empty: true) pub l: str = ""
 }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Spot { pub row: u64, pub col: u64 }
 
 /// The screen and the lines right above it, back to the last full block. `from` is the first line's number, counted since the terminal opened.
 /// `first` is the oldest line that is still kept, and `lap` counts the times lines were wrapped anew, which changes their numbers.
 /// `at` grows with every change. `full` is a program that uses the whole screen, such as an editor.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Screen {
     pub id: str, pub at: u64, pub cols: u64, pub rows: u64, pub lines: Vec<Vec<Run>>, pub from: u64, pub first: u64, pub lap: u64
     pub cursor: Option<Spot>, pub full: bool, pub ended: bool, pub code: str
 }
 
 /// A block of lines above the screen. They don't change any more.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Past { pub lines: Vec<Vec<Run>>, pub final: bool = true }
 
 @derive(std.Json)
@@ -468,9 +468,16 @@ layer Keeper(info: Info): host.Plugin needs { pty.PtySys, std.os.Libc, std.sys.C
     }
 }
 
+/// Only the plugin itself asks these.
+fn about_one() -> roam.About {
+    let out = roam.About {}
+    for name in ["state", "screen", "size", "keys", "past", "ready", "read", "close"] { out.methods.push(roam.Method { name: name.clone() }) }
+    out
+}
+
 /// What this program does when it is started as `keep ID.sock`.
 fn keep() needs { std.sys.Stdio, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
     let id = (std.sys.Env.arg(1) ?? "").replace(".sock", "")
     let info = std.json.decode<Info>(std.sys.Fs.read_text("$id.json") ?? "") ?? return
-    provide { Keeper(info) } { host.serve_until({ => while true { std.sys.Clock.sleep(std.time.seconds(3600)) } })? }
+    provide { Keeper(info) } { host.serve_until(about_one(), { => while true { std.sys.Clock.sleep(std.time.seconds(3600)) } })? }
 }

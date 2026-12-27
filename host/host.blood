@@ -25,17 +25,13 @@ pub struct Call {
     /// The signal, and the `state` it waited with. Both are JSON.
     pub value: str = "null"
     pub state: str = "null"
-    /// For a call from the page: the id of the person, and their role where they are: viewer, participant, editor or admin.
-    pub person: str = ""
-    pub role: str = ""
-    /// Their role in all of Roam, which can be another one. It is none for someone who was let into less.
-    pub role_in_all: str = ""
-    /// Their role in the project of the session, which can be lower than the one in the session. Empty without a project.
-    pub role_in_project: str = ""
+    /// Who asks. Roam says it, never the one who asks. `host.may` says what they may do in a place.
+    pub by: roam.Who = roam.Who {}
 }
 
+/// `code` says why a call wasn't let through, as in `No`. It is empty when the plugin itself refused.
 @derive(std.Json)
-pub struct Reply { pub ok: bool, pub text: str }
+pub struct Reply { pub ok: bool, pub text: str, @std.Json(omit_empty: true) pub code: str = "" }
 
 pub shareable service Plugin {
     /// Answers a call. Several can run at the same time.
@@ -58,12 +54,21 @@ pub fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoEr
 }
 
 /// The first byte says that the call was taken, so the caller knows whether it can safely ask again.
-priv fn take(move fd: std.os.Fd) needs { Plugin, std.sys.Net } {
+priv fn take(move fd: std.os.Fd, about: roam.About) needs { Plugin, std.sys.Fs, std.sys.Net } {
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, ['+']) ?? return
     let text = read_all(fd) ?? return
     let reply = match (try std.json.decode<Call>(text)).ok() {
-        .Some(c) => try { Reply { ok: true, text: Plugin.call(c)? } } catch { Refused { message } => Reply { ok: false, text: message.clone() } }
+        .Some(c) => try {
+            let_through(ROOT, about, c)?
+            let text = Plugin.call(c)?
+            let why = wrong_answer(about, c.method, text)
+            if !why.is_empty() { fail Refused { message: "${c.method} answered something else than it says it does: $why" } }
+            Reply { ok: true, text }
+        } catch {
+            No { code, message } => Reply { ok: false, text: message.clone(), code: code.clone() }
+            Refused { message } => Reply { ok: false, text: message.clone() }
+        }
         .None => Reply { ok: false, text: "that is not a call" }
     }
     std.sys.Net.send(fd, std.bytes.of_str(std.json.encode(reply))) ?? ()
@@ -72,10 +77,10 @@ priv fn take(move fd: std.os.Fd) needs { Plugin, std.sys.Net } {
 /// How many calls can run at the same time. More wait for their turn.
 const HANDS: u64 = 32
 
-priv fn answer_all(calls: std.sync.Channel<std.os.Fd>) needs { Plugin, std.sys.Net } {
+priv fn answer_all(calls: std.sync.Channel<std.os.Fd>, about: roam.About) needs { Plugin, std.sys.Fs, std.sys.Net } {
     loop {
         let fd: std.os.Fd = calls.recv() ?? return
-        take(move fd)
+        take(move fd, about)
     }
 }
 
@@ -100,11 +105,13 @@ const DRAIN_MS: u64 = 5_000
 
 /// Takes calls until Roam closes this program's stdin.
 pub fn serve() needs { Plugin, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
-    serve_until({ => let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new() })?
+    // `run` wrote it.
+    let about = std.json.decode<roam.About>(std.sys.Fs.read_text("${std.sys.Env.arg(1) ?? ""}.about") ?? "") ?? roam.About {}
+    serve_until(about, { => let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new() })?
 }
 
 /// Takes calls until `ended` returns, for a program that goes on without Roam. It listens on the socket its second argument names.
-pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn serve_until(about: roam.About, ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let socket = std.sys.Env.arg(1) ?? ""
     let listener = std.sys.Unix.listen_with_mode(socket, 64, 0o600)?
     defer std.sys.Net.close_quiet(move listener)
@@ -116,9 +123,8 @@ pub fn serve_until(ended: () -> ()) needs { Plugin, std.sys.Clock, std.sys.Env, 
     defer std.sync.WaitFlag.close(move closed)
     let finished = std.sync.WaitFlag.new()
     defer std.sync.WaitFlag.close(move finished)
-    let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$socket.about") ?? "") ?? roam.About {}
     scope {
-        let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls); true }) }
+        let hands = fork { let _ = std.tasks.run_workers<bool>(HANDS, { _ => answer_all(calls, about); true }) }
         let work = fork {
             while !closing.load(.Acquire) {
                 let again = Plugin.work() ?? break

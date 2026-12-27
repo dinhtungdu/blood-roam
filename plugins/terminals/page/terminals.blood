@@ -42,7 +42,7 @@ struct Typed { pub id: str, pub keys: Vec<Press> = [], pub cols: u64, pub rows: 
 struct Which { pub id: str }
 
 @derive(std.Json)
-struct Open { pub session: str, pub cwd: str }
+struct Open { pub cwd: str }
 
 @derive(std.Json)
 struct To { pub to: str }
@@ -82,7 +82,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "windows", slot: "terminals.windows", reads: ["place", "session"] },
         roam.Part { name: "screen", slot: "terminals.screen" },
         roam.Part { name: "past", slot: "terminals.past" },
-        roam.Part { name: "opened", slot: "chat.tool.terminal_open" },
+        roam.Part { name: "opened", slot: "chat.tool.terminals__open" },
     ] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     if a.part == "screen" { return screen(a) }
@@ -96,7 +96,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
             let number = if item.text.starts_with("[window ") { first_word(item.text[8..item.text.len()].clone()) } else { "" }
             "${roam.slot("part:chat/tool", "", a.given.encode())}${if number.is_empty() { "" } else { "<div class=\"item\"><a href=\"#${roam.safe(item.session)}/terminals/${roam.safe(number)}\">Open terminal ${roam.safe(number)}</a></div>" }}"
         }
-        _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.name, "terminals/list/${place.name}")}"
+        _ => "<style>$STYLE</style>${roam.slot_from("terminals.windows", place.name, "terminals/windows/${place.name}")}"
     }
     roam.Answer { html }
 }
@@ -128,16 +128,16 @@ fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
         let out = roam.Answer {}
         let which = roam.json(Which { id: (now ?? Window { id: "", number: 0 }).id })
         match h.name {
-            "new" => out.calls = [roam.Call { to: "terminals/open", args: roam.json(Open { session: session.id.clone(), cwd: session.cwd.clone() }), then: "opened" }]
+            "new" => out.calls = [roam.Call { to: "terminals/start", args: roam.json(Open { cwd: session.cwd.clone() }), then: "opened" }]
             "opened" => if h.ok { out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${session.id}/terminals/${(roam.from<Opened>(h.answer) ?? Opened { number: 1 }).number}" }) }] }
             "close" => out.calls = [roam.Call { to: "terminals/job", args: which, then: "job" }]
             "job" => {
                 state.closing = roam.from<str>(h.answer) ?? ""
-                if state.closing.is_empty() && h.ok { out.calls = [roam.Call { to: "terminals/close", args: which, then: "closed" }] }
+                if state.closing.is_empty() && h.ok { out.calls = [roam.Call { to: "terminals/end", args: which, then: "closed" }] }
             }
             "really" => {
                 state.closing = ""
-                out.calls = [roam.Call { to: "terminals/close", args: which, then: "closed" }]
+                out.calls = [roam.Call { to: "terminals/end", args: which, then: "closed" }]
             }
             "closed" => out.calls = [roam.Call { to: "roam/go", args: roam.json(To { to: "${session.id}/terminals" }) }]
             _ => state.closing = ""

@@ -11,7 +11,7 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
 | `plugin apply NAME` | builds it and puts it live. If that fails, the version before it stays and the output says why |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
-| `plugin ask NAME METHOD JSON` | asks the running server side, as the page does, and prints the answer. JSON can be left out |
+| `plugin ask NAME METHOD JSON` | asks the running server side, as the owner's page does, and prints the answer. JSON can be left out |
 | `plugin app NAME` | makes an app: a page of its own in a frame, with its own JavaScript if it wants any |
 
 Before you say that it works, try it with `plugin ask`: do what the person would do, then read back what the page would show. That also goes for what
@@ -22,7 +22,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 
 | The person wants | Make a plugin with |
 | --- | --- |
-| your commands, or another tool of yours, to look different in the chat | a part in the slot `chat.tool.bash`, or that tool's name. It is drawn once for each call, with the input in `item.input` and the output in `item.text` |
+| your commands, or another tool of yours, to look different in the chat | a part in the slot `chat.tool.bash`, or `chat.tool.PLUGIN__METHOD` for a plugin's tool. It is drawn once for each call, with the input in `item.input` and the output in `item.text` |
 | messages or replies to look different | a part that replaces `chat/user` or `chat/reply` |
 | something under a reply, next to Send or in the sidebar | a part in that place, from the list of places below |
 | other colors, fonts or spacing | a part in the slot `over` that draws only a `<style>` |
@@ -36,7 +36,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
 | helpers that work next to you, or an app that has an agent do something | a session started by the server side |
-| you to know something, or to work in some way, in every chat | nothing: write it down with `plugin ask prompt write`, as your instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
+| you to know something, or to work in some way, in every chat | nothing: write it down as instructions, as your own instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
@@ -137,7 +137,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
 | `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
-| `chat.tool.TOOL` | the calls of one tool, instead of `chat.tool` | |
+| `chat.tool.TOOL` | the calls of one tool, such as `chat.tool.terminals__open`, instead of `chat.tool` | |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | |
 | `composer` | the box to write in | `composer/composer` |
@@ -159,7 +159,7 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the computer that session works on. `roam.address(path)` makes a path fit for an address.
 
 `NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes, and when another session comes on screen.
-It knows that session from `c.session`, so let the answer name it when it depends on it. Someone who may not use server sides gets no such data.
+It knows that session from `c.session`, so let the answer name it when it depends on it. Someone whose role is too low for METHOD gets no such data.
 
 ### Calls
 
@@ -182,19 +182,21 @@ It knows that session from `c.session`, so let the answer name it when it depend
 
 ### People and roles
 
-Several people can use one Roam. Each has a role in all of Roam, in a project or in one session: `viewer` looks, `participant` also writes to the agent, `editor` also uses plugins' server sides, files and terminals,
+Several people can use one Roam. Each has a role in all of Roam, in a project or in one session: `viewer` looks, `participant` also writes to the agent and uses what people make together, `editor` also uses files and terminals and changes how things work,
 and `admin` also decides who gets in. `session.role` says what the person may do in the session on screen, and `me.role` in all of Roam. Leave out what they can't use: `roam.may(s.role, "editor")`.
 The server checks every request, so forgetting it only shows a button that gets refused.
 
-A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id, `c.role` their role there `c.role_in_project` the one in the session's project, and `c.role_in_all` the one in all of Roam, for what isn't about one session. They are empty when an agent, another plugin or a command asks.
-Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.person`.
+Each method of a server side says the lowest role it needs, for people and for agents, and Roam checks that before your code hears of the call. See "Methods" below.
+Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.by.id`.
+
+The agents of a session are editors of that session and nothing anywhere else, until a person gives them a role in a project or in all of Roam under Share. Their session is private then.
 
 ## The server side
 
 It is one program that stays up, and starts in `plugin-data/NAME`. `plugin new` shows all of it. A layer of `host.Plugin` has two functions:
 
-- `call(c)` answers a call. `c.method` is what was asked and `c.input` is JSON. An agent's tool call also has its folder in `c.cwd` and its session in
-  `c.session`. Several calls can run at once. To refuse, `fail host.Refused { message }`. A call from the page may take 60 seconds, and a tool 10 minutes.
+- `call(c)` answers a call. `c.method` is what was asked and `c.input` is JSON. An agent's tool call also has its folder in `c.cwd`. `c.session` is the session the call comes from, and
+  `c.by` says who asks: its `kind` is person, agent, plugin or roam, with an `id` and a `name`. Several calls can run at once. To refuse, `fail host.Refused { message }`. A call from the page may take 60 seconds, and a tool 10 minutes.
 - `work()` runs in the background as soon as the plugin is live. It answers after how many milliseconds it wants to run again, or `.None` for never. It never overlaps itself.
 
 What the layer makes with `let` is opened in order before the first call, and what it closes with `defer` is closed in reverse after the last one: a file, a program, a connection.
@@ -202,6 +204,36 @@ A `let` takes one plain function call, so give it a function of its own, as `ope
 
 `main` is always the same: `host.run(about()) { provide { Mine } { host.serve()? } }?`. Every service the layer needs, such as `std.sys.Clock`, is named in its `needs`. A function of your own names what it uses too, as in
 `fn begin(c: host.Call) -> str needs { std.sys.Fs } fails { host.Refused }`, and a call to one that can fail ends in `?`.
+
+### Methods
+
+`about()` names every method that can be asked. One that isn't there is refused, so your code only gets calls that fit:
+
+```blood
+@derive(std.Json, roam.Shape)
+struct Expense {
+    /// What it was for.
+    pub text: str
+    pub cents: i64 = 0
+}
+
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "list", answers: roam.shape<Vec<Expense>>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "add", takes: roam.shape<Expense>(), people: "participant", agents: "participant", tool: "Write down what something cost." }
+        roam.Method { name: "limit", takes: roam.shape<i64>(), people: "admin", at: "roam" }
+    ] }
+}
+```
+
+- `takes` and `answers` are the shapes of the input and the answer, made from the type itself with `@derive(roam.Shape)`. An input that doesn't fit is refused with the field's name, and so is an answer.
+  A field with a default can be left out. For a field that `std.Json` renames, say `@roam.Shape(name: "type")`, and for a text that can only be some words `@roam.Shape(one_of: "a,b")`. Leave a shape out when there is nothing to say.
+- `people` and `agents` are the lowest role: `viewer` for looking, `participant` for writing what everybody writes, `editor` for changing how it works or for reaching files, `admin` for what only someone in charge should do.
+  Empty means none of them, and then only other plugins and Roam ask it. For what changes what agents may do or are told, use `editor` for people and `admin` for agents.
+- The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
+  the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it.
+- With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
+  What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
 **What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.
 Inside `lines.with { mut all => ... }` read or change it, and `host.save("lines", all)?` keeps it. Give new fields a default, so older data still opens. A `?` in there leaves the whole function.
@@ -296,11 +328,10 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 
 `about()` answers a `roam.About`:
 
-- `tools`: a tool is called as a method with the tool's name. What it answers is what the agent reads, so it needn't be JSON. One named like a tool of Roam, such as `bash`, takes its place.
-  With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
+- `methods`: the ones with words in `tool` are the agent's tools, as described above. To change what a tool of Roam does, such as `bash`, use the hooks `before_tool` and `after_tool`.
 - `prompt`: words for the agent's instructions, always the same.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
-  `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+  `roam.ToolCall`, with the tool's full name, and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
@@ -315,12 +346,12 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 A tool can wait for days without a program running: for a time, for something from outside, or for the person. It answers `host.wait(...)`, and is asked again with the same input once there is a reason:
 
 ```blood
-if c.method == "ask_person" {
+if c.method == "ask" {
     // The signal is the JSON that `answer` below was given.
     if c.wake == "signal" { return c.value.clone() }
     return host.wait(roam.Wait { text: "for your answer" })
 }
-if c.method == "answer" {
+if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
     let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a session, a call and a text" }
     host.signal(a.session, a.call, roam.json(a.text).encode())?
     return "null"
@@ -351,7 +382,8 @@ New tools and hooks are there from the agent's next step on. A plugin that isn't
 
 ### Asking another plugin
 
-`host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
+`host.other("NAME", "method", json)` asks the server side of another plugin, so apps can build on each other. It lets this plugin do everything. `host.other_for(c, "NAME", "method", json)` asks
+in the name of whoever made the call `c`, so they can't do more this way than by themselves. The layer then needs `std.sys.Clock`, `std.sys.Fs`, `std.sys.Net`, `std.sys.Poll` and `std.os.Libc`. A page asks any plugin with `NAME/METHOD` too.
 
 ### A place for other plugins
 

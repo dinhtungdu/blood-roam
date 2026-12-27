@@ -117,7 +117,7 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 /// Where the page asks from: the session in the header X-Roam-At, or all of Roam. Someone who is let into one session can
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
 priv fn asked_at(data: str, a: Asker, req: http.Request) -> Vec<str> needs { std.sys.Fs } {
-    places_of(data, a.book, req.header("X-Roam-At") ?? people.ROOT)
+    host.path_in(data, a.book, req.header("X-Roam-At") ?? people.ROOT)
 }
 
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
@@ -141,7 +141,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         // An <img> can't send a header, so the session is in the address.
         let at = people.ROOT.clone()
         for part in (std.bytes.to_str(req.query())?).split("&") { if part.starts_with("at=") { at = part[3..part.len()].clone() } }
-        a.need(places_of(setup.data, a.book, at), people.EDITOR)?
+        a.need(host.path_in(setup.data, a.book, at), people.EDITOR)?
         let path = "/"
         std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
         let far = host.session_in(setup.data, at).map({ move s => s.on }) ?? ""
@@ -177,7 +177,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
             if role == people.NONE { continue }
             let on = if s.on.is_empty() { "" } else { "a removed computer" }
             for c in computers { if c.id == s.on { on = c.name.clone() } }
-            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: role_name(role), on })
+            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: people.word(role), on })
         }
         return http.Response.json(200, out)
     }
@@ -188,7 +188,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
-        let places = places_of(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" })
+        let places = host.path_in(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" })
         a.need(places, people.EDITOR)?
         let on = try { host.computer_in(setup.data, asked.on)? } catch { host.Refused { message } => return http.Response.text(400, message.clone()) }
         let cwd = asked.cwd.clone()
@@ -296,12 +296,19 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.P
             let a = try { who(req, data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
             if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
             let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
-            // Plugins reach files and terminals, and keys are everybody's.
-            let lowest = if meta.route_id == ASK { people.EDITOR } else { people.ADMIN }
+            // Keys are everybody's. Each method of a plugin has a lowest role of its own, which the plugin's program checks.
+            let lowest = if meta.route_id == ASK { people.VIEWER } else { people.ADMIN }
             if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
-                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)), role_in_all: role_name(a.role([people.ROOT.clone()])), role_in_project: if places.len() == 3 { role_name(a.role(places[1..3])) } else { "" }, session: if host.is_id(places[0]) { places[0].clone() } else { "" } }, 60)?)).with_content_type("application/json") } catch {
+                let session = if host.is_id(places[0]) { places[0].clone() } else { "" }
+                let asked = try {
+                    let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
+                    let got = plugin.ask(data, req.param(0) ?? "", c, 60)?
+                    if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
+                        http.Response.text(match got.code { "role" => 403, "none" => 404, _ => 400 }, got.text.clone())
+                    }
+                } catch {
                     host.Refused { message } => http.Response.text(400, message.clone())
                     std.Malformed { .. } => http.Response.text(400, "that is not text")
                 }

@@ -2,14 +2,21 @@
 namespace terminals.server
 
 /// A terminal as the page lists it.
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
 struct Window { pub id: str, pub number: u64, pub name: str, pub title: str, pub cwd: str, pub agent: bool, pub ended: bool, pub code: str }
 
-@derive(std.Json)
-struct Open { pub session: str, pub cwd: str }
+@derive(std.Json, roam.Shape)
+struct Start { pub cwd: str }
 
-@derive(std.Json)
+@derive(std.Json, roam.Shape)
+struct Started { pub id: str, pub number: u64 }
+
+@derive(std.Json, roam.Shape)
 struct Which { pub id: str }
+
+/// Keys for a terminal, as `Typed` has them, and which one.
+@derive(std.Json, roam.Shape)
+struct Keys { pub id: str, pub keys: Vec<Press> = [], pub cols: u64 = 0, pub rows: u64 = 0 }
 
 /// What the agent's tools get. `window` is a number or a name.
 @derive(std.Json)
@@ -30,18 +37,28 @@ const MOST_FOR_AGENTS: u64 = 8
 const WAITS: str = r#""wait":{"type":"string","enum":["quiet","exit","none"],"description":"What to wait for before answering: quiet (nothing new for a moment), exit (the shell ends) or none."},"pattern":{"type":"string","description":"Wait until the new output matches this regular expression, instead of `wait`."},"ignore_case":{"type":"boolean"},"timeout":{"type":"number","description":"The longest wait in seconds, at most 120. Running out of time is no failure."}"#
 const WINDOW: str = r#""window":{"type":["integer","string"],"description":"The window's number, or the name it was opened with."}"#
 
-fn tool(name: str, description: str, fields: str, required: str, safe: bool) -> roam.Tool {
-    let schema = std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null
-    roam.Tool { name: name.clone(), description: description.clone(), schema, safe }
+fn tool(name: str, words: str, fields: str, required: str, safe: bool) -> roam.Method {
+    let takes = std.json.Value.parse("{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}") ?? std.json.Value.Null
+    roam.Method { name: name.clone(), takes, agents: "viewer", tool: words.clone(), safe }
 }
 
 fn about() -> roam.About {
-    roam.About { tools: [
-        tool("terminal_open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", false)
-        tool("terminal_send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", false)
-        tool("terminal_read", "What a terminal window printed since you last read it. A program that uses the whole screen, such as an editor, answers its screen. Doesn't wait unless you say so.", "$WINDOW,$WAITS", "\"window\"", false)
-        tool("terminal_list", "The terminal windows of this session, yours and the person's.", "", "", true)
-        tool("terminal_close", "Close a terminal window and end what runs in it.", WINDOW, "\"window\"", false)
+    roam.About { methods: [
+        // For the page. An editor of a chat uses its terminals.
+        roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor" }
+        roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor" }
+        roam.Method { name: "screen", takes: roam.shape<str>(), answers: roam.shape<Screen>(), people: "editor" }
+        roam.Method { name: "past", takes: roam.shape<str>(), answers: roam.shape<Past>(), people: "editor" }
+        roam.Method { name: "keys", takes: roam.shape<Keys>(), answers: roam.shape<Screen>(), people: "editor" }
+        roam.Method { name: "size", takes: roam.shape<Keys>(), people: "editor" }
+        roam.Method { name: "job", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "editor" }
+        roam.Method { name: "end", takes: roam.shape<Which>(), people: "editor" }
+        // For the agent.
+        tool("open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", false)
+        tool("send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", false)
+        tool("read", "What a terminal window printed since you last read it. A program that uses the whole screen, such as an editor, answers its screen. Doesn't wait unless you say so.", "$WINDOW,$WAITS", "\"window\"", false)
+        tool("list", "The terminal windows of this session, yours and the person's.", "", "", true)
+        tool("close", "Close a terminal window and end what runs in it.", WINDOW, "\"window\"", false)
     ] }
 }
 
@@ -55,7 +72,14 @@ fn is_id(id: str) -> bool {
 
 fn keeper(id: str, method: str, input: str, seconds: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
     if !is_id(id) || !(std.sys.Fs.exists("$id.json") ?? false) { fail wrong("this terminal is closed") }
-    host.ask(".", id, host.Call { method: method.clone(), input: input.clone() }, seconds)?
+    host.ask(".", id, host.Call { method: method.clone(), input: input.clone(), by: host.myself() }, seconds)?
+}
+
+/// A terminal of the chat the call is about. Someone who may use all of Roam can name any of them.
+fn of_chat(c: host.Call, id: str) -> str needs { std.sys.Fs } fails { host.Refused } {
+    let info: Option<Info> = if is_id(id) { (try std.json.decode<Info>(std.sys.Fs.read_text("$id.json") ?? "")).ok() } else { .None }
+    if info is .Some(i) { if c.session.is_empty() || i.session == c.session { return id.clone() } }
+    fail wrong("this terminal is closed")
 }
 
 /// Whether a keeper listens. After the computer restarted only its files are left.
@@ -154,7 +178,7 @@ fn job(pid: u32) -> str needs { std.sys.Process } {
 fn find(all: [(Info, State)], window: std.json.Value) -> (Info, State) fails { host.Refused } {
     let want = window.as_str() ?? window.encode()
     for pair in all { if !pair.0.name.is_empty() && pair.0.name == want || "${pair.0.number}" == want { return pair.clone() } }
-    fail wrong("there is no window $want. terminal_list shows which there are.")
+    fail wrong("there is no window $want. terminals__list shows which there are.")
 }
 
 /// A key by its name in tmux: C-c, M-x, Up. None for anything else, which is typed as text.
@@ -222,6 +246,8 @@ fn told(info: Info, pid: u32, r: Reading) -> str needs { std.sys.Clock, std.sys.
     out
 }
 
+fn which(c: host.Call) -> str { (std.json.decode<Which>(c.input) ?? Which { id: "" }).id.clone() }
+
 fn no_opening() -> std.sync.Mutex<bool> { std.sync.Mutex.new(false) }
 
 layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } {
@@ -229,12 +255,12 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
     let opening: std.sync.Mutex<bool> = no_opening()
 
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.method.starts_with("terminal_") {
+        if c.by.kind == "agent" {
             let a = std.json.decode<Asked>(c.input) catch { std.json.Bad { .. } => fail wrong("the input does not fit this tool") }
             let on = host.computer(c)?
             let all = windows(c.session)
             match c.method {
-                "terminal_open" => {
+                "open" => {
                     let cwd = if a.cwd.is_empty() { c.cwd.clone() } else { std.path.join(c.cwd, a.cwd) }
                     let info = opening.with { mut _o => open(c.session, on, cwd, a.name, true, shell)? }
                     let _ = keeper(info.id, "ready", "", 10)?
@@ -243,15 +269,15 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
                     let state = std.json.decode<State>(keeper(info.id, "state", "", 5)?) ?? fail wrong("the terminal gave no answer")
                     return told(info, state.pid, r)?
                 }
-                "terminal_send" => {
+                "send" => {
                     let (info, state) = find(all, a.window)?
                     return told(info, state.pid, reading(a, "quiet", 5.0))?
                 }
-                "terminal_read" => {
+                "read" => {
                     let (info, state) = find(all, a.window)?
                     return told(info, state.pid, reading(a, "none", 10.0))?
                 }
-                "terminal_list" => {
+                "list" => {
                     if all.is_empty() { return "There are no windows." }
                     let out = ""
                     for pair in all {
@@ -261,7 +287,7 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
                     }
                     return out
                 }
-                "terminal_close" => {
+                "close" => {
                     let (info, _s) = find(all, a.window)?
                     close(info.id)
                     return "Closed ${label(info)}."
@@ -272,32 +298,34 @@ layer Terminals(shell: str): host.Plugin needs { std.sys.Clock, std.sys.Fs, std.
         // What the page reads comes as one text, and what it does as a struct.
         let text = std.json.decode<str>(c.input) ?? ""
         match c.method {
-            "list" => {
+            "windows" => {
                 let out: Vec<Window> = []
-                for pair in windows(text) {
+                for pair in windows(if c.session.is_empty() { text.clone() } else { c.session.clone() }) {
                     let (i, s) = pair
                     out.push(Window { id: i.id.clone(), number: i.number, name: i.name.clone(), title: s.title.clone(), cwd: i.cwd.clone(), agent: i.agent, ended: s.ended, code: s.code.clone() })
                 }
                 std.json.encode(out)
             }
-            "screen" => keeper(text, "screen", "", 10)?
+            "screen" => keeper(of_chat(c, text)?, "screen", "", 10)?
             "past" => {
                 let slash = text.find("/") ?? fail wrong("which lines?")
-                keeper(text[0..slash], "past", text[slash + 1..text.len()], 10)?
+                keeper(of_chat(c, text[0..slash].clone())?, "past", text[slash + 1..text.len()], 10)?
             }
-            "keys" | "size" => keeper((std.json.decode<Which>(c.input) ?? Which { id: "" }).id, c.method, c.input, 10)?
-            "open" => {
-                let o = std.json.decode<Open>(c.input) catch { std.json.Bad { .. } => fail wrong("a terminal needs a session and a folder") }
-                let on = host.computer(host.Call { method: "", session: o.session.clone(), person: c.person.clone() })?
-                std.json.encode(opening.with { mut _o => open(o.session, on, o.cwd, "", false, shell)? })
+            "keys" | "size" => keeper(of_chat(c, which(c))?, c.method, c.input, 10)?
+            "start" => {
+                if c.session.is_empty() { fail wrong("a terminal belongs to a chat") }
+                let cwd = (std.json.decode<Start>(c.input) ?? Start { cwd: "/" }).cwd.clone()
+                let on = host.computer(c)?
+                let info = opening.with { mut _o => open(c.session, on, cwd, "", false, shell)? }
+                std.json.encode(Started { id: info.id.clone(), number: info.number })
             }
             // What closing it would end.
             "job" => {
-                let s = std.json.decode<State>(keeper((std.json.decode<Which>(c.input) ?? Which { id: "" }).id, "state", "", 5)?) ?? fail wrong("the terminal gave no answer")
+                let s = std.json.decode<State>(keeper(of_chat(c, which(c))?, "state", "", 5)?) ?? fail wrong("the terminal gave no answer")
                 std.json.encode(if s.ended { "" } else { job(s.pid) })
             }
-            "close" => {
-                close((std.json.decode<Which>(c.input) ?? Which { id: "" }).id)
+            "end" => {
+                close(of_chat(c, which(c))?)
                 "null"
             }
             _ => fail wrong("there is no ${c.method}")
