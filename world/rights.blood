@@ -17,6 +17,7 @@ pub fn Table.let_through(t: Table, about: roam.About, c: host.Call) fails { No }
     let least = if c.by.kind == "person" { m.people.clone() } else { m.agents.clone() }
     // No role changes this, so it is said first.
     if c.by.kind == "agent" && least.is_empty() { fail No { code: "role", message: "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } }
+    if c.by.kind == "agent" && m.main && host.conversation_id(c.conversation) != "${host.session_of(c.conversation)}.1" { fail No { code: "role", message: "Only the main agent of a chat can use ${m.name}." } }
     let at = place_of(m, c)
     if at.is_empty() { fail No { code: "fit", message: "the input needs the field `at`: \"roam\", or the id of a project or a chat" } }
     // An agent has no role outside of its chat until someone gives it one, so it learns what to ask for. All of Roam is no secret.
@@ -36,6 +37,7 @@ test "a method is only for those whose role is high enough where it counts" {
         roam.Method { name: "all", people: "editor", agents: "admin", at: "roam" }
         roam.Method { name: "there", people: "editor", agents: "editor", at: "input" }
         roam.Method { name: "inside", takes: roam.shape<u64>() }
+        roam.Method { name: "main", agents: "viewer", tool: "For the main agent.", main: true }
     ] }
     let said: Vec<str> = []
     let agent = agents("30")
@@ -46,6 +48,10 @@ test "a method is only for those whose role is high enough where it counts" {
         said.push(match (try t.let_through(about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
     }
     assert std.text.join(said, " ") == "ok none ok none role ok ok none ok role ok ok ok none"
+    let main = host.Call { method: "main", session: "30", conversation: "30.1", by: agent.clone() }
+    t.let_through(about, main)?
+    main.conversation = "30.2"
+    assert (try t.let_through(about, main)) is .Err(_)
     // An agent gets more only where a person gave it that.
     t.set_role("roam", "agent/30", "admin")?
     t.set_role("30", "agent/30", "viewer")?

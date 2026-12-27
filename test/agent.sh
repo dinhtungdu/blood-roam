@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 . test/lib.sh
 data=$(mktemp -d); work=$data/sessions/1/1
 mkdir -p "$work" "$data/run"
-echo "there is no server here" | tee "$data/run/prompt.failed" > "$data/run/roam.failed" # so the agent does not wait for it
+for one in roam prompt subagents; do echo "there is no server here" > "$data/run/$one.failed"; done # so the agent does not wait for them
 python3 test/model.py $model_port & model=$!
 trap 'kill $model; rm -rf "$data"' EXIT
 up $model_port

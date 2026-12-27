@@ -13,6 +13,7 @@ pub const LOG_VERSION: u64 = 1
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
 /// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
+/// A stopped event says in `by` who stopped it. The answer to a message with `back` goes there, which `host/helpers.blood` sees to.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
 @derive(std.Json)
@@ -45,6 +46,8 @@ pub struct Event {
     @std.Json(omit_empty: true) pub model: str = ""
     @std.Json(omit_empty: true) pub stop: str = ""
     @std.Json(omit_empty: true) pub usage: Option<ai.Usage> = Option.None
+    /// For a message: where the answer to it goes, and whether it must have a shape.
+    @std.Json(omit_empty: true) pub back: Option<host.Back> = Option.None
     /// When it was written, in milliseconds. A piece of a reply has none.
     @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
 }
@@ -102,7 +105,7 @@ pub fn needs_reply(events: [Event]) -> bool {
         } else if e.kind == "stopped" {
             seen = i + 1
             waiting = false
-        }
+        } else if e.kind == "done" { waiting = false }
         i += 1
     }
     i = 0
@@ -111,6 +114,31 @@ pub fn needs_reply(events: [Event]) -> bool {
         i += 1
     }
     waiting
+}
+
+/// What an agent that has to answer in a shape is told once, when it answered in words.
+const ASK_REPLY: str = "Call the reply tool with your result; your answer must be its arguments."
+
+priv fn ends(e: Event) -> bool { e.kind == "done" || e.kind == "error" || e.kind == "stopped" }
+
+/// Whether the model gave its answer in a shape, and the turn isn't ended yet.
+priv fn has_replied(events: [Event]) -> bool {
+    let out = false
+    for e in events { if ends(e) { out = false } else if e.kind == "result" && e.tool == host.REPLY && !e.failed { out = true } }
+    out
+}
+
+/// Whether one of the messages up to the event `heard`, which the model answers now, wants its answer in a shape, and nobody told it so again.
+priv fn owes_reply(events: [Event], heard: u64) -> bool {
+    let out = false
+    let i: u64 = 0
+    for e in events {
+        if ends(e) { out = false }
+        if i < heard && (e.back.clone().map({ move b => b.reply }) ?? false) { out = true }
+        if e.key == host.REPLY { out = false }
+        i += 1
+    }
+    out
 }
 
 /// The first event the model hasn't been given. Messages from there on are still unanswered.
@@ -174,6 +202,16 @@ test "an agent that was cut off is told from one that only starts" {
     assert cut_off([user.clone(), Event { kind: "resumed" }, reply.clone()]) == .Some(0)
     let open = open_calls([user.clone(), reply.clone(), Event { kind: "call", call_id: "1" }, done])
     assert open.len() == 1 && open[0].call.id == "2"
+}
+
+test "an answer in a shape ends the turn, and one in words is asked for the shape once" {
+    let task = Event { kind: "user", text: "a", back: .Some(host.Back { conversation: "1.1", reply: true }) }
+    assert owes_reply([task.clone()], 1) && !owes_reply([Event { kind: "user" }], 1) && !owes_reply([task.clone(), Event { kind: "done" }], 2)
+    assert !owes_reply([task.clone(), Event { kind: "assistant" }, Event { kind: "user", key: host.REPLY }], 3)
+    let given = [task, Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "1" }] }, Event { kind: "result", call_id: "1", tool: host.REPLY }].to_vec()
+    assert has_replied(given) && needs_reply(given)
+    given.push(Event { kind: "done" })
+    assert !has_replied(given) && !needs_reply(given) && !unfinished(given)
 }
 
 test "a message sent while the model was answering still needs a reply" {

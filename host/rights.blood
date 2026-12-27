@@ -7,6 +7,15 @@ namespace host
 @derive(std.Json, roam.Shape)
 pub struct No { pub code: str = "", pub message: str = "" }
 
+/// Whether an agent may use a method as a tool at all. One whose place is in its input counts when there is any place where it may.
+/// The first of the `places` is its session, and the last one all of Roam.
+pub fn may_use(m: roam.Method, places: [At]) -> bool {
+    if m.tool.is_empty() || m.agents.is_empty() || places.is_empty() { return false }
+    let last = places.len() - 1
+    for i in 0..places.len() { if (m.at == "input" || i == (if m.at == "roam" { last } else { 0 })) && roam.may(places[i].role, m.agents) { return true } }
+    false
+}
+
 /// What a running plugin says of itself. Empty when it isn't up, and then the call says so.
 pub fn about_of(run: str, name: str) -> roam.About needs { std.sys.Fs } { std.json.decode<roam.About>(std.sys.Fs.read_text("$run/$name.sock.about") ?? "") ?? roam.About {} }
 

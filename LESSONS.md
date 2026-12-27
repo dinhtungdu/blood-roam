@@ -124,7 +124,7 @@ Use what works on both, and don't ask which system it is.
 
 - Results of tool calls go back in the order of the calls.
 - A plugin can change the tools in the middle of a chat. Newer Claude models then refuse their old thinking, unless the request asks to drop it. `ai/anthropic.blood` does.
-- An agent that runs without the server waits 15 seconds for plugins with hooks. The tests write `run/prompt.failed` to skip that.
+- An agent that runs without the server waits 15 seconds for plugins with hooks. `test/agent.sh` writes `run/NAME.failed` for each of them to skip that.
 - A cheap model copies what the guide says. When it got something wrong, the fix was nearly always a clearer line in `PLUGINS.md`.
 
 ## Testing
@@ -155,11 +155,14 @@ Use what works on both, and don't ask which system it is.
 - What came and what went can have the same height. No observer tells of that, so the place is also checked after each draw.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
-## What subagents can build on
+## Subagents
 
-`host/core.blood` has `begin_conversation` (with `parent`, `call`, `key` and `report`), `say`, `add`, `signal`, `conversations`, `conversation_now` and `stop_conversation`. A tool waits with `host.wait`, and `hears: ["roam@1/settled"]` tells when a conversation ended its turn. One that a tool call started has a link under that call. A Stop in the chat leaves it alone, as in Pi. Claude Haiku built a simple version from `PLUGINS.md` alone in 55 seconds.
-
-In Pi, a subagent's answer comes back as a message, also in the middle of a turn, so the main agent never asks again and again. That is `report: true` here. `wait` makes the call itself wait for the answer.
+- **Where an answer goes belongs to the message, not to the conversation.** A subagent hears from the main agent, from other subagents and from people, also while it works on something else. So each message can say who wants its answer (`Back`), and the log alone says which messages an answer was for: those its agent had read by then. That also makes a crash harmless.
+- A message that comes in between the last answer and the end of its turn belongs to the next turn. Both the answers and a copy of a chat depend on that.
+- A call that waits is told by a signal, which can come before the call waits. A call that is over gets nothing, so an answer nobody waits for any more is lost, as in Pi.
+- What is copied of a chat must be whole lines from its start, because events name each other by their line.
+- The page showed one conversation. `of` on a slot gives the parts in it another one under the same names, so the chat and its box needed no change. An `id` is looked up within its `of`, because each chat has the same ones.
+- In a window under 64rem only the pane that was opened last shows. The chat beside it is still there but hidden, so a test that presses something in it presses nothing.
 
 ## Is a native app faster?
 

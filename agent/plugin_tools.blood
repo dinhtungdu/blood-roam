@@ -30,23 +30,16 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
     if got.ok { got.text.clone() } else { fail ToolFailed { message: got.text.clone() } }
 }
 
-/// Whether the agent may use a tool at all. One whose place is in its input counts when there is any place where it may.
-priv fn may_use(m: roam.Method, places: [host.At]) -> bool {
-    // The first one is the session, and the last one all of Roam.
-    let last = places.len() - 1
-    for i in 0..places.len() { if (m.at == "input" || i == (if m.at == "roam" { last } else { 0 })) && roam.may(places[i].role, m.agents) { return true } }
-    false
-}
-
-/// All tools, Roam's own first. A plugin's are called PLUGIN__METHOD.
+/// The tools the agent has, Roam's own first. A plugin's are called PLUGIN__METHOD. A conversation that was given only some has no others.
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
     // Without Roam's server no plugin can answer either, and then the agent has only its own tools.
-    let places = host.places_of("${ai.data_dir()}/run", s.session()) ?? return out
-    for pair in plugin.additions(ai.data_dir(), s.home)? {
+    let places = host.places_of("${ai.data_dir()}/run", s.session()) ?? []
+    let main = s.conversation() == host.conversation_id(s.session())
+    for pair in if places.is_empty() { [] } else { plugin.additions(ai.data_dir(), s.home)? } {
         let (name, about) = pair
         for m in about.methods {
-            if m.tool.is_empty() || m.agents.is_empty() || !may_use(m, places) { continue }
+            if m.main && !main || !host.may_use(m, places) { continue }
             out.tools.push(Tool { name: roam.tool_name(name, m.name), words: m.tool.clone(), takes: if m.takes.is_null() { object("", "") } else { m.takes.encode() }, answers: m.answers.clone(), safe: m.safe, plugin: name.clone(), method: m.name.clone() })
         }
         let words = about.prompt.clone()
@@ -58,6 +51,8 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
         if about.hooks.contains("before_shorten") { out.shorten.push(name.clone()) }
         if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
     }
+    if s.kept.tools is .Some(given) { out.tools.retain { t => given.contains(t.name) || !t.plugin.is_empty() && given.contains(t.plugin) } }
+    if !s.kept.reply.is_null() { out.tools.push(Tool { name: host.REPLY, words: "Gives your result to the agent that started you, in the shape it asked for, and ends your work after this step. Call it once, when you are done.", takes: s.kept.reply.encode(), answers: s.kept.reply.clone() }) }
     out
 }
 

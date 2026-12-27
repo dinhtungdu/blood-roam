@@ -1,0 +1,69 @@
+/// The look of the line over the message box, the list of subagents and the pane with one of them. The values are in `plugins/frame/page/style.blood`.
+namespace subagents.page
+
+const STYLE: str = """
+/* It begins where the message box does. */
+.agents { display: flex; flex: none; width: min(100% - 24px, 802px); margin: 0 auto 8px }
+.agents-chip { max-width: 100%; min-height: 28px; gap: 0; padding: 0 8px; scale: none }
+.agents-chip > .mark { margin-right: 6px }
+.agents-chip > .name { min-width: 0; overflow: hidden; color: var(--semantic-color-text-secondary); text-overflow: ellipsis; white-space: nowrap }
+.agents-chip.works > .name { color: var(--studio-ink) }
+.agents-chip > .count { flex: none; color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums; white-space: pre }
+.agents-chip > .asks { color: var(--studio-needs) }
+.agents-chip > .bad { color: var(--studio-failed) }
+.mark.still > i { opacity: 0.35; animation: none }
+
+/* The list, over the line and as wide as the chat has room. Its rows scroll under its name. */
+dialog.agents-list { width: min(26rem, calc(100vw - 24px)); max-width: none; max-height: min(26rem, calc(100dvh - 160px)); padding: 6px; overflow: hidden }
+dialog.agents-list[open] { display: flex; flex-direction: column }
+dialog.agents-list > header { flex: none }
+dialog.agents-list > input { flex: none; margin-bottom: 4px }
+.agents-rows { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.agents-rows > section + section { margin-top: 12px }
+.agents-rows h2 { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin: 0; padding: 0 8px; font: 500 var(--studio-small)/16px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+.agents-rows h2 > button, .agents-away { min-height: 28px; padding: 0 8px; font: inherit; scale: none }
+.agents-rows h2 > button { margin-right: -8px }
+.agents-away { gap: 2px; font: 500 var(--studio-small)/16px var(--semantic-font-family-ui) }
+.agents-away > .icon { width: 14px; height: 14px; transition: rotate var(--studio-quick) }
+.agents-away[aria-expanded=true] > .icon { rotate: 90deg }
+.agent-row { position: relative; display: flex; align-items: center; border-radius: var(--studio-corner) }
+.agent-row > a { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 4px 8px; border-radius: inherit; color: var(--studio-ink); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); text-decoration: none }
+.agent-row:hover > a { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.agent-row .what { flex: 1; min-width: 0 }
+.agent-row .first { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.agent-row .name { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap }
+/* It gives way before the name does. */
+.agent-row .model { flex: 0 100 auto; min-width: 0; overflow: hidden; color: var(--semantic-color-text-secondary); text-overflow: ellipsis; white-space: nowrap }
+.agent-row .forked { flex: none; display: inline-flex; color: var(--semantic-color-icon-secondary) }
+.agent-row .forked > .icon { width: 14px; height: 14px }
+.agent-row .why { display: block; overflow: hidden; color: var(--studio-failed); font: 400 var(--studio-small)/16px var(--semantic-font-family-ui); text-overflow: ellipsis; white-space: nowrap }
+.agent-row > button { flex: none; min-height: 28px; width: 28px }
+.agent-row > button > .icon { width: 16px; height: 16px }
+@media (hover: hover) and (width >= 48rem) {
+  /* What can be done comes in the place of the time, and the room for it is there from the start. */
+  .agent-row > button { position: absolute; right: 4px; opacity: 0 }
+  .agent-row .time { min-width: 28px; text-align: end }
+  .agent-row:is(:hover, :has(:focus-visible)) > button { opacity: 1 }
+  .agent-row:has(> button):is(:hover, :has(:focus-visible)) .time { visibility: hidden }
+}
+
+/* ---- One of them next to the chat. Its chat fills the pane it is in. */
+.tabs a.agent-tab { gap: 6px }
+.agent-tab > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.half.side .pane .pane.chat { margin: 0; border-radius: 0; background: none; box-shadow: none }
+
+@media (width < 48rem) {
+  dialog.agents-list { width: 100%; max-height: calc(100dvh - 96px) }
+  dialog.agents-list > header { padding: 0 8px }
+  .agent-row > a { min-height: 48px; padding-left: 8px; font-size: 1rem }
+  .agent-row > button { width: 44px; min-height: 44px }
+  .agent-row > button > .icon, .agent-row .forked > .icon { width: 20px; height: 20px }
+  .agents-rows h2, .agents-rows h2 > button, .agents-away { min-height: 44px }
+  .agents-chip { min-height: 36px }
+}
+/* On a phone the line is one of the row at the chat's foot, at its start. */
+@media (width < 48rem) and (pointer: coarse) {
+  .chat-foot .agents { flex: 1 1 0; width: auto; min-width: 0; margin: 0 }
+  html:is([data-keyboard=over], [data-keyboard=beside]) .chat-foot .agents { display: none }
+}
+"""

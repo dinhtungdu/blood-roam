@@ -38,7 +38,8 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
-| helpers that work next to you, or an app that has an agent do something | a conversation started by the server side |
+| helpers that work next to you | nothing: use your `subagents` tools |
+| an app that has an agent do something | a conversation started by the server side |
 | you to know something, or to work in some way, in every chat | nothing: write it down as instructions, as your own instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
@@ -155,8 +156,8 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `sidebar.header` | its top | `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100) |
 | `sidebar.foot` | its end | |
-| `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
-| `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `subagents/tab` (50), `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
+| `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `subagents/pane`, `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | after the chat's name in the bar | |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
@@ -170,7 +171,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.working`, `chat.clock`, `chat.only` | the pieces of a line of steps: what goes on now, for how long, and what the only step holds | `chat/working`, … |
 | `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
-| `chat.above` | between the chat and the composer | |
+| `chat.above` | between the chat and the composer | `subagents/bar` (50) |
 | `composer` | the box to write in. With `{"start":{"at":"roam","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
 | `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
 | `composer.controls` | next to Send | |
@@ -316,6 +317,7 @@ fn about() -> roam.About {
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
   the field `at` of the input names: "roam", or the id of a project or a session. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. For the plugin `acme.reading-list` it is `acme__reading_list__add`, with at most 64 letters. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
+  With `main: true` only the agent that people write to gets it, and not the ones that were started next to it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
 **What must last** goes in a file of its folder. `host.open("lines", start)` reads `lines.json` or begins with `start`, and gives the value in a lock.
@@ -468,6 +470,12 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
 - With `call: c.call` as well, the chat links to it under that tool call, and that call gets a signal when it is done: a `host.ConversationNow`, with `how` (done, failed or stopped) and `text`, its last reply.
   A call that starts several gives each a `key`. The same call and key never start a second one, so such a tool can be `safe: true`.
 - With `report: true` its last reply comes to the parent as a message from it, whenever it is done and no call waits for it. So a tool can start one and answer at once, and the agent there hears of it later.
+- `name` makes it a helper that people and agents know by that name, as the plugin subagents has them. No two in a session have the same, but for those that were put away. For such a one, or for any message:
+  - `back: .Some(host.Back { conversation, call })`, in `Begin` for the first message and in `host.Said` for later ones, says where the answer to that message goes: as a message to that conversation, or with a `call` as the signal of that call.
+    Each answer goes there once, also after a crash. With `reply: true` the answer must have the shape in `Begin.reply`, a JSON Schema: the agent there gets a tool `reply` for it, and `ConversationNow.result` has the answer. With `once: true` whoever answers is put away then.
+  - `cwd` and `on` give it a folder and a computer of its own, and `tools` the only tools it gets: their full names, or a plugin's name for all of its tools. `host.tool_sets(session)?` lists them. `fork: true` lets it begin with all that was said in the parent before the turn that is under way.
+  - `host.adjust(host.Adjust { conversation, what })?` puts it away or takes it out again, stops it, and changes its folder and its tools. `what` is `archive`, `restore`, `stop`, `place` or `tools`.
+- `from` and `by` with the kind `conversation` pass on what another agent of the session wrote. Otherwise it is your plugin's own.
 - Stop in the chat doesn't stop the ones it started. `host.stop_conversation(id)?` does.
 - `host.say(id, text)?` sends it a message, under your plugin's name. `host.add(id, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.conversation_now(id)?` says how it does, with its last reply.
   `host.session(id)?` has the session's title and folder, `host.change(host.Change { session, what, value })?` renames, archives, moves or deletes one, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
@@ -478,7 +486,8 @@ A plugin can also put something of its own in a chat: `host.add(c.conversation, 
 To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets a `roam.Item` with your `data`.
 
 So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
-A helper has the same tools, so it could start helpers too. To forbid that, refuse when `c.conversation` doesn't end in `.1`.
+A helper has the same tools, so it could start helpers too. To forbid that, give the method `main: true`.
+On the page, `roam.chat(id)` in a part shows the chat of another conversation of the session with a message box of its own, next to the main one.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 

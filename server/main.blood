@@ -128,6 +128,12 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
 priv fn asked_at(req: http.Request) -> str { req.header("X-Roam-At") ?? world.ROOT.clone() }
 
+/// What people call the computer with this id. Empty for this one.
+priv fn computer_name(all: [host.Computer], id: str) -> str {
+    for c in all { if c.id == id { return c.name.clone() } }
+    if id.is_empty() { "" } else { "a removed computer" }
+}
+
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
 priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
@@ -181,17 +187,17 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         let computers = host.computers_in(setup.data)
         for one in world.sessions_for(setup.data, a.who)? {
             let s = one.0.clone()
-            let on = if s.on.is_empty() { "" } else { "a removed computer" }
-            for c in computers { if c.id == s.on { on = c.name.clone() } }
+            let on = computer_name(computers, s.on)
             let f = host.facts_in(setup.data, s.id)
             let state = host.state_in(setup.data, s.id, f)
             let others: Vec<roam.Conversation> = []
             for c in host.conversations_in(setup.data, s.id) {
                 if c.parent.is_empty() { continue }
-                let one = host.state_in(setup.data, c.id, host.facts_in(setup.data, c.id))
+                let its = host.facts_in(setup.data, c.id)
+                let one = host.state_in(setup.data, c.id, its)
                 // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
                 if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
-                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one })
+                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one, name: c.name.clone(), touched: if its.touched > 0 { its.touched } else { c.created }, since: its.since, why: its.why.clone(), model: its.model.clone(), cwd: c.cwd.clone(), on: computer_name(computers, c.on), forked: c.forked, archived: c.archived })
             }
             out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.who.id), pinned: host.pinned_by(setup.data, s.id, a.who.id), archived: s.archived, id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, at: s.at.clone(), role: one.1.clone(), on })
         }
@@ -226,7 +232,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     // What follows is about a conversation. The session's own id means its first one.
     let id = req.param(0) ?? ""
     let s = world.session(setup.data, id) catch { world.No { .. } => return http.Response.status(404) }
-    if host.conversation_in(setup.data, id).is_none() { return http.Response.status(404) }
+    let c = host.conversation_in(setup.data, id) ?? return http.Response.status(404)
     let dir = host.conversation_dir(setup.data, id)
     need(a, s.id, if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
@@ -237,7 +243,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         return http.Response.no_content()
     }
     if req.route_id == STOP {
-        host.stop_in(setup.data, id)?
+        host.stop_in(setup.data, id, a.who)?
         return http.Response.no_content()
     }
     if req.route_id == CHOOSE {
@@ -253,6 +259,8 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     let say = req.json<Say>()?
     if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
     if s.archived > 0 { return http.Response.text(400, "This chat is in the archive. Restore it first.") }
+    // Whoever writes to a helper that was put away wants it back.
+    if c.archived > 0 { try { host.adjust_in(setup.data, host.Adjust { conversation: id.clone(), what: "restore" })? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") } }
     world.say(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: a.who.clone() })?
     start_agent(setup, s, id)?
     http.Response.no_content()

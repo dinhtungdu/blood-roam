@@ -73,6 +73,12 @@ fn rows_of(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, star
             asking = i.person
             continue
         }
+        // Who was started stands there with a name and how they are doing. A line that says that one was started would only repeat it.
+        if level < 4 && i.tool == "subagents__spawn" && started.contains(i.call) {
+            end_group(mut out, mut steps, "run")
+            out.push(one("result", i))
+            continue
+        }
         if is_step(i, level) { steps.push(i.clone()) } else {
             end_group(mut out, mut steps, "run")
             out.push(one("item", i))
@@ -127,6 +133,8 @@ fn tell(run: Row) -> Told {
             "read" => if n == 1 { "read a file" } else { "read $n files" }
             "edit" => if n == 1 { "edited a file" } else { "edited $n files" }
             "wait" => "waited"
+            "subagents__spawn" => if n == 1 { "started a subagent" } else { "started $n subagents" }
+            "subagents__send" => if n == 1 { "messaged a subagent" } else { "messaged subagents $n times" }
             _ => if n == 1 { "used ${plain(name)}" } else { "used ${plain(name)} $n times" }
         })
     }
@@ -143,7 +151,7 @@ fn tell(run: Row) -> Told {
 fn plain(tool: str) -> str { tool.replace("__", " ").replace("_", " ") }
 
 /// Only for the words above.
-priv fn capital(text: str) -> str { "${match text[0..1] { "r" => "R", "e" => "E", "w" => "W", _ => "U" }}${text[1..text.len()]}" }
+priv fn capital(text: str) -> str { "${std.text.upper(text[0..1])}${text[1..text.len()]}" }
 
 /// How long something took: "8s", "2m 08s", "1h 05m". Nothing for less than a second.
 fn long(from: i64, to: i64) -> str {
@@ -184,6 +192,13 @@ test "quiet lines take no room, but one at the top stays, and so they do when th
     let failed = roam.ItemLine { by: "subagent", failed: true, ..line("5", "user") }
     let said = [line("1", "user"), entry.clone(), failed.clone()].to_vec()
     assert shape(rows_of(said, 2, false, [], [])) == "item item" && shape(rows_of(said, 2, false, ["chat.entry.todos/added"], [])) == "item item item"
+}
+
+test "a subagent that was started is one row" {
+    let call = roam.ItemLine { tool: "subagents__spawn", call: "c", ..line("2", "tool") }
+    let all = [line("1", "user"), line("3", "tool"), call.clone(), line("4", "tool")].to_vec()
+    assert shape(rows_of(all, 2, false, [], ["c"])) == "item run result run" && shape(rows_of(all, 4, false, [], ["c"])) == "item item item result item"
+    assert shape(rows_of(all, 2, false, [], [])) == "item run3"
 }
 
 test "what waits for a person stands by itself, and the end says that work goes on" {

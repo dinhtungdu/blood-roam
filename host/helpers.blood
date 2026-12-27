@@ -1,0 +1,289 @@
+/// What makes a conversation a helper of its own: where the answers to its messages go, a copy of a chat to begin with, a name that is free,
+/// and what can change while it lives: its folder, its tools, and whether it is put away.
+namespace host
+
+/// The tool that an agent answers with when its answer has a shape.
+pub const REPLY: str = "reply"
+
+/// Fails when another conversation of the session has the name. Those that were put away gave theirs back.
+priv fn free_name(root: str, session: str, name: str) needs { std.sys.Fs } fails { Refused } {
+    if name.is_empty() { return }
+    for c in conversations_in(root, session) { if c.name == name && c.archived == 0 { fail Refused { message: "There is a $name already." } } }
+}
+
+/// The log of a conversation up to where its last turn ended, for one that begins with a copy of it. Empty when nothing was answered yet.
+/// Whole lines from the start, because events name each other by the number of their line.
+fn before_turn(log: str) -> str {
+    let lines = log.lines()
+    let inputs: Vec<u64> = []
+    let seen: u64 = 0
+    let end: u64 = 0
+    let answered = false
+    let heard: u64 = 0
+    for i in 0..lines.len() {
+        let l = std.json.decode<Line>(lines[i]) ?? continue
+        match l.kind {
+            "user" | "entry" => if !l.text.is_empty() { inputs.push(i) }
+            "assistant" => seen = l.seen
+            "done" | "error" | "stopped" => {
+                end = i + 1
+                heard = seen
+                answered = l.kind == "done"
+            }
+            _ => ()
+        }
+    }
+    let cut = end
+    // A message that came in while the last answer was written belongs to the turn after it.
+    if answered { for i in inputs { if i >= heard && i < cut { cut = i } } }
+    let out = ""
+    for l in lines.slice(0, cut) { out.push("$l\n") }
+    if cut < end { out.push("${std.json.encode(Line { kind: "done" })}\n") }
+    out
+}
+
+/// One answer, and where it goes. `by` is who stopped it.
+struct Owed { back: Back, now: ConversationNow, by: str }
+
+/// The answers of a conversation after the turn `told`. An answer is for the messages that its agent had read by then. A failure and a stop are for all there were.
+fn owed_in(root: str, id: str, told: u64) -> Vec<Owed> needs { std.sys.Fs } {
+    let out: Vec<Owed> = []
+    let waiting: Vec<(u64, Back)> = []
+    let now = ConversationNow { conversation: conversation_id(id), session: session_of(id), how: "" }
+    let seen: u64 = 0
+    let i: u64 = 0
+    for l in log_of(root, id) {
+        match l.kind {
+            "user" | "entry" => if l.back is .Some(b) { waiting.push((i, b.clone())) }
+            "assistant" => {
+                seen = l.seen
+                now.text = said_in(l)
+            }
+            "result" => if l.tool == REPLY && !l.failed { now.result = l.data.clone() ?? std.json.Value.Null }
+            "done" | "error" | "stopped" => {
+                now.turn += 1
+                now.how = if l.kind == "error" { "failed" } else { l.kind.clone() }
+                if l.kind == "error" { now.text = l.text.clone() }
+                let later: Vec<(u64, Back)> = []
+                let gone: Vec<Back> = []
+                for w in waiting {
+                    if l.kind == "done" && w.0 >= seen { later.push(w.clone()) } else if now.turn > told && !holds(gone, w.1) {
+                        gone.push(w.1.clone())
+                        out.push(Owed { back: w.1.clone(), now: now.clone(), by: l.by.clone().map({ move w => "${w.kind} ${w.id}" }) ?? "" })
+                    }
+                }
+                waiting = later
+                now.result = std.json.Value.Null
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn holds(all: [Back], b: Back) -> bool {
+    for a in all { if a.conversation == b.conversation && a.call == b.call { return true } }
+    false
+}
+
+/// Brings each answer where it goes. A crash in the middle makes it run again, and the same answer then counts once.
+priv fn tell_answers(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let f = facts_in(root, id)
+    let turn = how_in(root, id).turn
+    if f.told >= turn { return }
+    let c = conversation_in(root, id) ?? return
+    let away = false
+    for o in owed_in(root, id, f.told) {
+        // Whoever answered once is put away before the answer is there, so its name is free by then.
+        if o.back.once && o.now.how == "done" && !away {
+            away = true
+            put_away(root, id, now_ms())?
+        }
+        if !o.back.call.is_empty() {
+            let text = std.json.encode(o.now)
+            let had = false
+            for l in log_of(root, o.back.conversation) { if l.kind == "signal" && l.call_id == o.back.call && l.text == text { had = true } }
+            if !had { let _ = signal_in(root, o.back.conversation, o.back.call, text)? }
+            continue
+        }
+        // Who stopped it knows.
+        if o.by == "conversation ${o.back.conversation}" || conversation_in(root, o.back.conversation).is_none() { continue }
+        let text = match o.now.how {
+            "done" => if o.now.text.trim().is_empty() { "It left no closing message." } else { o.now.text.clone() }
+            "failed" => "It failed: ${o.now.text}"
+            _ => if o.by.starts_with("person") { "The user stopped this subagent." } else { "It was stopped." }
+        }
+        say_in(root, o.back.conversation, Said { text, key: "${c.id} ${o.now.turn}", by: roam.Who { kind: "subagent", id: c.id.clone(), name: c.title.clone() } })?
+    }
+    keep_facts(root, id, { mut f => f.told = turn })?
+}
+
+priv fn put_away(root: str, id: str, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
+        if conversation_in(root, id) is .Some(c) {
+            let now = c.clone()
+            now.archived = at
+            keep_conversation(root, now)?
+        }
+    }?
+}
+
+priv fn keep_conversation(root: str, c: Conversation) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("${conversation_dir(root, c.id)}/conversation.json", std.bytes.of_str(std.json.encode(c)))?
+}
+
+/// What changes about a conversation that something started: `archive` puts it away, which stops it, and `restore` takes it out again.
+/// `place` is its folder and computer, and without a folder it works where its session does. `tools` is as in `Conversation`. `stop` stops it, and `by` is who did,
+/// so that they aren't told what they know. What its agent gets changes with its next request.
+@derive(std.Json, roam.Shape)
+pub struct Adjust {
+    pub conversation: str
+    @roam.Shape(one_of: "archive,restore,place,tools,stop") pub what: str
+    pub cwd: str = ""
+    pub on: str = ""
+    pub tools: Option<Vec<str>> = Option.None
+    pub by: roam.Who = roam.Who {}
+}
+
+pub fn adjust_in(root: str, a: Adjust) needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let id = known(root, a.conversation)?.id.clone()
+    if number_of(id) == "1" && a.what != "stop" { fail Refused { message: "That is the chat itself, and not one that was started in it." } }
+    if a.what == "stop" { return stop_in(root, id, a.by)? }
+    std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
+        let c = known(root, id)?
+        match a.what {
+            "archive" => if c.archived == 0 { c.archived = now_ms() }
+            "restore" => if c.archived > 0 {
+                free_name(root, session_of(id), c.name)?
+                c.archived = 0
+            }
+            "place" => {
+                c.cwd = a.cwd.clone()
+                c.on = a.on.clone()
+            }
+            "tools" => c.tools = a.tools.clone()
+            _ => fail Refused { message: "there is no ${a.what}" }
+        }
+        keep_conversation(root, c)?
+    }?
+    if a.what == "archive" { stop_in(root, id, a.by)? }
+}
+
+/// Tools that an agent can be given: one of Roam's own by its name, or all of a plugin's by the plugin's.
+@derive(std.Json, roam.Shape)
+pub struct ToolSet { pub name: str, pub tools: Vec<str> }
+
+const OWN_TOOLS: [str; 5] = ["read", "write", "edit", "bash", "wait"]
+
+/// What the agents of a session have, without the tools that only the main one gets. `places` are where they are, with their role in each.
+pub fn tool_sets_in(root: str, places: [At]) -> Vec<ToolSet> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<ToolSet> = []
+    for name in OWN_TOOLS { out.push(ToolSet { name: name.clone(), tools: [name.clone()] }) }
+    let sets: Vec<ToolSet> = []
+    for f in std.sys.Fs.list("$root/run")? {
+        if !f.name.ends_with(".sock") || f.name == "roam.sock" { continue }
+        let name = f.name[0..f.name.len() - ".sock".len()].clone()
+        let tools: Vec<str> = []
+        for m in about_of("$root/run", name).methods { if !m.main && may_use(m, places) { tools.push(roam.tool_name(name, m.name)) } }
+        if !tools.is_empty() { sets.push(ToolSet { name, tools }) }
+    }
+    sets.sort_by({ a, b => a.name.cmp(b.name) })
+    out.append_move(move sets)
+    out
+}
+
+test "an answer goes to whoever asked, once for each, and never to one who stopped it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Posix, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        std.sys.Fs.make_dir_all("/r/run")?
+        let top = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?.id
+        log_line("/r", top, Line { kind: "call", call_id: "c" })?
+        let back = Back { conversation: top.clone() }
+        let one = begin_in("/r", Begin { text: "look", parent: top.clone(), name: "scout", back: .Some(back.clone()) }, "")?.id
+        let main = roam.Who { kind: "conversation", id: top.clone(), name: "main" }
+        say_in("/r", one, Said { text: "and there", by: main.clone(), back: .Some(back.clone()) })?
+        // This one waits in a call, and the next message came in after the answer was begun.
+        say_in("/r", one, Said { text: "how many", by: main.clone(), back: .Some(Back { conversation: top.clone(), call: "c" }) })?
+        log_line("/r", one, Line { kind: "assistant", seen: 4, blocks: [Block { kind: "text", text: "found" }] })?
+        say_in("/r", one, Said { text: "more", by: main.clone(), back: .Some(back.clone()) })?
+        log_line("/r", one, Line { kind: "done" })?
+        log_line("/r", one, Line { kind: "assistant", seen: 6, blocks: [Block { kind: "text", text: "more found" }] })?
+        log_line("/r", one, Line { kind: "done" })?
+        settled_in("/r", one)?
+        // As after a crash in the middle of it.
+        keep_facts("/r", one, { mut f => f.told = 0 })?
+        settled_in("/r", one)?
+        let got: Vec<str> = []
+        for l in log_of("/r", top) { if l.by is .Some(w) { got.push("${w.kind} ${w.name}: ${l.text}") } else if l.kind == "signal" { got.push("signal ${(std.json.decode<ConversationNow>(l.text)?).text}") } }
+        assert std.text.join(got, ", ") == "subagent scout: found, signal found, subagent scout: more found"
+        // A person's own message is answered to them alone.
+        say_in("/r", one, Said { text: "hi", by: roam.Who { kind: "person", id: "1" } })?
+        log_line("/r", one, Line { kind: "assistant", seen: 10 })?
+        log_line("/r", one, Line { kind: "done" })?
+        settled_in("/r", one)?
+        let before = log_of("/r", top).len()
+        // Who stopped it isn't told, and everybody else is.
+        say_in("/r", one, Said { text: "x", back: .Some(back.clone()) })?
+        adjust_in("/r", Adjust { conversation: one.clone(), what: "stop", by: main.clone() })?
+        assert log_of("/r", top).len() == before && how_in("/r", one).how == "stopped"
+        say_in("/r", one, Said { text: "y", back: .Some(back.clone()) })?
+        stop_in("/r", one, roam.Who { kind: "person", id: "1" })?
+        assert log_of("/r", top)[before].text == "The user stopped this subagent."
+        // One at rest has nothing to stop.
+        stop_in("/r", one, main)?
+        assert how_in("/r", one).turn == 5
+    }
+}
+
+test "one that was put away gives its name back, reads nothing until it is back, and one for a single answer goes by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Posix, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        std.sys.Fs.make_dir_all("/r/run")?
+        std.sys.Clock.sleep(std.time.seconds(1))
+        let top = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?.id
+        let ask = Begin { text: "b", parent: top.clone(), name: "scout", cwd: "/tmp", tools: .Some([]), back: .Some(Back { conversation: top.clone(), once: true }) }
+        let one = begin_in("/r", ask, "")?.id
+        let twice: Option<Conversation> = try begin_in("/r", ask, "")
+        assert twice.is_none() && work_in("/r", one).map({ move s => s.cwd }) == .Some("/tmp") && work_in("/r", top).map({ move s => s.cwd }) == .Some("/")
+        assert (conversation_in("/r", one).map({ move c => c.tools }) ?? .None) is .Some(_)
+        log_line("/r", one, Line { kind: "assistant", seen: 2 })?
+        log_line("/r", one, Line { kind: "done" })?
+        settled_in("/r", one)?
+        std.sys.Fs.remove("${conversation_dir("/r", one)}/working")?
+        assert (conversation_in("/r", one).map({ move c => c.archived }) ?? 0) == 1000 && log_of("/r", top)[2].text == "It left no closing message."
+        say_in("/r", one, Said { text: "late" })?
+        assert !std.sys.Fs.exists("${conversation_dir("/r", one)}/working")?
+        let two = begin_in("/r", ask, "")?.id
+        let taken: Option<()> = try adjust_in("/r", Adjust { conversation: one.clone(), what: "restore" })
+        assert taken.is_none()
+        adjust_in("/r", Adjust { conversation: two.clone(), what: "archive" })?
+        assert how_in("/r", two).how == "stopped" && !std.sys.Fs.exists("${conversation_dir("/r", two)}/working")?
+        adjust_in("/r", Adjust { conversation: one.clone(), what: "restore" })?
+        adjust_in("/r", Adjust { conversation: one.clone(), what: "place" })?
+        adjust_in("/r", Adjust { conversation: one.clone(), what: "tools" })?
+        let now = known("/r", one)?
+        assert now.archived == 0 && now.tools.is_none() && work_in("/r", one).map({ move s => s.cwd }) == .Some("/")
+        let chat: Option<()> = try adjust_in("/r", Adjust { conversation: top, what: "archive" })
+        assert chat.is_none()
+    }
+}
+
+test "a copy has what was said before the turn that is under way" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        std.sys.Fs.make_dir_all("/r/run")?
+        let top = begin_in("/r", Begin { text: "one", cwd: "/" }, "")?.id
+        let new = begin_in("/r", Begin { text: "task", parent: top.clone(), fork: true }, "")?.id
+        assert log_of("/r", new).len() == 2 && log_of("/r", new)[0].kind == "start"
+        log_line("/r", top, Line { kind: "assistant", seen: 2 })?
+        // It came in while the first answer was written.
+        log_line("/r", top, Line { kind: "user", text: "two" })?
+        log_line("/r", top, Line { kind: "done" })?
+        log_line("/r", top, Line { kind: "assistant", seen: 4 })?
+        let copy = begin_in("/r", Begin { text: "task", parent: top.clone(), fork: true, back: .Some(Back { conversation: top.clone() }) }, "")?.id
+        let kinds: Vec<str> = []
+        for l in log_of("/r", copy) { kinds.push(if l.text.is_empty() { l.kind.clone() } else { l.text.clone() }) }
+        assert std.text.join(kinds, " ") == "start one assistant done task" && facts_in("/r", copy).told == 1
+    }
+}

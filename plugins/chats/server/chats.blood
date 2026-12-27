@@ -70,12 +70,10 @@ fn other(c: host.Call, id: str, instead: str) -> str needs { host.Reach } fails 
     to
 }
 
-/// A model there is a key for, as "provider/model".
+/// Fails when a chat can't use the model "provider/model".
 fn known(name: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    let m = ai.find(ai.models(), name, "chat") ?? fail no("There is no chat model called $name. `modeltools__models` with the type chat lists the ones you can use.")
-    if !ai.can_use(m.api) { fail no("Roam can't use ${m.api} models yet.") }
-    let access = ai.access(m.provider)
-    if !access.problem.is_empty() { fail no(access.problem) }
+    let why = ai.not_usable(name)
+    if !why.is_empty() { fail no(why) }
 }
 
 fn args<T: std.Json>(text: str) -> T fails { host.Refused } {

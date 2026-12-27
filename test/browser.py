@@ -405,6 +405,97 @@ def desk():
     want(title(levels_one) is None, "it is gone")
 
 
+def spawn(name, task):
+    return "RUN " + json.dumps({"name": "subagents__spawn", "input": {"name": name, "task": task}})
+
+
+def subagents():
+    """The line over the message box, the list, and a subagent next to the chat, with a message box of its own."""
+    chip = "document.querySelector('.agents-chip')?.textContent"
+    rows = "[...document.querySelectorAll('.agent-row .name')].map((n) => n.textContent).join()"
+    beside = "document.querySelector('.half.side .pane.chat')"
+    browser.screen(1280, 800)
+    go(session)
+    want(not browser.run("!!document.querySelector('.agents-chip')"), "no line without subagents")
+    say(session, spawn("scout", 'RUN {"name":"bash","input":{"command":"sleep 40"}}') + "\n" + spawn("poet", "a rhyme"))
+    until(f"{chip} === 'Subagents · 1 running'", "how many work")
+    browser.run("document.querySelector('.agents-chip').click()")
+    until(f"{rows} === 'scout,poet'", "the list, with who works first")
+    until("/^\\d+s$/.test(document.querySelector('.agent-row .time').textContent)", "how long it has been at it")
+    browser.run("document.querySelector('.agent-row a').click()")
+    until(f"{AT} === '{session}/-/subagents/2' && {SHUT}", "a press closes the list and opens it")
+    until(f"{beside}?.querySelector('.composer textarea')?.placeholder === 'Message scout…' && !!{beside}.querySelector('.stop')", "its chat, with its own box")
+    want(browser.run("document.querySelector('.tabs .agent-tab').textContent") == "scout", "its name on the tab")
+    # What is done there is done to that one, and the main chat stays as it is.
+    browser.run(f"{beside}.querySelector('.stop').click()")
+    until(f"!{beside}.querySelector('.stop')", "it stops")
+    until(f"{chip} === 'Subagents · 2'", "and the line says so")
+    browser.run(f"{beside}.querySelector('#message').focus()")
+    browser.write("and you")
+    browser.run(f"{beside}.querySelector('.send').click()")
+    until(f"[...{beside}.querySelectorAll('.reply')].some((r) => r.textContent.includes('Done: and you') && r.querySelector('[aria-label=Quote]'))", "its answer to a message from there")
+    want(not browser.run("[...document.querySelectorAll('.half:not(.side) .turn')].some((t) => t.textContent.includes('and you'))"), "which the main chat doesn't show")
+    browser.run(f"[...{beside}.querySelectorAll('[aria-label=Quote]')].at(-1).click()")
+    until(f"{beside}.querySelector('#message').value.startsWith('> Done: and you')", "a quote goes to the box beside it")
+    want(browser.run("document.querySelector('.half:not(.side) #message').value === '' && document.activeElement === document.querySelector('.side #message')"), "and not to the other one")
+    browser.run(f"(() => {{ const m = {beside}.querySelector('#message'); m.value = ''; m.dispatchEvent(new Event('input', {{ bubbles: true }})) }})()")
+
+    # Put away, and taken back by a message.
+    browser.run("document.querySelector('.agents-chip').click()")
+    until("document.querySelectorAll('.agent-row').length === 2", "the list again")
+    browser.run("document.querySelector('.agent-row [aria-label=\"Archive scout\"]').click()")
+    until(f"{rows} === 'poet'", "one is put away")
+    until(f"{beside}.querySelector('#message').placeholder === 'Sending restores this subagent'", "its box says what a message does")
+    browser.run("document.querySelector('.agents-away').click()")
+    until(f"{rows} === 'poet,scout'", "it is under Archived")
+    browser.run("document.querySelector('[aria-label=\"Archive poet\"]').click()")
+    until("document.querySelectorAll('.agents-rows [on-click=restore]').length === 2", "the list stays when all are put away")
+    browser.run("document.querySelector('dialog[open]').close()")
+    until("!document.querySelector('.agents')", "and the line goes with it")
+    api(f"/api/sessions/{session}.2/say", {"text": "back"})
+    until(f"{chip} === 'scout'", "a message brings it back, and one alone is called by its name")
+
+    # On a phone one pane has the screen, and the list is a sheet that Back closes.
+    browser.screen(390, 844)
+    until(f"!!{beside}?.offsetWidth && !document.querySelector('.half:not(.side)').offsetWidth", "the subagent alone")
+    want(not browser.run("document.documentElement.scrollWidth > innerWidth"), "nothing scrolls sideways")
+    time.sleep(0.3)
+    # Its box is a pill over the phone's bar, and Back puts it down before it leaves the pane.
+    pill = f"!!{beside}.querySelector('.composer.rests')"
+    until(pill, "a pill in the pane")
+    x, y, wide, high = box(".side .composer")
+    want((x + wide, high) == (378, 46) and y + high < box(".dock")[1] and box(".dock")[3] == 46, "the pill stands over the bar", (x, y, wide, high, box(".dock")))
+    browser.press(".side .write")
+    until(f"!{pill} && document.activeElement === {beside}.querySelector('#message')", "the box after a press, with the cursor in it")
+    want(box(".side .composer")[2] == 366, "it is as wide as the phone", box(".side .composer"))
+    time.sleep(0.3)
+    browser.run("history.back()")
+    until(pill, "the pill after Back")
+    want(browser.run(AT) == f"{session}/-/subagents/2", "and the pane stays", browser.run(AT))
+    time.sleep(0.3)
+    browser.press(".narrow-only")
+    until(f"{AT} === '{session}' && !!document.querySelector('.agents-chip')?.offsetWidth", "back to the chat")
+    x, y, wide, high = box(".agents-chip")
+    px, py, _, tall = box(".composer")
+    want(x == 12 and high == 36 and abs(y + high / 2 - py - tall / 2) <= 1 and x + wide < px, "the line is in one row with the pill", (x, y, wide, high, px, py, tall))
+    browser.press(".agents-chip")
+    until("!!document.querySelector('dialog[open].agents-list')", "a sheet")
+    want(box(".agent-row > button")[2:] == [44, 44], "a finger's room for Archive", box(".agent-row > button"))
+    browser.run("history.back()")
+    until(SHUT, "Back closes it")
+    want(browser.run(AT) == session, "and stays in the chat")
+    # A press on a row leaves the sheet, and Back from there is the chat again and not the sheet.
+    time.sleep(0.3)
+    browser.press(".agents-chip")
+    until("!!document.querySelector('dialog[open].agents-list')", "the sheet again")
+    time.sleep(0.3)
+    browser.press(".agent-row > a")
+    until(f"{AT} === '{session}/-/subagents/2' && {SHUT} && !!{beside}?.offsetWidth", "the subagent from the sheet")
+    time.sleep(0.3)
+    browser.run("history.back()")
+    until(f"{AT} === '{session}' && {SHUT}", "the chat after Back")
+
+
 browser = Browser(tempfile.mkdtemp(prefix="roam-browser"))
 try:
     phone()
@@ -412,6 +503,7 @@ try:
     reading()
     levels()
     around()
+    subagents()
     desk()
     want(not browser.errors, "no errors on the page", browser.errors)
 finally:

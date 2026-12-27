@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 26 | 14 | 3 |
-| Their features, with the base | 129 | 47 | 197 | 7 |
+| Pi's 44 plugins | 1 | 27 | 13 | 3 |
+| Their features, with the base | 137 | 48 | 189 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
 Of 44 design decisions, 17 are the same, 20 differ and 7 are missing here.
@@ -57,6 +57,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - One id names a conversation: "SESSION.2". "SESSION" is short for the first. So a branch only needs a new number and where it began.
 - A plugin starts others with `host.begin_conversation`. The end of one is a signal for the call that waits for it, or a message to where it was started.
 - Stop reaches only the conversation it is pressed in.
+- One with a name is a subagent. It can have a folder, a model and tools of its own, and be put away. The plugin `subagents` has the tools and the screens for it.
 - A session in a list works, or needs someone, when any of its conversations does.
 
 **4. What is stored of a message and an answer.** (B2) Done.
@@ -133,11 +134,11 @@ These get costlier with every plugin, because each plugin would build on what is
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
 | B12 | Hooks | same | keep, add the rest |
 
-- **B1.** Pi: a main conversation, subagents and branches in one session. `plugins/sessions/agent-thing.ts`, `durable/README.md`. We: the same, without branches yet. `host/sessions.blood`.
+- **B1.** Pi: a main conversation, subagents and branches in one session. `plugins/sessions/agent-thing.ts`, `durable/README.md`. We: the same, without branches yet, but a subagent can begin with a copy of the chat. `host/sessions.blood`, `host/helpers.blood`.
 - **B2.** Pi: entries with an id, a kind, data, what the model reads, and an author. A message has a `requestId`. `durable/src/entries.ts`, `plugins/harness/contract.ts` (`InputAuthor`). We: the same, as lines of JSON. `agent/log.blood`, `host/sessions.blood` (`Said`).
 - **B3.** Pi: every step is committed before it shows, and a call that was cut off isn't run twice. We: the same with an append-only file. A file is enough for one writer. Pi: `durable/src/harness/scheduler.ts`. We: `agent/{main,log}.blood`.
 - **B4.** Pi: a call sleeps for a time or a signal. We: the same, also for hooks. A new message wakes it too. Pi: `durable/src/{signals,timers}.ts`. We: `agent/waits.blood`. A wait can carry a question with answers to press. The server takes one only from a person, checks that the call asks it, and writes down who pressed. No agent can press it, so none approves its own work.
-- **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same, or the call that started the helper waits for it. `host/sessions.blood` (`settled_in`).
+- **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same. Each message says where its answer goes, to a conversation or to a call that waits, and the log says which messages an answer was for. `host/helpers.blood` (`Back`, `owed_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
 - **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, all on. `agent/plugin_tools.blood`.
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself. But scripts run already, in `codemode/`. See "Code mode" below.
@@ -315,6 +316,7 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Move and delete a chat | with a role around it, and never delete its own | `chats__move`, `chats__delete` | things tools |
 | Pin a chat | people only | Each person's pins are their own | none |
 | Write to a chat, read its answer, stop it | with a role | `chats__send`, `chats__read`, `chats__stop` | `pi.agent-to-agent`, by networks of places |
+| See subagents, write to one, stop it, put it away and bring it back | yes, the chat's main agent | `subagents__list`, `send`, `answer`, `stop`. Starting and changing them is the agent's alone, as in Pi: a person asks for it | `pi.subagents` |
 | Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
 | Open a view on the person's page | no | It links to it in its answer. Later, with addresses (D4) and tabs | `open` |
 | Make a project | no | Later, with places (A1) | `pi.coding` |
@@ -713,20 +715,21 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [ ] Names from the SSH setup to pick from
 - [x] The other computer can be a Mac or run Linux
 
-### pi.subagents · missing
+### pi.subagents · part
 
-A plugin can start sessions and wait for them, so half of the lower part is there.
-
-- [ ] Start one with a name, a model, a folder and its tools
-- [ ] Start with the task alone, or with the chat so far
-- [ ] Send, read its answer, change, stop, list
-- [ ] Its answer comes back as a message, also mid-turn
-- [ ] Once: it is put away when it answered
-- [ ] An answer in a given shape
-- [ ] A bar over the message box: how many work, how many failed
-- [ ] The list: Failed, Running, Done, Archived
-- [ ] A tab for each, with a message box
+- [x] Start one with a name, a model, a folder and its tools
+- [x] Start with the task alone, or with the chat so far
+- [x] Send, read its answer, change, stop, list
+- [x] Its answer comes back as a message, also mid-turn
+- [x] Once: it is put away when it answered
+- [x] An answer in a given shape
+- [x] A bar over the message box: how many work, how many failed
+- [x] The list: Failed, Running, Done, Archived
+- [~] A tab with its chat and a message box. Missing: more than one at a time, which needs the tabs of `pi.layout`
+- [ ] Open one from the command menu
 - [ ] A switch
+- Differs: a tool that isn't there is refused by name, where Pi leaves it out without a word. On a phone the list is a sheet
+- More here: the bar says when one waits for the person
 
 ### pi.terminals · part
 

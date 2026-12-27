@@ -18,8 +18,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 
 1. **The base, before more plugins.** Only things in places are left of "Fix first" in `PORTING.md`.
 2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` how each screen is built. The base is there: its values, panes on a ground, parts, icons and creatures, as `PLUGINS.md` says under "The look". Now the screens. The parts are listed in `PORTING.md` under "Studio".
-3. **Subagents** as a built-in plugin in that look. Follow Pi's `subagents` README. `LESSONS.md` lists what is there already.
-4. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
+3. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
 
 ## To fix or try
 
@@ -28,6 +27,8 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] Building an app from a plain request with a real cheap model, now that the starter is a counter
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
+- [ ] Subagents with a real model from a plain request: whether it goes on without asking again and again. Only the stand-in model used them
+- [ ] A pane next to the chat asks plugins as the main conversation, so `@` and `/` in a subagent's box look in the folder of the chat
 - [ ] The bars, the list, the sheets and Back on a real iPhone. Only Chrome was tried. The lifted card under the app and the row in use needs Safari 26 to glide, and stands still before
 - [ ] The sidebar's width by dragging, the list on a phone by a swipe, and a project's own menu
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic

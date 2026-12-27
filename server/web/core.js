@@ -173,14 +173,20 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     else need(name)
   }
 
+  // A slot with `of`, a conversation, shows that one: the parts in it get its chat under the usual names. The page keeps it as "CONVERSATION|item/3".
+  const scopeOf = (el) => el.closest("[of]")?.getAttribute("of") ?? ""
+  const scoped = (scope, name) => (scope && /^(session$|items$|item\/)/.test(name) ? `${scope}|${name}` : name)
+  // The element with an id, in the same conversation as another one.
+  const byId = (id, around) => (id ? [...root.querySelectorAll(`#${CSS.escape(id)}`)].find((el) => el.closest("[of]") === around) : undefined)
+
   // The data a part reads, as far as the page has it.
-  function reading(part) {
+  function reading(part, scope = "") {
     for (const name of part.reads ?? []) {
       const why = unversioned(part.plugin, name)
       if (why) throw new Error(why)
-      want(name)
+      want(scoped(scope, name))
     }
-    return Object.fromEntries((part.reads ?? []).filter((name) => name in data).map((name) => [name, as(part, name, data[name])]))
+    return Object.fromEntries((part.reads ?? []).filter((name) => scoped(scope, name) in data).map((name) => [name, as(part, name, data[scoped(scope, name)])]))
   }
 
   function givenTo(box) {
@@ -190,8 +196,9 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       const owner = slot.closest("roam-part")?.entry.plugin
       const why = owner && unversioned(owner, from)
       if (why) throw new Error(why)
-      want(from)
-      return data[from] ?? null
+      const name = scoped(box.scope, from)
+      want(name)
+      return data[name] ?? null
     }
     const text = slot.getAttribute("given") || "null"
     // A part that draws around the one it replaces hands on what it got itself, perhaps in the shape of an older Roam.
@@ -204,7 +211,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
 
 
   function question(part, box, rest) {
-    const known = reading(part)
+    const known = reading(part, box.scope)
     const slot = box.parentNode
     const given = as(part, slot.getAttribute("from") ?? `given/${slot.getAttribute("name")}`, box.given)
     box.told = given === box.given ? null : JSON.stringify(given)
@@ -239,13 +246,14 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       box.entry = part
       box.place = `${path}/${part.full}`
       box.depth = (outer?.depth ?? 0) + 1
+      box.scope = scopeOf(slot)
       return box
     })
     for (const [i, box] of boxes.entries()) if (slot.children[i] !== box) slot.insertBefore(box, slot.children[i] ?? null)
     while (slot.children.length > boxes.length) slot.lastChild.remove()
     const given = `${slot.getAttribute("given")} ${slot.getAttribute("from")}`
     for (const box of boxes) {
-      const seen = `${plugins.get(box.entry.plugin).version} ${given}`
+      const seen = `${plugins.get(box.entry.plugin).version} ${box.scope} ${given}`
       if (box.seen === seen) for (const inner of box.querySelectorAll("roam-slot")) inner.closest("roam-part") === box && fill(inner)
       else {
         box.seen = seen
@@ -465,7 +473,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
     for (const el of root.querySelectorAll("[high-as]")) {
       if (el.measured) continue
-      el.measured = new ResizeObserver(() => document.documentElement.style.setProperty(el.getAttribute("high-as"), `${el.offsetHeight}px`))
+      el.measured = new ResizeObserver(() => (el.closest("[of]")?.firstElementChild ?? document.documentElement).style.setProperty(el.getAttribute("high-as"), `${el.offsetHeight}px`))
       el.measured.observe(el)
     }
     showEnds()
@@ -584,12 +592,12 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // A button with `end-of`, the id of something with `keep-end`, goes to its end, and is marked `data-now-shown` while there is more below.
   function showEnds() {
     for (const button of root.querySelectorAll("[end-of]")) {
-      const away = Boolean(document.getElementById(button.getAttribute("end-of"))?.away)
+      const away = Boolean(byId(button.getAttribute("end-of"), button.closest("[of]"))?.away)
       if (button.hasAttribute("data-now-shown") !== away) button.toggleAttribute("data-now-shown", away)
     }
   }
   root.addEventListener("click", ({ target }) => {
-    const el = document.getElementById(target.closest("[end-of]")?.getAttribute("end-of"))
+    const el = byId(target.closest("[end-of]")?.getAttribute("end-of"), target.closest("[of]"))
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: still.matches ? "auto" : "smooth" })
   })
   root.addEventListener("load", settle, true) // a picture gets its height late
@@ -611,7 +619,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     for (const one of answer.calls ?? []) {
       const why = unversioned(box.entry.plugin, one.to)
       const knows = plugins.get(box.entry.plugin).knows
-      const done = why ? Promise.resolve({ ok: false, value: why }) : call(one.to, newer(knows, one.to, one.args))
+      const done = why ? Promise.resolve({ ok: false, value: why }) : call(one.to, newer(knows, one.to, one.args), box.scope)
       done.then((result) => {
         if (result.ok) result = { ...result, answer: older(knows, one.to, result.answer) }
         if (one.then && plugins.has(box.entry.plugin)) happened(box, { name: one.then, ...result })
@@ -640,9 +648,13 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // because an iPhone brings its keyboard only then.
   // Which one is asked first, because the drawing can make another button of the one that was pressed.
   let aim = ""
-  root.addEventListener("click", ({ target }) => (aim = target.closest("[focuses]")?.getAttribute("focuses") ?? ""), true)
+  let aimed = null
+  root.addEventListener("click", ({ target }) => {
+    aim = target.closest("[focuses]")?.getAttribute("focuses") ?? ""
+    aimed = target.closest("[of]")
+  }, true)
   root.addEventListener("click", () => {
-    const field = aim && document.getElementById(aim)
+    const field = byId(aim, aimed)
     if (!field) return
     field.focus({ preventScroll: true })
     field.setSelectionRange?.(field.value.length, field.value.length)
@@ -785,7 +797,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     Object.assign(data, changes)
     for (const name of gathered()) if (slots.get(name.slice(6))?.some((part) => part.reads?.some((one) => one in changes))) data[name] = changes[name] = gather(name)
     for (const box of boxes()) {
-      if (box.isConnected && (box.parentNode.getAttribute("from") in changes || box.entry.reads?.some((name) => name in changes))) draw(box, false)
+      const changed = (name) => name !== null && scoped(box.scope, name) in changes
+      if (box.isConnected && (changed(box.parentNode.getAttribute("from")) || box.entry.reads?.some(changed))) draw(box, false)
     }
     settle()
     if (before?.size) fly(before)
@@ -813,10 +826,13 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     kept: () => [...states].filter(([place]) => byName.get(place.split("/").slice(-2).join("/"))?.kept),
     tidy,
     setData,
+    // The conversations that slots with `of` show.
+    scopes: () => [...new Set([...root.querySelectorAll("[of]")].map(scopeOf))],
     // Whether the person sees the end of the element with this id, and going to it. What isn't on the page has no end to miss.
-    isAtEnd: (id) => !document.getElementById(id)?.away,
-    toEnd(id) {
-      const el = document.getElementById(id)
+    isAtEnd: (id) => !byId(id, null)?.away,
+    toEnd(id, scope) {
+      const around = scope ? root.querySelector(`[of="${CSS.escape(scope)}"]`) : null
+      const el = scope && !around ? null : byId(id, around)
       if (!el) return
       el.away = false
       toEnd(el)
@@ -852,8 +868,10 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       plugins.delete(name)
     },
     // Lets one part tell another something, as if it happened there. A part that replaces the named one hears it in its place.
-    tell(part, what) {
-      const box = boxes().find((box) => box.entry.full === part || box.entry.replaces === part)
+    // The one for the same conversation comes first.
+    tell(part, what, scope = "") {
+      const all = boxes().filter((box) => box.entry.full === part || box.entry.replaces === part)
+      const box = all.find((box) => box.scope === scope) ?? all[0]
       if (box) happened(box, what)
       return Boolean(box)
     },

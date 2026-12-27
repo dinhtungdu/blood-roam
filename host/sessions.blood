@@ -8,6 +8,7 @@
 /// `working` is there as long as an agent should run. It is empty, or it has the time until which the agent waits.
 /// One with a `call` was started by that tool call of the conversation `parent`. The call gets a signal when it is done, which is how a tool waits for a helper.
 /// One with `report` tells its last reply to `parent` as a message, whenever it is done and no call waits for it. A busy agent there reads it at its next step.
+/// `helpers.blood` has what makes one a helper of its own: a name, a folder, its tools, an archive, and messages that say where their answer goes.
 namespace host
 
 @derive(std.Json, roam.Shape)
@@ -40,6 +41,19 @@ pub struct Conversation {
     @std.Json(omit_empty: true) pub key: str = ""
     pub report: bool = false
     @std.Json(omit_empty: true) pub from: Option<roam.Who> = Option.None
+    /// What people and agents call it. No other one in the session has the same name, but for those that were put away.
+    @std.Json(omit_empty: true) pub name: str = ""
+    /// Its own folder, and the id of the computer that is on. Without a folder it works where its session does.
+    @std.Json(omit_empty: true) pub cwd: str = ""
+    @std.Json(omit_empty: true) pub on: str = ""
+    /// The tools that its agent gets: their names, or the names of plugins for all of theirs. None is all of them, and an empty list is no tool.
+    pub tools: Option<Vec<str>> = Option.None
+    /// The shape of the answer that its agent gives with the tool `reply`.
+    pub reply: std.json.Value = std.json.Value.Null
+    /// Whether it began with a copy of the conversation that started it.
+    pub forked: bool = false
+    /// When it was put away, 0 when it wasn't.
+    pub archived: i64 = 0
 }
 
 /// For `begin_conversation`. `text` is the first message. With a `parent`, a conversation, it is one more in the same session and has the parent's model unless it names one.
@@ -56,12 +70,19 @@ pub struct Begin {
     /// "provider/model", and how much it thinks.
     pub model: str = ""
     pub level: str = ""
-    /// For a new session.
+    /// Its folder and the id of the computer that is on. A new session needs a folder, and one with a parent works where its session does without one.
     pub cwd: str = ""
-    /// The place it goes to: "roam", or a project's id.
+    pub on: str = ""
+    /// The place a new session goes to: "roam", or a project's id.
     pub at: str = "roam"
     pub by: str = ""
-    pub on: str = ""
+    /// These are as in `Conversation`. With `fork` it knows all that was said in the parent before the turn that is under way.
+    pub name: str = ""
+    pub tools: Option<Vec<str>> = Option.None
+    pub reply: std.json.Value = std.json.Value.Null
+    pub fork: bool = false
+    /// Where the answer to the first message goes, as in `Said`.
+    pub back: Option<Back> = Option.None
     /// Who the first message is from. Roam writes it in.
     pub from: roam.Who = roam.Who {}
 }
@@ -71,18 +92,33 @@ priv fn who(by: roam.Who) -> Option<roam.Who> { if by.id.is_empty() { .None } el
 /// How a conversation is doing. `how` is new, working, waiting, done, failed or stopped. `text` is its last reply, or what went wrong.
 /// The signal that a parent's tool call gets is one of these too, and so is the event `settled`.
 @derive(std.Json, roam.Shape)
-pub struct ConversationNow { pub conversation: str, pub session: str, pub how: str, pub text: str = "", pub turn: u64 = 0 }
+pub struct ConversationNow {
+    pub conversation: str
+    pub session: str
+    pub how: str
+    pub text: str = ""
+    pub turn: u64 = 0
+    /// What it gave the tool `reply`, when its answer has a shape.
+    pub result: std.json.Value = std.json.Value.Null
+}
+
+/// Where the answer to a message goes: as a message to a conversation, or with a `call` as the signal of that tool call there, which is a `ConversationNow`.
+/// Each answer goes there once, also when one answer is for several messages. It is lost when the call is over.
+/// With `reply` the answer has to come by the tool `reply`, and with `once` whoever answers is put away then.
+@derive(std.Json, roam.Shape)
+pub struct Back { pub conversation: str, pub call: str = "", pub reply: bool = false, pub once: bool = false }
 
 /// What `host.say` and `host.add` put in a conversation. With a `key`, a second one with the same key changes nothing.
 /// With an `entry`, such as "added", it is an entry of a plugin's own, with `data`. The agent reads its `text`, and without one only the chat shows it.
 @derive(std.Json, roam.Shape)
-pub struct Said { pub text: str = "", pub key: str = "", pub entry: str = "", pub data: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {} }
+pub struct Said { pub text: str = "", pub key: str = "", pub entry: str = "", pub data: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {}, pub back: Option<Back> = Option.None }
 
 /// What a list shows of a conversation, kept in its `facts.json` so that nobody has to read a whole log for it.
 /// `touched` is the time of its newest message or answer, `answered` of its newest answer, and `failed` says how its last turn ended.
 /// `needs_you` says whether it waits for a person, and counts only while it waits. `turn` is the last one that is counted here.
+/// `since` is when it began to work, `why` is what went wrong, and `model` the one it uses. The answers up to the turn `told` went where they should.
 @derive(std.Json)
-pub struct Facts { pub touched: i64 = 0, pub answered: i64 = 0, pub failed: bool = false, pub needs_you: bool = false, pub turn: u64 = 0 }
+pub struct Facts { pub touched: i64 = 0, pub answered: i64 = 0, pub failed: bool = false, pub needs_you: bool = false, pub turn: u64 = 0, pub since: i64 = 0, pub why: str = "", pub model: str = "", pub told: u64 = 0 }
 
 /// What is needed here of a line in the log. `agent/log.blood` describes all of it.
 @derive(std.Json)
@@ -99,6 +135,10 @@ struct Line {
     @std.Json(omit_empty: true) pub blocks: Vec<Block> = []
     @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
     @std.Json(omit_empty: true) pub waits: Option<roam.Wait> = Option.None
+    @std.Json(omit_empty: true) pub tool: str = ""
+    pub failed: bool = false
+    pub seen: u64 = 0
+    @std.Json(omit_empty: true) pub back: Option<Back> = Option.None
 }
 
 @derive(std.Json)
@@ -134,10 +174,15 @@ pub fn is_id(id: str) -> bool {
     true
 }
 
-/// Where a session works, by its id or that of one of its conversations. None when it has no files.
+/// Where a session works, by its id or that of one of its conversations, which can have a folder of its own. None when it has no files.
 pub fn work_in(root: str, id: str) -> Option<Work> needs { std.sys.Fs } {
     if !is_id(id) { return .None }
-    (try std.json.decode<Work>(std.sys.Fs.read_text("${session_dir(root, session_of(id))}/session.json") ?? "")).ok()
+    let w = std.json.decode<Work>(std.sys.Fs.read_text("${session_dir(root, session_of(id))}/session.json") ?? "") ?? return .None
+    if number_of(id) != "1" { if conversation_in(root, id) is .Some(c) { if !c.cwd.is_empty() {
+        w.cwd = c.cwd.clone()
+        w.on = c.on.clone()
+    } } }
+    .Some(w)
 }
 
 pub fn conversation_in(root: str, id: str) -> Option<Conversation> needs { std.sys.Fs } {
@@ -171,24 +216,30 @@ priv fn wake(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } 
 
 pub fn facts_in(root: str, id: str) -> Facts needs { std.sys.Fs } { std.json.decode<Facts>(std.sys.Fs.read_text("${conversation_dir(root, id)}/facts.json") ?? "") ?? Facts {} }
 
-priv fn keep_facts(root: str, id: str, f: Facts) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic("${conversation_dir(root, id)}/facts.json", std.bytes.of_str(std.json.encode(f)))?
+/// Changes them. The server, the agent and plugins all do, so it is one at a time.
+priv fn keep_facts(root: str, id: str, change: (mut Facts) -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock("${conversation_dir(root, id)}/facts.lock", .Exclusive) {
+        let f = facts_in(root, id)
+        change(mut f)
+        std.sys.Fs.write_atomic("${conversation_dir(root, id)}/facts.json", std.bytes.of_str(std.json.encode(f)))?
+    }?
 }
 
 /// A new message: whatever failed before it no longer counts.
 priv fn touch(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    let f = facts_in(root, id)
-    f.touched = now_ms()
-    f.failed = false
-    keep_facts(root, id, f)?
+    let now = now_ms()
+    let rested = !std.sys.Fs.exists("${conversation_dir(root, id)}/working")?
+    keep_facts(root, id, { mut f =>
+        f.touched = now
+        f.failed = false
+        f.why = ""
+        if rested { f.since = now }
+    })?
 }
 
 /// The agent has nothing left to do but wait, for a person or for something else.
 pub fn waits_in(root: str, id: str, person: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let f = facts_in(root, id)
-    if f.needs_you == person { return }
-    f.needs_you = person
-    keep_facts(root, id, f)?
+    if facts_in(root, id).needs_you != person { keep_facts(root, id, { mut f => f.needs_you = person })? }
 }
 
 /// `working`, `needs-you`, `failed`, or empty when it rests.
@@ -347,7 +398,7 @@ pub struct Reached {
 
 /// Makes the files of a conversation, in the new session `id` when it has no parent. Without an `id` it is the time. Its details are written last,
 /// so a half-made one is never seen, and a session is there for others only once Roam's table has it.
-pub fn begin_in(root: str, b: Begin, id: str) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+pub fn begin_in(root: str, b: Begin, id: str) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
     std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
         let at = now_ms()
         let title = if b.title.is_empty() { title_of(b.text) } else { b.title.clone() }
@@ -366,13 +417,21 @@ pub fn begin_in(root: str, b: Begin, id: str) -> Conversation needs { std.sys.Cl
         let next: u64 = 2
         for c in conversations_in(root, session) {
             if !b.call.is_empty() && c.parent == parent && c.call == b.call && c.key == b.key {
-                wake(root, c.id)?
+                if c.archived == 0 { wake(root, c.id)? }
                 return c.clone()
             }
             let after = (std.num.parse_u64(number_of(c.id)) ?? 0) + 1
             if after > next { next = after }
         }
-        fill(root, Conversation { id: "$session.$next", title, created: at, parent, call: b.call.clone(), key: b.key.clone(), report: b.report, from: who(b.from) }, b)?
+        free_name(root, session, b.name)?
+        let c = Conversation { id: "$session.$next", title: if b.name.is_empty() { title } else { b.name.clone() }, created: at, parent, call: b.call.clone(), key: b.key.clone(), report: b.report, from: who(b.from) }
+        c.name = b.name.clone()
+        c.cwd = b.cwd.clone()
+        c.on = b.on.clone()
+        c.tools = b.tools.clone()
+        c.reply = b.reply.clone()
+        c.forked = b.fork
+        fill(root, c, b)?
     }?
 }
 
@@ -381,9 +440,18 @@ priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { 
     // One that a crash left half made begins anew.
     if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
     std.sys.Fs.make_dir_all(dir)?
-    log_line(root, c.id, Line { kind: "start", version: .Some(LOG_VERSION) })?
-    if !b.model.is_empty() { log_line(root, c.id, Line { kind: "model", model: b.model.clone(), text: b.level.clone() })? }
-    if !b.text.is_empty() { log_line(root, c.id, Line { kind: "user", text: b.text.clone(), by: who(b.from) })? }
+    let said = if b.fork { before_turn(std.sys.Fs.read_text("${conversation_dir(root, b.parent)}/log.jsonl") ?? "") } else { "" }
+    if said.is_empty() { log_line(root, c.id, Line { kind: "start", version: .Some(LOG_VERSION) })? } else {
+        std.sys.write_text("$dir/log.jsonl", said)?
+        // What was answered there needs no answer here.
+        let turn = how_in(root, c.id).turn
+        keep_facts(root, c.id, { mut f =>
+            f.turn = turn
+            f.told = turn
+        })?
+    }
+    if !b.model.is_empty() { choose_in(root, c.id, b.model, b.level)? }
+    if !b.text.is_empty() { log_line(root, c.id, Line { kind: "user", text: b.text.clone(), by: who(b.from), back: b.back.clone() })? }
     std.sys.Fs.write_atomic("$dir/conversation.json", std.bytes.of_str(std.json.encode(c)))?
     if !b.text.is_empty() {
         touch(root, c.id)?
@@ -397,10 +465,10 @@ pub fn say_in(root: str, id: str, m: Said) needs { std.sys.Clock, std.sys.Fs } f
     // One at a time, so two with the same key can't both find that it isn't there.
     std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) {
         if !m.key.is_empty() { for l in log_of(root, id) { if l.key == m.key && l.by.clone().map({ move w => w.id }) == .Some(m.by.id.clone()) { return } } }
-        log_line(root, id, Line { kind: if m.entry.is_empty() { "user" } else { "entry" }, text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) } })?
+        log_line(root, id, Line { kind: if m.entry.is_empty() { "user" } else { "entry" }, text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) }, back: m.back.clone() })?
     }?
-    // What only the chat shows is no news of it.
-    if m.text.is_empty() { return }
+    // What only the chat shows is no news of it, and one that was put away reads what comes once it is back.
+    if m.text.is_empty() || (conversation_in(root, id).map({ move c => c.archived }) ?? 0) > 0 { return }
     touch(root, id)?
     wake(root, id)?
 }
@@ -413,7 +481,10 @@ pub fn choice_in(root: str, id: str) -> (str, str) needs { std.sys.Fs } {
 }
 
 /// Changes that, from the agent's next request on.
-pub fn choose_in(root: str, id: str, model: str, level: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } { log_line(root, id, Line { kind: "model", model: model.clone(), text: level.clone() })? }
+pub fn choose_in(root: str, id: str, model: str, level: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    log_line(root, id, Line { kind: "model", model: model.clone(), text: level.clone() })?
+    keep_facts(root, id, { mut f => f.model = model.clone() })?
+}
 
 /// Whether no agent has this conversation now.
 pub fn is_idle(root: str, id: str) -> bool needs { std.sys.Fs } {
@@ -445,16 +516,22 @@ priv fn end_all(leader: str) needs { Posix, std.sys.Process } fails { std.sys.Io
     }
 }
 
-/// Ends the agent of a conversation with everything it started. Others in the session go on, also those that it started.
-pub fn stop_in(root: str, id: str) needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+/// Ends the agent of a conversation with everything it started. Others in the session go on, also those that it started. One that rests isn't stopped.
+pub fn stop_in(root: str, id: str, by: roam.Who) needs { Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let dir = conversation_dir(root, id)
-    if std.sys.Fs.exists("$dir/working")? { std.sys.Fs.remove("$dir/working")? }
-    log_line(root, id, Line { kind: "stopped" })?
+    if std.sys.Fs.exists("$dir/working")? { std.sys.Fs.remove("$dir/working")? } else if is_idle(root, id) { return }
+    log_line(root, id, Line { kind: "stopped", by: who(by) })?
     // An agent that waits has no process, and its old number may be another program's by now.
     if !is_idle(root, id) {
         end_all(std.sys.Fs.read_text("$dir/pid") ?? "")?
     }
     settled_in(root, id)?
+}
+
+priv fn said_in(l: Line) -> str {
+    let out = ""
+    for b in l.blocks { if b.kind == "text" { out.push(b.text) } }
+    out
 }
 
 pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
@@ -478,8 +555,15 @@ pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
             }
             "assistant" => {
                 out.how = "working"
-                out.text = ""
-                for b in l.blocks { if b.kind == "text" { out.text.push(b.text) } }
+                out.text = said_in(l)
+            }
+            "user" => {
+                out.how = "working"
+                out.result = std.json.Value.Null
+            }
+            "result" => {
+                out.how = "working"
+                if l.tool == REPLY && !l.failed { out.result = l.data.clone() ?? std.json.Value.Null }
             }
             _ => out.how = "working"
         }
@@ -492,20 +576,22 @@ pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
 /// It can run twice for the same end, and the call then still gets one signal.
 pub fn settled_in(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let how = how_in(root, id)
-    let f = facts_in(root, id)
-    if f.turn != how.turn {
+    let at = now_ms()
+    if facts_in(root, id).turn != how.turn { keep_facts(root, id, { mut f =>
         f.turn = how.turn
         f.failed = how.how == "failed"
+        f.why = if f.failed { how.text.clone() } else { "" }
         if how.how == "done" {
-            f.answered = now_ms()
-            f.touched = f.answered
+            f.answered = at
+            f.touched = at
         }
-        keep_facts(root, id, f)?
-    }
+    })? }
+    tell_answers(root, id)?
     let now = std.json.encode(how)
     tell_all("$root/run", "roam", "settled", std.json.Value.parse(now) ?? std.json.Value.Null)?
     let c = conversation_in(root, id) ?? return
-    if c.parent.is_empty() { return }
+    // What is said to a helper with a name says itself where its answer goes.
+    if c.parent.is_empty() || !c.name.is_empty() { return }
     if !c.call.is_empty() {
         for l in log_of(root, c.parent) { if l.kind == "signal" && l.call_id == c.call && l.text == now { return } }
         if signal_in(root, c.parent, c.call, now)? { return }
@@ -604,14 +690,14 @@ test "a helper starts once for each call, its end reaches that call once, and a 
         ask.key = "three"
         ask.report = true
         let three = begin_in("/r", ask, "")?
-        stop_in("/r", top.id)?
+        stop_in("/r", top.id, roam.Who {})?
         log_line("/r", three.id, Line { kind: "error", text: "no" })?
         settled_in("/r", three.id)?
         settled_in("/r", three.id)?
         let told = log_of("/r", top.id)
         assert told.len() == 6 && told[5].text == "It failed: no" && told[5].by.clone().map({ move w => w.kind }) == .Some("subagent")
         assert how_in("/r", top.id).how == "working"
-        stop_in("/r", top.id)?
+        stop_in("/r", top.id, roam.Who {})?
         assert how_in("/r", top.id).how == "stopped" && how_in("/r", "${session_of(top.id)}.3").how == "working"
         assert !signal_in("/r", top.id, "c", "1")?
     }

@@ -39,10 +39,13 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let rests = start.is_none() && empty && !d.open
     let stop = if s.busy { "<button type=\"button\" class=\"quiet sign stop\" on-click=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP)}</button>" } else { "" }
     let write = if rests { "<button type=\"button\" class=\"quiet sign write\" on-click=\"write\" focuses=\"message\" aria-label=\"Write a message\">${roam.icon(roam.icons.KEYBOARD)}</button>" } else { "" }
+    // A helper is called by its name.
+    let to = "Message Pi…"
+    for c in s.others { if c.id == s.conversation && !c.name.is_empty() { to = if c.archived > 0 { "Sending restores this subagent" } else { "Message ${c.name}…" } } }
     roam.Answer { html: """
 $problem<form class="composer${if rests { " rests" } else if d.phone { " opened" } else { "" }}" on-submit="send" on-leave="left"${if rests { " at-rest" } else { "" }}${if d.open && d.phone { " on-back=\"close\"" } else { "" }}>
 ${roam.slot("composer.menu", "", roam.json(Typed { text: d.text.clone() }).encode())}
-<textarea id="message" name="text" rows="1" placeholder="Message Pi…" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" on-focus="focus" enter-sends${if start.is_some() { " autofocus" } else { "" }}></textarea>
+<textarea id="message" name="text" rows="1" placeholder="${roam.safe(to)}" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" on-focus="focus" enter-sends${if start.is_some() { " autofocus" } else { "" }}></textarea>
 <div class="acts">${roam.slot("composer.controls", "", "null")}$stop$write<button class="primary sign send" aria-label="Send" keep-focus${if empty { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
 </form>$below
 """.trim() }

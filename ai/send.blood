@@ -10,6 +10,13 @@ pub fn can_use(api: str) -> bool {
         "openrouter-images", "openrouter-chat-images", "pi-image", "typesafe-system-one", "cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"])
 }
 
+/// Why a chat can't use the model "provider/model" now, or nothing.
+pub fn not_usable(name: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let m = find(models(), name, "chat") ?? return "There is no chat model called $name. `modeltools__models` with the type chat lists the ones you can use."
+    if !can_use(m.api) { return "Roam can't use ${m.api} models yet." }
+    access(m.provider).problem.clone()
+}
+
 pub fn request(m: Model, a: Ask) -> Option<Request> {
     if m.api == "anthropic-messages" { return .Some(anthropic_request(m, a)) }
     if m.api == "openai-completions" { return .Some(completions_request(m, a)) }

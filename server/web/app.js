@@ -9,6 +9,7 @@ let sessions = []
 let projects = null // the ones the person sees, so that an address of one is known as such
 let archived = []
 let current = null // the session on screen, with the log of one of its conversations as far as it has been read
+const beside = new Map() // the same for other conversations that a part shows next to it, by their ids
 let signIn = { step: "", url: "", problem: "" }
 
 const failed = async (res) => ({ ok: false, lost: !res, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
@@ -78,7 +79,16 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
+function publicPart(s) {
+  if (!s) return s
+  // Another conversation than the first can work elsewhere. What is new in a session is what its first one said.
+  const own = s.others.find((c) => c.id === s.conversation)
+  const work = own?.cwd ? own : s
+  return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read }
+}
+const opened = (known, conversation) => ({ ...known, conversation, upTo: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false })
+// The page's data of a conversation. One beside the one on screen has its id in front of each name.
+const named = (s, data) => (s === current ? data : Object.fromEntries(Object.entries(data).map(([name, value]) => [`${s.conversation}|${name}`, value])))
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -185,19 +195,19 @@ async function read(s) {
     const res = await fetch(`/api/sessions/${s.conversation}/log/${s.upTo}`).catch(() => null)
     if (!res?.ok) break
     const bytes = new Uint8Array(await res.arrayBuffer())
-    if (s !== current) break
+    if (s !== current && s !== beside.get(s.conversation)) break
     const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
     s.upTo += end
     const changed = {}
-    const before = JSON.stringify(view())
+    const before = JSON.stringify(view(s))
     for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) {
       const e = JSON.parse(line)
       take(s, e, changed)
       s.lines++
       if (e.at) s.last = e.at
     }
-    if (JSON.stringify(view()) !== before) Object.assign(changed, view())
-    page.setData(changed)
+    if (JSON.stringify(view(s)) !== before) Object.assign(changed, view(s))
+    page.setData(named(s, changed))
     reveal()
   }
   s.reading = false
@@ -208,7 +218,7 @@ const lineOf = ({ key, kind, tool, entry, call, by, at, from, ended, live, faile
   key, kind, tool, entry, call, at, from, ended, live, failed, final, person,
   by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓",
 })
-const view = () => ({ session: publicPart(current), items: current?.items.map(lineOf) ?? [] })
+const view = (s) => ({ session: publicPart(s), items: s?.items.map(lineOf) ?? [] })
 
 // Reads what `roam/address.blood` writes: PLACE, /t/THING or /m/MESSAGE in it, and after -/ the view with its own part.
 function placeNow() {
@@ -255,13 +265,14 @@ function show() {
   if (current?.conversation !== conversation) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
-    current = known ? { ...known, conversation, upTo: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false } : null
+    current = known ? opened(known, conversation) : null
     // A server side can answer something else for another session.
     for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access|doing|parts)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
   document.title = known?.others.find((c) => c.id === conversation)?.title ?? known?.title ?? "Roam"
-  page.setData({ place, sessions, archived, apps: apps(place), ...view() })
+  page.setData({ place, sessions, archived, apps: apps(place), ...view(current) })
   page.tidy()
+  showBeside()
   // Before the sessions are there, nobody knows what the address means.
   if (place.kind && location.hash !== shownHash) {
     wanted = place.message
@@ -270,6 +281,24 @@ function show() {
   reveal()
   seen()
   if (current) read(current)
+}
+
+// Reads the conversations that parts show next to the one on screen, and forgets those that nobody shows any more.
+function showBeside() {
+  const shown = page.scopes()
+  for (const id of beside.keys()) if (!shown.includes(id)) {
+    beside.delete(id)
+    page.forget(`${id}|`)
+  }
+  for (const id of shown) {
+    const known = sessions.find((s) => s.id === id.split(".")[0] && s.others.some((c) => c.id === id))
+    if (!known) continue
+    const s = beside.get(id)
+    if (s) Object.assign(s, known)
+    else beside.set(id, opened(known, id))
+    page.setData(named(beside.get(id), view(beside.get(id))))
+    read(beside.get(id))
+  }
 }
 
 let shownHash = ""
@@ -294,6 +323,7 @@ document.addEventListener("visibilitychange", seen)
 // ---- Data that is only fetched when a part reads it
 
 async function load(name) {
+  if (name.includes("|")) return setTimeout(showBeside)
   if (name === "now") {
     const tick = () => page.setData({ now: { ms: Date.now(), offset: -new Date().getTimezoneOffset() } })
     setInterval(tick, 1000)
@@ -425,7 +455,7 @@ const ACTIONS = {
   // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
   async say({ conversation, text }) {
     const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
-    if (conversation === current?.conversation) page.toEnd("log")
+    page.toEnd("log", conversation === current?.conversation ? "" : conversation)
     for (let wait = 500; ; wait *= 2) {
       const done = await ask(`/api/sessions/${conversation}/say`, { text, key })
       if (done.ok || !done.lost || wait > 4000) return done
@@ -448,7 +478,7 @@ const ACTIONS = {
     page.go(made.answer.id)
     return made
   },
-  part: ({ part, name, value }) => (page.tell(part, { name, value: value ?? "" }) ? undefined : { ok: false, value: `${part} is not on the page` }),
+  part: ({ part, name, value }, scope) => (page.tell(part, { name, value: value ?? "" }, scope) ? undefined : { ok: false, value: `${part} is not on the page` }),
   go: ({ to }) => page.go(to.replace(/^#/, "")),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
@@ -481,13 +511,14 @@ const ACTIONS = {
 // The texts an action can't do without.
 const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
-async function call(to, args) {
+// `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
+async function call(to, args, scope) {
   const [plugin, name] = to.split("/")
   const missing = plugin === "roam" ? (NEEDS[name] ?? []).filter((one) => typeof args?.[one] !== "string") : []
   if (missing.length) return { ok: false, value: `${to} needs ${missing.join(" and ")} in its args` }
   let done
   try {
-    done = plugin === "roam" ? ((await (ACTIONS[name] ?? (() => ({ ok: false, value: `there is no ${to}` })))(args ?? {})) ?? { ok: true, answer: null }) : await ask(`/api/ask/${plugin}/${name}`, args)
+    done = plugin === "roam" ? ((await (ACTIONS[name] ?? (() => ({ ok: false, value: `there is no ${to}` })))(args ?? {}, scope)) ?? { ok: true, answer: null }) : await ask(`/api/ask/${plugin}/${name}`, args)
   } catch (error) {
     done = { ok: false, value: String(error.message ?? error) }
   }
@@ -555,6 +586,7 @@ changes.onmessage = (event) => {
   // One that isn't in the list even after asking is in a session this person can't see.
   if (!listed && !hidden.has(id)) refresh().then(() => sessions.some((s) => s.id === id) || hidden.add(id))
   if (event.data === current?.conversation) read(current)
+  if (beside.has(event.data)) read(beside.get(event.data))
   if (number === "1" && page.names(`doing/${id}`).length) load(`doing/${id}`)
 }
 changes.addEventListener("people", () => {

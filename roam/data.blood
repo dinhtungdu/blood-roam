@@ -42,9 +42,30 @@ pub struct App { pub name: str, pub title: str, pub icon: str = "", pub settings
 @derive(std.Json, Shape)
 pub struct Done { pub said: str = "", pub undo: bool = false }
 
-/// One that an agent or a plugin started in a session. `parent` is the conversation that started it, and `call` the tool call there. `state` is as in `Session`.
+/// One that an agent or a plugin started in a session. `parent` is the conversation that started it, and `call` the tool call there. `state` and `touched` are as in `Session`.
 @derive(std.Json, Shape)
-pub struct Conversation { pub id: str, pub title: str = "", pub created: i64 = 0, pub parent: str = "", pub call: str = "", pub state: str = "" }
+pub struct Conversation {
+    pub id: str
+    pub title: str = ""
+    pub created: i64 = 0
+    pub parent: str = ""
+    pub call: str = ""
+    pub state: str = ""
+    /// For a helper that people and agents call by a name: that name, which is its title too.
+    pub name: str = ""
+    pub touched: i64 = 0
+    /// When it began to work, and what went wrong when it failed.
+    pub since: i64 = 0
+    pub why: str = ""
+    /// "provider/model".
+    pub model: str = ""
+    /// Its own folder and the name of the computer that is on, when it doesn't work where its session does.
+    pub cwd: str = ""
+    pub on: str = ""
+    /// Whether it began with a copy of the conversation that started it, and when it was put away, 0 when it wasn't.
+    pub forked: bool = false
+    pub archived: i64 = 0
+}
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
 @derive(std.Json, Shape)

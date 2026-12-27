@@ -1,0 +1,407 @@
+/// Subagents: helpers that the main agent of a chat starts next to itself. Each is a conversation of the chat with a name, and with its own model, folder and tools.
+/// The answer to a message goes back to whoever sent it: as a message, or as the answer of a call that waits for it. `host/helpers.blood` sees to that,
+/// also after a crash, so this program keeps nothing.
+namespace subagents.server
+
+@derive(std.Json, roam.Shape)
+struct Location {
+    /// A full folder path.
+    pub folder: str
+    /// A computer by its id or name, as `computers__list` has them, or "roam" for the one Roam runs on. Without one: yours.
+    pub machine: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Spawn {
+    /// Its name: unique among the subagents of this chat that aren't archived.
+    pub name: str
+    /// Its first message, with everything it needs to know.
+    pub task: str
+    /// fresh starts with the task alone. fork starts from your conversation as it was before this turn, so it knows what you discussed.
+    @roam.Shape(one_of: "fresh,fork") pub context: str = "fresh"
+    /// "provider/model". Left out: yours as it is now.
+    pub model: Option<str> = Option.None
+    /// Where it works. Left out: your folder on your computer. Several in one folder can edit the same files.
+    pub location: Option<Location> = Option.None
+    /// The only tools it gets, from the names under `tools` that `subagents__list` answers: "read", or a plugin for all of its tools. Left out: all of yours. []: none at all, so it can only answer, for text you don't trust. Any other list comes with sending, answering and listing here.
+    pub tools: Option<Vec<str>> = Option.None
+    /// Wait for its answer and get it here, as text, result (with a schema) or error.
+    pub wait: bool = false
+    /// Wait, and archive it once it answered.
+    pub once: bool = false
+    /// With wait or once: a JSON Schema of an object. It answers in that shape, and you get it as result.
+    pub schema: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Json, roam.Shape)
+struct Send {
+    /// A subagent's name, or main for the main agent.
+    pub to: str
+    pub message: str
+    /// Wait for its answer and get it here, as text or error.
+    pub wait: bool = false
+}
+
+@derive(std.Json, roam.Shape)
+struct Which { pub name: str }
+
+@derive(std.Json, roam.Shape)
+struct Update {
+    pub name: str
+    /// "provider/model", or null for yours as it is now.
+    pub model: Option<str> = Option.None
+    /// Where it works, or null for where you do.
+    pub location: Option<Location> = Option.None
+    /// As when it was started, or null for all of yours.
+    pub tools: Option<Vec<str>> = Option.None
+}
+
+@derive(std.Json, roam.Shape)
+struct Stop {
+    pub name: str
+    /// Also put it away. A message to it brings it back.
+    pub archive: bool = false
+}
+
+@derive(std.Json, roam.Shape)
+struct List {
+    /// With the archived ones too.
+    pub archived: bool = false
+}
+
+@derive(std.Json, roam.Shape)
+struct Archive {
+    /// Their conversations' ids.
+    pub conversations: Vec<str>
+    pub archived: bool
+}
+
+/// What `spawn` and `send` answer: who it is and what it got, or with `wait` and `once` what it answered.
+@derive(std.Json, roam.Shape)
+struct Started {
+    @std.Json(omit_empty: true) pub name: str = ""
+    @std.Json(omit_empty: true) pub conversation: str = ""
+    @std.Json(omit_empty: true) pub tools: Option<Vec<str>> = Option.None
+    @std.Json(omit_empty: true) pub note: str = ""
+    @std.Json(omit_empty: true) pub text: Option<str> = Option.None
+    @std.Json(omit_empty: true) pub result: Option<std.json.Value> = Option.None
+    @std.Json(omit_empty: true) pub error: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Answered {
+    /// working, idle, failed or stopped.
+    pub state: str
+    @std.Json(omit_empty: true) pub text: str = ""
+    @std.Json(omit_empty: true) pub result: Option<std.json.Value> = Option.None
+}
+
+@derive(std.Json, roam.Shape)
+struct One {
+    pub name: str
+    pub conversation: str
+    /// As `answer` says it.
+    pub state: str
+    pub model: str
+    pub folder: str
+    /// What it was given. null: all.
+    pub tools: Option<Vec<str>>
+    pub archived: bool
+}
+
+@derive(std.Json, roam.Shape)
+struct All {
+    pub agents: Vec<One>
+    /// For the main agent: the tools it can give, each with the names of the tools in it.
+    @std.Json(omit_empty: true) pub tools: Vec<host.ToolSet> = []
+}
+
+/// What is needed here of the plugin computers.
+@derive(std.Json)
+struct Computers { pub computers: Vec<Computer> = [] }
+
+@derive(std.Json)
+struct Computer { pub id: str, pub name: str, pub at: str = "roam" }
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn args<T: std.Json>(text: str) -> T fails { host.Refused } {
+    std.json.decode<T>(text) catch { std.json.Bad { .. } => fail no("that does not fit") }
+}
+
+/// The main agent's name in messages, which no subagent can have.
+const MAIN: str = "main"
+
+fn main_of(c: host.Call) -> str { "${c.session}.1" }
+
+fn is_main(c: host.Call) -> bool { c.conversation == main_of(c) }
+
+/// What a subagent with any tool has too, so that it can ask the main agent and the others.
+const KEPT: [str; 3] = ["subagents__send", "subagents__answer", "subagents__list"]
+
+/// The subagent with this name: the one that isn't archived, or else the newest one that is.
+fn named(c: host.Call, name: str) -> host.Conversation needs { host.Reach } fails { host.Refused } {
+    let out: Option<host.Conversation> = Option.None
+    for one in host.conversations(c.session)? { if one.name == name { if one.archived == 0 { return one.clone() } else { out = .Some(one.clone()) } } }
+    out ?? fail no("There is no subagent called $name. `subagents__list` has them all.")
+}
+
+/// Who writes: the main agent, or the subagent by its name.
+fn myself(c: host.Call) -> roam.Who needs { host.Reach } fails { host.Refused } {
+    roam.Who { kind: "conversation", id: c.conversation.clone(), name: if is_main(c) { MAIN.clone() } else { host.conversation(c.conversation)?.title.clone() } }
+}
+
+/// The names of the tools that a subagent can be given.
+fn offered(c: host.Call) -> Vec<host.ToolSet> needs { host.Reach } fails { host.Refused } {
+    host.tool_sets(c.session)?.filter { s => !s.tools.contains(KEPT[0]) }
+}
+
+/// What is kept of a list of tools. A name that isn't there is told, because a subagent without what it needs would only fail later.
+fn allowed(given: Option<Vec<str>>, offers: [host.ToolSet]) -> Option<Vec<str>> fails { host.Refused } {
+    let names = given ?? return .None
+    let out: Vec<str> = []
+    for name in names {
+        if name == KEPT[0] || name == KEPT[1] || name == KEPT[2] || out.contains(name) { continue }
+        let there = false
+        for s in offers { if s.name == name || s.tools.contains(name) { there = true } }
+        if !there { fail no("There is no tool $name to give. `subagents__list` has their names under tools.") }
+        out.push(name.clone())
+    }
+    if !names.is_empty() { for name in KEPT { out.push(name.clone()) } }
+    .Some(out)
+}
+
+/// The names of all it has.
+fn got(given: Option<Vec<str>>, offers: [host.ToolSet]) -> Vec<str> {
+    if given is .Some(names) { return names.clone() }
+    let out: Vec<str> = []
+    for s in offers { out.push(s.name.clone()) }
+    for name in KEPT { out.push(name.clone()) }
+    out
+}
+
+/// A folder that is there, with the id of its computer, which chats in this place may use.
+fn place(c: host.Call, at: Location) -> (str, str) needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let on = host.session(c.conversation)?.on.clone()
+    if at.machine == "roam" { on = "" } else if !at.machine.is_empty() {
+        let all = std.json.decode<Computers>(host.other_for(c, "computers@1", "list", "null")?) ?? Computers {}
+        let places = host.path_of(c.session)?
+        let found: Option<Computer> = Option.None
+        for one in all.computers { if (one.id == at.machine || one.name == at.machine) && places.contains(one.at) { found = .Some(one.clone()) } }
+        on = (found ?? fail no("There is no computer ${at.machine} for this chat. `computers__list` has them.")).id.clone()
+    }
+    if !at.folder.starts_with("/") { fail no("A folder needs its full path.") }
+    if on.is_empty() {
+        if !(std.sys.Fs.exists(at.folder) ?? false) { fail no("There is no folder ${at.folder}.") }
+    } else {
+        let there = host.computer_in("../..", on)? ?? fail no("That computer is gone.")
+        host.may_agents(there)?
+        let _ = host.run_there("../..", there, ["test", "-d", at.folder.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder ${at.folder} on ${there.name}, or it can't be reached.") }
+    }
+    (at.folder.clone(), on)
+}
+
+fn usable(model: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let why = ai.not_usable(model)
+    if !why.is_empty() { fail no(why) }
+}
+
+fn waits(name: str) -> str { host.wait(roam.Wait { text: "for $name" }) }
+
+/// What a call that waited answers.
+fn outcome(value: str, shaped: bool) -> str fails { host.Refused } {
+    let now = std.json.decode<host.ConversationNow>(value) ?? fail no("that is not an answer")
+    std.json.encode(match now.how {
+        "failed" => Started { error: "It failed: ${now.text}" }
+        "stopped" => Started { error: "It was stopped." }
+        _ => if !shaped { Started { text: .Some(now.text.clone()) } } else if now.result.is_null() { Started { error: "It answered without calling reply: ${now.text}" } } else { Started { result: .Some(now.result.clone()) } }
+    })
+}
+
+fn spawn(c: host.Call, d: Spawn) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let waiting = d.wait || d.once
+    let shaped = !d.schema.is_null()
+    let name = std.text.join(std.text.split_whitespace(d.name), " ")
+    if c.wake == "signal" { return outcome(c.value, shaped)? }
+    // The person wrote something. The answer still comes.
+    if !c.wake.is_empty() { return waits(name) }
+    if name.is_empty() || name == MAIN { fail no("It needs a name of its own, and main is the main agent's.") }
+    if d.task.trim().is_empty() { fail no("The task is empty.") }
+    if shaped && !waiting { fail no("A schema needs wait or once.") }
+    if shaped && ((d.schema.get("type") ?? .Null).as_str() ?? "") != "object" { fail no("`schema` is a JSON Schema of an object, with type object.") }
+    let offers = offered(c)?
+    let tools = allowed(d.tools, offers)?
+    let choice = host.choice(c.conversation)?
+    if d.model is .Some(model) {
+        usable(model)?
+        choice.model = model.clone()
+    }
+    let cwd = ""
+    let on = ""
+    if d.location is .Some(at) {
+        let (folder, machine) = place(c, at)?
+        cwd = folder.clone()
+        on = machine.clone()
+    }
+    let fork = d.context == "fork"
+    // The same call never starts a second one, so it can run again after a crash.
+    let made = host.begin_conversation(host.Begin {
+        text: d.task.clone(), name: name.clone(), parent: c.conversation.clone(), call: c.call.clone(), from: myself(c)?
+        model: choice.model.clone(), level: choice.level.clone(), cwd, on, tools: tools.clone(), reply: d.schema.clone(), fork
+        back: .Some(host.Back { conversation: c.conversation.clone(), call: if waiting { c.call.clone() } else { "" }, reply: shaped, once: d.once })
+    })?
+    if waiting { return waits(name) }
+    let costs = fork && (d.model.is_some() || d.tools.is_some())
+    std.json.encode(Started { name, conversation: made, tools: .Some(got(tools, offers)), note: if costs { "A fork with another model or other tools pays for all of the conversation anew." } else { "" } })
+}
+
+fn send(c: host.Call, d: Send) -> str needs { host.Reach } fails { host.Refused } {
+    if c.wake == "signal" { return outcome(c.value, false)? }
+    if !c.wake.is_empty() { return waits(d.to) }
+    if d.message.trim().is_empty() { fail no("The message is empty.") }
+    let said = host.Said { text: d.message.clone(), by: myself(c)?, key: "${c.conversation} ${c.call}" }
+    if d.to == MAIN && !is_main(c) {
+        if d.wait { fail no("wait is for a subagent's answer. Go on with your work, and the main agent writes to you when it has something to say.") }
+        // Nothing comes back by itself, or two agents could thank each other forever.
+        host.add(main_of(c), said)?
+        return std.json.encode(Started { note: "sent" })
+    }
+    let one = named(c, d.to)?
+    if one.id == c.conversation { fail no("That is you.") }
+    if one.archived > 0 {
+        if !is_main(c) { fail no("${d.to} is archived. Ask main.") }
+        host.adjust(host.Adjust { conversation: one.id.clone(), what: "restore" })?
+    }
+    said.back = .Some(host.Back { conversation: c.conversation.clone(), call: if d.wait { c.call.clone() } else { "" } })
+    host.add(one.id, said)?
+    if d.wait { waits(d.to) } else { std.json.encode(Started { note: "sent" }) }
+}
+
+fn state_of(how: str) -> str { match how { "done" => "idle", "failed" | "stopped" => how.clone(), _ => "working" } }
+
+/// Whether a field is there and says null, which means: as the main agent has it.
+fn is_null(input: str, field: str) -> bool { (std.json.Value.parse(input) ?? .Null).get_view(field).map({ move v => v.is_null() }) ?? false }
+
+fn update(c: host.Call, d: Update) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let one = named(c, d.name)?
+    let offers = offered(c)?
+    let tools = allowed(d.tools, offers)?
+    let mine = host.choice(c.conversation)?
+    // All that can fail comes first, so that it changes all or nothing.
+    let choice: Option<host.Choice> = Option.None
+    if d.model is .Some(model) {
+        usable(model)?
+        choice = .Some(host.Choice { model: model.clone(), level: host.choice(one.id)?.level.clone() })
+    } else if is_null(c.input, "model") { choice = .Some(mine) }
+    let there: Option<(str, str)> = Option.None
+    if d.location is .Some(at) { there = .Some(place(c, at)?) } else if is_null(c.input, "location") { there = .Some(("", "")) }
+    if choice is .Some(now) { host.choose(one.id, now)? }
+    if there is .Some(at) { host.adjust(host.Adjust { conversation: one.id.clone(), what: "place", cwd: at.0.clone(), on: at.1.clone() })? }
+    if d.tools.is_some() || is_null(c.input, "tools") {
+        host.adjust(host.Adjust { conversation: one.id.clone(), what: "tools", tools: tools.clone() })?
+        one.tools = tools
+    }
+    std.json.encode(Started { name: one.name.clone(), conversation: one.id.clone(), tools: .Some(got(one.tools, offers)), note: "It counts from its next request." })
+}
+
+fn list(c: host.Call, d: List) -> str needs { host.Reach } fails { host.Refused } {
+    let out = All { agents: [], tools: if is_main(c) || c.conversation.is_empty() { offered(c)? } else { [] } }
+    for one in host.conversations(c.session)? {
+        if one.name.is_empty() || one.archived > 0 && !d.archived { continue }
+        out.agents.push(One { name: one.name.clone(), conversation: one.id.clone(), state: state_of(host.conversation_now(one.id)?.how), model: host.choice(one.id)?.model.clone(), folder: host.session(one.id)?.cwd.clone(), tools: one.tools.clone(), archived: one.archived > 0 })
+    }
+    std.json.encode(out)
+}
+
+fn archive(c: host.Call, d: Archive) needs { host.Reach } fails { host.Refused } {
+    let all = host.conversations(c.session)?
+    for id in d.conversations {
+        let mine = false
+        for one in all { if one.id == id && !one.name.is_empty() { mine = true } }
+        if !mine { fail no("There is no such subagent in this chat.") }
+        host.adjust(host.Adjust { conversation: id.clone(), what: if d.archived { "archive" } else { "restore" }, by: c.by.clone() })?
+    }
+}
+
+const FOR_MAIN: str = """
+Subagents are other agents of this chat that you start with subagents__spawn, for work that clearly splits, or when asked. Without wait a call answers at once, and the subagent's answer reaches you later as a message from it, also in the middle of your work: go on with something else, or tell the person what you started and end your turn. Never poll with subagents__answer or subagents__list, and don't wait for one with sleep or wait. Use wait: true (spawn, send) or once: true (spawn, then archived) when you need the answer to go on. Calls like that in one reply work at the same time.
+"""
+
+/// What an agent is told in every request.
+fn words(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    if is_main(c) { return FOR_MAIN.trim() }
+    let me = host.conversation(c.conversation)?
+    if me.name.is_empty() { return "" }
+    let out = "You are the subagent ${me.name}. The main agent of this chat, called main, started you, and works on beside you. Your final answer is your report: it goes to whoever wrote to you, so put the result in it, and only the result."
+    if me.forked { out.push(" You began with a copy of the main agent's conversation. What it says before the first message from main was said to the main agent. Your task is what main wrote to you.") }
+    if me.tools.clone().map({ move t => t.contains(KEPT[0]) }) ?? true { out.push(" subagents__send is for questions and notes while you work, never for the result. You can't start subagents.") }
+    out
+}
+
+fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    match c.method {
+        "spawn" => spawn(c, args<Spawn>(c.input)?)?
+        "send" => send(c, args<Send>(c.input)?)?
+        "answer" => {
+            let now = host.conversation_now(named(c, args<Which>(c.input)?.name)?.id)?
+            let state = state_of(now.how)
+            std.json.encode(Answered { state: state.clone(), text: if state == "working" { "" } else { now.text.clone() }, result: if now.result.is_null() || state == "working" { .None } else { .Some(now.result.clone()) } })
+        }
+        "update" => update(c, args<Update>(c.input)?)?
+        "stop" => {
+            let d = args<Stop>(c.input)?
+            host.adjust(host.Adjust { conversation: named(c, d.name)?.id.clone(), what: if d.archive { "archive" } else { "stop" }, by: myself(c)? })?
+            if d.archive { "\"stopped and archived\"" } else { "\"stopped\"" }
+        }
+        "list" => list(c, args<List>(if c.input.is_empty() || c.input == "null" { "{}" } else { c.input })?)?
+        "archive" => {
+            archive(c, args<Archive>(c.input)?)?
+            "null"
+        }
+        "prompt" => words(c)?
+        _ => fail no("there is no ${c.method}")
+    }
+}
+
+/// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.
+layer Subagents(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Process } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.session.is_empty() { fail no("only a chat has subagents") }
+        try { provide { std.sys.Env.Fixed(env.clone()) } { answer(c)? } } catch {
+            host.Refused { message } => fail no(message)
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, hooks: ["prompt"], methods: [
+        roam.Method { name: "spawn", takes: roam.shape<Spawn>(), answers: roam.shape<Started>(), agents: "editor", main: true, safe: true, tool: "Start a subagent on a task at once. Answers its name and the tools it got, or with wait or once its answer." }
+        roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<Started>(), agents: "participant", safe: true, tool: "Write to a subagent, or to main. It reads it at its next step, also in the middle of its work. The main agent's message brings an archived one back." }
+        roam.Method { name: "answer", takes: roam.shape<Which>(), answers: roam.shape<Answered>(), agents: "viewer", safe: true, tool: "A subagent's latest answer now, without waiting." }
+        roam.Method { name: "update", takes: roam.shape<Update>(), answers: roam.shape<Started>(), agents: "editor", main: true, safe: true, tool: "Change a subagent's model, folder or tools. What you leave out stays, and null goes back to yours." }
+        roam.Method { name: "stop", takes: roam.shape<Stop>(), answers: roam.shape<str>(), agents: "participant", main: true, safe: true, tool: "Stop a subagent's work. With archive it is also put away." }
+        roam.Method { name: "list", takes: roam.shape<List>(), answers: roam.shape<All>(), agents: "viewer", people: "viewer", safe: true, tool: "The subagents of this chat, and the tools you can give one." }
+        roam.Method { name: "archive", takes: roam.shape<Archive>(), people: "participant", people_only: "archive one with `stop`, and bring one back with `send`" }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Subagents(std.sys.Env.snapshot()) } { host.serve()? } }? }
+}
+
+test "a list of tools keeps what is there, with what every subagent needs to talk" {
+    let offers = [host.ToolSet { name: "read", tools: ["read"] }, host.ToolSet { name: "terminals", tools: ["terminals__open", "terminals__read"] }]
+    assert allowed(.None, offers)?.is_none() && (allowed(.Some([]), offers)? ?? ["x"]).is_empty()
+    assert std.text.join(allowed(.Some(["read", "terminals", "read"]), offers)? ?? [], " ") == "read terminals subagents__send subagents__answer subagents__list"
+    let gone: Option<Option<Vec<str>>> = try allowed(.Some(["reed"]), offers)
+    assert gone.is_none() && got(.None, offers).len() == 5
+    assert is_null("{\"model\":null}", "model") && !is_null("{\"model\":\"a/b\"}", "model") && !is_null("{}", "model")
+}
+
+test "a call that waited answers with what came of it" {
+    assert outcome("{\"conversation\":\"1.2\",\"session\":\"1\",\"how\":\"done\",\"text\":\"yes\"}", false)? == "{\"text\":\"yes\"}"
+    assert outcome("{\"conversation\":\"1.2\",\"session\":\"1\",\"how\":\"done\",\"text\":\"\",\"result\":{\"n\":1}}", true)? == "{\"result\":{\"n\":1}}"
+    assert outcome("{\"conversation\":\"1.2\",\"session\":\"1\",\"how\":\"failed\",\"text\":\"no key\"}", true)? == "{\"error\":\"It failed: no key\"}"
+}

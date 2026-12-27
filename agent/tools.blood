@@ -122,6 +122,12 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
         // One that answers with a shape gives data, and the model reads its JSON.
         return Event { kind: "result", text: tail(text), data: if t.answers.is_null() { .None } else { (try std.json.Value.parse(text)).ok() } }
     }
+    if name == host.REPLY {
+        let given = std.json.Value.parse(input) ?? fail ToolFailed { message: "the input is not JSON" }
+        let why = roam.misfit(t.answers, given)
+        if !why.is_empty() { fail ToolFailed { message: "that doesn't fit: $why" } }
+        return done("Replied.", given)
+    }
     if name == "wait" {
         let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }
         return wait_tool(a, o)?

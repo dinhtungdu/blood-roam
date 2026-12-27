@@ -6,6 +6,15 @@ fn given<T: std.Json>(c: host.Call) -> T fails { No } { std.json.decode<T>(c.inp
 /// What went wrong with a file, as words.
 fn broken(kind: std.sys.IoKind, path: str) -> No { no("$kind: $path") }
 
+/// The places that the agents of a session are in, from the session up to all of Roam, with their role in each.
+fn where_of(by: roam.Who) -> Vec<host.At> needs { World } fails { No } {
+    look({ t =>
+        let out: Vec<host.At> = []
+        for at in t.path(by.id) { out.push(host.At { at: at.clone(), role: t.role_of(by, at) }) }
+        out
+    })?
+}
+
 /// Answers for one entry of `host.core()`. Plugins may ask all of it.
 fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { No, host.Refused, std.sys.IoError } {
     match c.method {
@@ -25,11 +34,7 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sy
         }
         "where" => {
             let by = given<host.ToWho>(c)?.by
-            std.json.encode(look({ t =>
-                let out: Vec<host.At> = []
-                for at in t.path(by.id) { out.push(host.At { at: at.clone(), role: t.role_of(by, at) }) }
-                out
-            })?)
+            std.json.encode(where_of(by)?)
         }
         "session" => std.json.encode(session(root, given<str>(c)?)?)
         "conversations" => std.json.encode(host.conversations_in(root, given<str>(c)?))
@@ -47,18 +52,24 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sy
         }
         "begin" => {
             let b = given<host.Begin>(c)?
-            // A plugin can pass on what an agent wrote. Otherwise it is the plugin's own.
-            if b.from.kind != "agent" { b.from = c.by.clone() }
+            b.from = host.sent_by(c, b.from)
             std.json.encode(begin_for(root, b)?)
         }
         "change" => {
             change_session(root, given<host.Change>(c)?)?
             "null"
         }
+        "adjust" => {
+            let a = given<host.Adjust>(c)?
+            if a.by.id.is_empty() { a.by = c.by.clone() }
+            host.adjust_in(root, a)?
+            "null"
+        }
+        "tool-sets" => std.json.encode(host.tool_sets_in(root, where_of(roam.Who { kind: "agent", id: given<str>(c)? })?)?)
         "say" => {
             let s = given<host.Say>(c)?
             let said = s.said.clone()
-            if said.by.kind != "agent" { said.by = c.by.clone() }
+            said.by = host.sent_by(c, said.by)
             // A plugin's entries have its name in front, so no two mean the same one.
             if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail no("the message is empty") }
             say(root, s.conversation, said)?
@@ -71,7 +82,7 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Posix, std.sy
             "null"
         }
         "stop" => {
-            host.stop_in(root, host.known(root, given<str>(c)?)?.id)?
+            host.stop_in(root, host.known(root, given<str>(c)?)?.id, c.by)?
             "null"
         }
         "computer" => {

@@ -67,6 +67,7 @@ pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
 /// that the field `at` of the input names.
 /// With words in `tool`, the agent gets it as a tool, and the words tell it what the tool is for. What the method answers is what the agent reads.
 /// What people may ask, agents get as a tool too. When only a person should do it, `people_only` says why, and an agent that asks reads that.
+/// With `main` only the agent that people write to gets the tool, and not the ones that were started next to it.
 /// `safe` says it can run twice without harm, so it simply runs again when the agent was cut off in the middle of it.
 /// With `until: 2` it is only for those who were made for version 2 of the plugin or one before it. It has the shapes of then, and the
 /// call has `version: 2`. With `refuse` they are told that it is gone. `roam/contract.blood` has the rules.
@@ -81,6 +82,7 @@ pub struct Method {
     @std.Json(omit_empty: true) pub tool: str = ""
     @std.Json(omit_empty: true) pub people_only: str = ""
     pub safe: bool = false
+    pub main: bool = false
     pub until: u64 = 0
     pub refuse: bool = false
 }
@@ -207,6 +209,9 @@ pub fn slot(name: str, key: str, given: str) -> str {
 pub fn slot_from(name: str, key: str, data: str) -> str {
     "<roam-slot name=\"${safe(name)}\" key=\"${safe(key)}\" from=\"${safe(data)}\"></roam-slot>"
 }
+
+/// The chat of another conversation of the session, with its own box to write in, for a part next to the main one. All parts of a chat work in it as they are.
+pub fn chat(conversation: str) -> str { "<roam-slot name=\"chat\" key=\"${safe(conversation)}\" of=\"${safe(conversation)}\" given=\"null\"></roam-slot>" }
 
 /// The part this one is drawn instead of, for a replacement that only adds something around it.
 pub fn built_in(part: str, given: std.json.Value) -> str { slot("part:$part", "", given.encode()) }

@@ -84,6 +84,22 @@ want "$(results 1)" "Agents may not work" "agents kept off"; [ ! -e "$repo/forbi
 want "$(ask files/list "$(path "$repo/")" "$id")" a.txt "people still use it"
 ask computers/agents "{\"id\":\"$box\",\"on\":true}" > /dev/null
 
+# Subagents. One works where its chat does, or on another computer than it.
+where() { jq -nc --arg name "$1" --argjson more "$2" '"RUN " + ({name: "subagents__spawn", input: ({$name, wait: true, task: "RUN {\"name\":\"bash\",\"input\":{\"command\":\"echo at-$WHERE; pwd\"}}"} + $more)} | tojson)' | jq -r .; }
+nothing='{}'
+say "$(where same "$nothing")
+$(where near "{\"location\":{\"folder\":\"$work\",\"machine\":\"roam\"}}")"; rest
+said() { me $url/api/sessions/$id.$1/log/0 | jq -r 'select(.kind=="result").text'; }
+want "$(said 2)" "at-far" "a subagent works on its chat's computer"; want "$(said 2)" "it's a repo" "and in its folder"
+want "$(said 3)" "at-
+" "or on Roam's own"; want "$(me $url/api/sessions | jq -c --arg id "$id" '.[]|select(.id==$id)|[.on, .others[].on]')" '["box","",""]' "lists say where"
+far=$id; id=$(me -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
+say "$(where away "$(jq -nc --arg folder "$repo" '{location: {$folder, machine: "box"}}')")
+$(where lost '{"location":{"folder":"/no/such","machine":"box"}}')
+$(where nowhere '{"location":{"folder":"/","machine":"moon"}}')"; rest
+want "$(said 2)" "at-far" "one of a chat here works there"; want "$(results 3)" "There is no folder /no/such on box" "a folder that isn't there"; want "$(results 3)" "There is no computer moon" "nor a computer"
+id=$far
+
 # Another host key at the same address.
 kill $sshd; wait $sshd 2> /dev/null || true; ssh -S "$work/data/run/ssh-$box" -O exit x 2> /dev/null || true; far "$work/other"
 say 'RUN {"name":"bash","input":{"command":"echo x"}}'; rest

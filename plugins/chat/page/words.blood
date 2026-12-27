@@ -25,6 +25,8 @@ fn doing(item: roam.Item) -> (str, str) {
         "read" => ("Reading", about(item))
         "write" | "edit" => ("Editing", about(item))
         "wait" => ("Waiting", field(item.input, "reason"))
+        "subagents__spawn" => ("Starting subagent", field(item.input, "name"))
+        "subagents__send" => ("Messaging", field(item.input, "to"))
         _ => ("Using", plain(item.tool))
     }
 }
@@ -37,6 +39,8 @@ fn did(item: roam.Item) -> (str, str, str) {
         "write" => (roam.icons.EDIT.clone(), "Wrote", about(item))
         "edit" => (roam.icons.EDIT.clone(), "Edited", about(item))
         "wait" => (roam.icons.HISTORY.clone(), "Waited", field(item.input, "reason"))
+        "subagents__spawn" => (roam.icons.SMART_TOY.clone(), "Started subagent", field(item.input, "name"))
+        "subagents__send" => (roam.icons.SMART_TOY.clone(), "Messaged", field(item.input, "to"))
         _ => (roam.icons.SHAPES.clone(), "Used ${plain(item.tool)}", about(item))
     }
 }

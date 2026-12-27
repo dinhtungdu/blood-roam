@@ -14,6 +14,9 @@ pub struct Check { pub plugin: str, pub call: Call }
 @derive(std.Json, roam.Shape)
 pub struct RoleOf { pub by: roam.Who, pub at: str }
 
+/// A plugin can pass on what an agent wrote: that of another session, or another conversation of the same one. Everything else is the plugin's own.
+fn sent_by(c: Call, by: roam.Who) -> roam.Who { if by.kind == "agent" || by.kind == "conversation" { by.clone() } else { c.by.clone() } }
+
 @derive(std.Json, roam.Shape)
 pub struct Say { pub conversation: str, pub said: Said }
 
@@ -91,6 +94,8 @@ pub fn core() -> roam.About {
         asks("choose", roam.shape<ToChoose>(), none.clone())
         asks("begin", roam.shape<Begin>(), text.clone())
         asks("change", roam.shape<Change>(), none.clone())
+        asks("adjust", roam.shape<Adjust>(), none.clone())
+        asks("tool-sets", text.clone(), roam.shape<Vec<ToolSet>>())
         asks("say", roam.shape<Say>(), none.clone())
         asks("signal", roam.shape<Signal>(), none.clone())
         asks("stop", text.clone(), none.clone())
@@ -179,7 +184,8 @@ pub fn path_of(session: str) -> Vec<str> needs { Reach } fails { Refused } { ask
 /// The computer that a call is about, by its session. None is the one Roam runs on.
 pub fn computer(c: Call) -> Option<Computer> needs { Reach } fails { Refused } {
     if c.session.is_empty() { return .None }
-    asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: c.session.clone(), agent: c.by.kind == "agent" }))?
+    // A conversation can work elsewhere than its session.
+    asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: if c.conversation.is_empty() { c.session.clone() } else { c.conversation.clone() }, agent: c.by.kind == "agent" }))?
 }
 
 /// A session, by its id or that of one of its conversations: its title, its folder and where it is.
@@ -208,6 +214,12 @@ pub fn begin_conversation(b: Begin) -> str needs { Reach } fails { Refused } { a
 pub fn change(c: Call, what: str, session: str, value: str) needs { Reach } fails { Refused } {
     let _ = of_roam("change", std.json.encode(Change { session: session.clone(), what: what.clone(), value: value.clone(), by: c.by.clone() }))?
 }
+
+/// Changes a conversation that something started: whether it is put away, its folder, its tools, or stops it.
+pub fn adjust(a: Adjust) needs { Reach } fails { Refused } { let _ = of_roam("adjust", std.json.encode(a))? }
+
+/// The tools that the agents of a session have, for a conversation that gets only some of them.
+pub fn tool_sets(session: str) -> Vec<ToolSet> needs { Reach } fails { Refused } { asked<Vec<ToolSet>>("tool-sets", std.json.encode(session))? }
 
 /// Sends a message to a conversation, under this plugin's name. A busy agent reads it after the step it is on.
 pub fn say(conversation: str, text: str) needs { Reach } fails { Refused } { add(conversation, Said { text: text.clone() })? }

@@ -1,0 +1,191 @@
+/// The subagents of a chat: a line over the message box that says how many work, their list, and a pane next to the chat with one of them and its own message box.
+/// All of it is drawn from what the page knows of the session, so it is there without asking this plugin's program.
+namespace subagents.page
+
+/// `away` says that the archived ones show in the list.
+@derive(std.Json)
+struct Look { pub open: bool = false, pub away: bool = false, pub find: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Archive { pub conversations: Vec<str>, pub archived: bool }
+
+@derive(std.Json)
+struct Since { pub at: i64 }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "bar", slot: "chat.above", order: 50, reads: ["session", "minute", "providers"] },
+        roam.Part { name: "tab", slot: "side.tabs", order: 50, reads: ["session", "place"] },
+        roam.Part { name: "pane", slot: "side.subagents", reads: ["session", "place"] },
+        roam.Part { name: "style", slot: "over" },
+    ] } }
+    if a.part == "style" { return roam.Answer { html: "<style>$STYLE</style>" } }
+    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if a.part == "bar" {
+        // A subagent has none of its own.
+        if s.conversation != "${s.id}.1" { return roam.Answer {} }
+        let look = roam.from<Look>(a.state) ?? Look {}
+        if a.what == "happened" { return happened(a.happened, s, look) }
+        return roam.Answer { html: bar(s, look, roam.data<Vec<roam.Provider>>(a, "providers") ?? [], roam.data<i64>(a, "minute") ?? 0) }
+    }
+    let place = roam.data<roam.Place>(a, "place") ?? return roam.Answer {}
+    if place.view != "subagents" { return roam.Answer {} }
+    let c = shown(s, place) ?? return if a.part == "pane" { roam.Answer { html: "<p class=\"note center\">There is no such subagent</p>" } } else { roam.Answer {} }
+    if a.part == "tab" { return roam.Answer { html: "<a class=\"agent-tab\" href=\"${way(s, c)}\" aria-current=\"page\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span>${roam.safe(c.title)}</span></a>" } }
+    roam.Answer { html: roam.chat(c.id) }
+}
+
+fn shown(s: roam.Session, place: roam.Place) -> Option<roam.Conversation> {
+    for c in s.others { if c.id == "${s.id}.${place.what}" { return .Some(c.clone()) } }
+    .None
+}
+
+/// The address of one of them, next to the chat.
+fn way(s: roam.Session, c: roam.Conversation) -> str { roam.link(roam.Place { at: s.id.clone(), view: "subagents", what: c.id[s.id.len() + 1..c.id.len()].clone() }) }
+
+fn happened(h: roam.Happened, s: roam.Session, move look: Look) -> roam.Answer {
+    match h.name {
+        "open" => look = Look { open: true }
+        "close" => look = Look {}
+        "away" => look.away = !look.away
+        "find" => look.find = h.value.clone()
+        "said" => look.problem = if h.ok { "" } else { h.value.clone() }
+        "archive" => return put([h.value.clone()], true)
+        "restore" => return put([h.value.clone()], false)
+        "archive-done" => {
+            let all: Vec<str> = []
+            for c in sorted(s.others, false) { if group_of(c) == "Done" { all.push(c.id.clone()) } }
+            return put(move all, true)
+        }
+        _ => ()
+    }
+    roam.state(look)
+}
+
+fn put(move conversations: Vec<str>, archived: bool) -> roam.Answer {
+    roam.Answer { calls: [roam.Call { to: "subagents/archive", args: roam.json(Archive { conversations, archived }), then: "said" }] }
+}
+
+/// What came of its work, and how the list is grouped.
+fn group_of(c: roam.Conversation) -> str { match c.state { "failed" => "Failed", "working" | "needs-you" => "Running", _ => "Done" } }
+
+/// Those with a name that are away or aren't: the ones at work first, then the last active.
+fn sorted(all: [roam.Conversation], away: bool) -> Vec<roam.Conversation> {
+    let out: Vec<roam.Conversation> = []
+    for c in all { if !c.name.is_empty() && (c.archived > 0) == away { out.push(c.clone()) } }
+    out.sort_by({ a, b => if (group_of(a) == "Running") != (group_of(b) == "Running") { if group_of(a) == "Running" { .Less } else { .Greater } } else { b.touched.cmp(a.touched) } })
+    out
+}
+
+/// The sign of working agents, as the chat has it. It stands still when none works, so nothing moves when one begins.
+fn mark(works: bool) -> str { "<span class=\"mark${if works { "" } else { " still" }}\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>" }
+
+/// What the line says: how many work or else how many there are, how many wait for the person, and how many failed. One is called by its name.
+fn words(all: [roam.Conversation]) -> (str, Vec<str>, u64) {
+    let works: u64 = 0
+    let asks: u64 = 0
+    let failed: u64 = 0
+    for c in all {
+        match c.state { "needs-you" => asks += 1, "working" => works += 1, "failed" => failed += 1, _ => () }
+    }
+    let counts: Vec<str> = []
+    if works > 0 { counts.push("$works running") } else if asks == 0 && all.len() > 1 { counts.push("${all.len()}") }
+    if asks > 0 { counts.push(if asks == 1 { "1 needs you" } else { "$asks need you" }) }
+    (if all.len() == 1 { all[0].name.clone() } else { "Subagents" }, counts, failed)
+}
+
+fn bar(s: roam.Session, look: Look, providers: [roam.Provider], now: i64) -> str {
+    let all = sorted(s.others, false)
+    // The list stays while it is open, so that what was put away last can be taken back.
+    if all.is_empty() && !look.open { return "" }
+    let (title, counts, failed) = words(all)
+    let works = !counts.is_empty() && counts[0].ends_with("running")
+    let said = "<span class=\"name\">${roam.safe(title)}</span>"
+    for c in counts { said.push("<span class=\"count${if c.ends_with("you") { " asks" } else { "" }}\"> · $c</span>") }
+    if failed > 0 { said.push("<span class=\"count bad\"> · $failed failed</span>") }
+    "<div class=\"agents\"><button class=\"agents-chip${if works { " works" } else { "" }}\" on-click=\"open\" aria-haspopup=\"dialog\">${mark(works)}$said</button>${if look.open { list(s, all, look, providers, now) } else { "" }}</div>"
+}
+
+/// From this many on, a name is quicker to type than to find.
+const MANY: u64 = 8
+
+fn list(s: roam.Session, all: [roam.Conversation], look: Look, providers: [roam.Provider], now: i64) -> str {
+    let away = sorted(s.others, true)
+    let acts = roam.may(s.role, "participant")
+    let words = std.text.split_whitespace(std.text.lower(look.find))
+    let shown = all.to_vec().filter { c => matches(c.name, words) }
+    let out = "<dialog class=\"pop agents-list\" at-press on-close=\"close\" aria-label=\"Subagents\"><header>Subagents</header>"
+    if all.len() > MANY || !look.find.is_empty() { out.push("<input type=\"search\" on-input=\"find\" value=\"${roam.safe(look.find)}\" placeholder=\"Filter by name\" aria-label=\"Filter by name\">") }
+    out.push("<div class=\"agents-rows\">")
+    let groups: Vec<str> = []
+    for c in shown { if !groups.contains(group_of(c)) { groups.push(group_of(c)) } }
+    for name in ["Failed", "Running", "Done"] {
+        let rows = ""
+        let count: u64 = 0
+        for c in shown { if group_of(c) == name {
+            rows.push(row(s, c, acts, providers, now))
+            count += 1
+        } }
+        if count == 0 { continue }
+        // Not while a name is typed, when it would put away only those that show.
+        let clear = if name == "Done" && count > 1 && acts && look.find.is_empty() { "<button class=\"quiet\" on-click=\"archive-done\">Archive all</button>" } else { "" }
+        // The only group needs no name.
+        out.push("<section key=\"$name\" aria-label=\"$name\">${if groups.len() < 2 && clear.is_empty() { "" } else { "<h2>$name$clear</h2>" }}$rows</section>")
+    }
+    if !away.is_empty() {
+        out.push("<section key=\"away\"><button class=\"quiet agents-away\" on-click=\"away\" aria-expanded=\"${look.away}\">Archived${roam.icon(roam.icons.CHEVRON_RIGHT)}</button>")
+        if look.away { for c in away { out.push(row(s, c, acts, providers, now)) } }
+        out.push("</section>")
+    }
+    "$out</div>${if look.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p>" }}</dialog>"
+}
+
+fn matches(name: str, words: Vec<str>) -> bool {
+    let low = std.text.lower(name)
+    for w in words { if !low.contains(w) { return false } }
+    true
+}
+
+/// The model's name as the providers have it.
+fn model_of(full: str, providers: [roam.Provider]) -> str {
+    for p in providers { for m in p.models { if "${p.id}/${m.id}" == full { return m.name.clone() } } }
+    let slash = full.find("/") ?? return full.clone()
+    full[slash + 1..full.len()].clone()
+}
+
+fn row(s: roam.Session, c: roam.Conversation, acts: bool, providers: [roam.Provider], now: i64) -> str {
+    let name = roam.safe(c.name)
+    let id = roam.safe(c.id)
+    let away = c.archived > 0
+    let works = group_of(c) == "Running" && !away
+    // How long it has been at it, or when it last did something.
+    let time = if works { roam.slot("chat.clock", c.id, roam.json(Since { at: c.since }).encode()) } else { roam.ago(c.touched, now) }
+    let more = if c.forked { "<span class=\"forked\" title=\"Forked from the main conversation\">${roam.icon(roam.icons.CALL_SPLIT)}</span>" } else { "" }
+    if !c.model.is_empty() && c.model != s.model { more.push("<span class=\"model\">${roam.safe(model_of(c.model, providers))}</span>") }
+    let why = if c.state != "failed" || away { "" } else { "<span class=\"why\">${roam.safe(if c.why.is_empty() { "Ended without an answer" } else { c.why.trim().lines().get_cloned(0) ?? "" })}</span>" }
+    let act = if !acts { "" } else if away { "<button class=\"quiet sign\" on-click=\"restore\" data-value=\"$id\" aria-label=\"Restore $name\" title=\"Restore\">${roam.icon(roam.icons.UNARCHIVE)}</button>" } else { "<button class=\"quiet sign\" on-click=\"archive\" data-value=\"$id\" aria-label=\"Archive $name\" title=\"Archive\">${roam.icon(roam.icons.ARCHIVE)}</button>" }
+    "<div class=\"agent-row\" key=\"$id\"><a href=\"${way(s, c)}\" on-click=\"close\">${roam.creature(c.id, if away { "asleep" } else { roam.mood_of(c.state) }, 16)}<span class=\"what\"><span class=\"first\"><span class=\"name\">$name</span>$more</span>$why</span><span class=\"time\">$time</span></a>$act</div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+fn one(id: str, state: str, touched: i64) -> roam.Conversation { roam.Conversation { id: "7.$id", title: "a$id", name: "a$id", state: state.clone(), touched } }
+
+test "the line counts who works and who failed, and calls one by its name" {
+    let all = sorted([one("2", "", 5), one("3", "failed", 9), one("4", "working", 1), one("5", "needs-you", 2), roam.Conversation { id: "7.6" }, roam.Conversation { archived: 3, ..one("8", "", 1) }], false)
+    let order = ""
+    for c in all { order.push(c.name) }
+    assert order == "a5a4a3a2"
+    let (title, counts, failed) = words(all)
+    assert title == "Subagents" && std.text.join(counts, ", ") == "1 running, 1 needs you" && failed == 1
+    assert words([one("2", "", 5)]).0 == "a2" && words([one("2", "", 5)]).1.is_empty() && words([one("2", "", 5), one("3", "", 5)]).1[0] == "2"
+}
+
+test "the list says why one failed, and offers only what the person may do" {
+    let s = roam.Session { id: "7", title: "", role: "viewer", model: "a/b", others: [roam.Conversation { why: "No <key>\nmore", model: "a/c", ..one("2", "failed", 5) }, one("3", "", 1), one("4", "", 1)] }
+    let html = list(s, sorted(s.others, false), Look { open: true }, [], 0)
+    assert html.contains("No &lt;key&gt;</span>") && html.contains("<span class=\"model\">c</span>") && html.contains("#7/-/subagents/2") && html.contains("<h2>Failed</h2>") && !html.contains("on-click=\"archive")
+    s.role = "participant"
+    assert list(s, sorted(s.others, false), Look { open: true }, [], 0).contains("Archive all")
+}

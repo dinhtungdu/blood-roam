@@ -53,6 +53,7 @@ fn reached(root: str, by: roam.Who) -> host.Reached needs { World, std.sys.Fs } 
 /// A conversation that something is about to happen in, which can't be when it was put away.
 fn awake(root: str, id: str) -> host.Conversation needs { World, std.sys.Fs } fails { No, host.Refused } {
     let c = host.known(root, id)?
+    if c.archived > 0 { fail no("${c.title} was put away. It has to be restored first.") }
     let s = session(root, id)?
     if s.archived > 0 { fail no("\"${s.title}\" is in the archive. It has to be restored first.") }
     c
@@ -71,14 +72,14 @@ pub fn say(root: str, id: str, m: host.Said) needs { World, std.sys.Clock, std.s
 
 /// Makes a conversation, in a new session when it has no parent. The session is in the table from the start, as one that is being made,
 /// so a crash in between leaves nothing that anyone sees. `by` is who made it.
-pub fn begin(root: str, b: host.Begin, by: roam.Who) -> host.Conversation needs { World, std.sys.Clock, std.sys.Fs } fails { No, std.sys.IoError } {
+pub fn begin(root: str, b: host.Begin, by: roam.Who) -> host.Conversation needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
     if !b.parent.is_empty() { return host.begin_in(root, b, "")? }
     let now = std.sys.Clock.wall().ns / 1_000_000
     let name = if b.title.trim().is_empty() { host.title_of(b.text) } else { b.title.clone() }
     let one = change({ mut t => try t.add(SESSION, name, b.at, by, now, "making") })?
-    let made = host.begin_in(root, b, one.id) catch { std.sys.IoError { kind, path } => {
+    let made = try { host.begin_in(root, b, one.id)? } catch { e => {
         change<()>({ mut t => .Ok({ let _ = t.sweep(one.id) }) })?
-        fail broken(kind, path)
+        fail e
     } }
     change<()>({ mut t => .Ok(t.finish(one.id)) })?
     made
@@ -91,6 +92,7 @@ fn begin_for(root: str, move b: host.Begin) -> str needs { World, std.sys.Clock,
         if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail no("a new session needs a folder to work in, as cwd. One in this session needs a parent") }
     } else {
         let _ = awake(root, b.parent)?
+        if !b.name.is_empty() { b.name = name_from(b.name)? }
         if b.model.is_empty() {
             let (model, level) = host.choice_in(root, b.parent)
             b.model = model.clone()

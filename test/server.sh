@@ -262,13 +262,13 @@ say "$chat"; rest; made=$(results | tail -1 | grep -oE '[0-9]{13}' | head -1)
 want "$(me $url/api/sessions)" "\"id\":\"$made\",\"title\":\"Made by the agent\"" "the agent makes a chat"
 soon 30 [ ! -e "$work/data/sessions/$made/1/working" ]
 say "RUN {\"name\":\"chats__read\",\"input\":{\"at\":\"$made\"}}
-RUN {\"name\":\"chats__send\",\"input\":{\"at\":\"$made\",\"text\":\"RUN {\\\"name\\\":\\\"bash\\\",\\\"input\\\":{\\\"command\\\":\\\"sleep 83\\\"}}\"}}"; rest
+RUN {\"name\":\"chats__send\",\"input\":{\"at\":\"$made\",\"text\":\"RUN {\\\"name\\\":\\\"bash\\\",\\\"input\\\":{\\\"command\\\":\\\"sleep 83.$port\\\"}}\"}}"; rest
 want "$(results)" 'Done: Say made' "reads its answer"
 want "$(me $url/api/sessions/$made/log/0)" "\"by\":{\"kind\":\"agent\",\"id\":\"$id\"" "writes to it under its own name"
-soon 30 pgrep -f '^sleep 83' > /dev/null
+soon 30 pgrep -f "^sleep 83.$port" > /dev/null
 say "RUN {\"name\":\"chats__stop\",\"input\":{\"at\":\"$made\"}}"; rest
 want "$(me $url/api/sessions/$made/log/0 | tail -1)" stopped "and stops it"
-if pgrep -f '^sleep 83'; then echo "FAIL: the agent's stop left a program running"; exit 1; fi
+if pgrep -f "^sleep 83.$port"; then echo "FAIL: the agent's stop left a program running"; exit 1; fi
 say 'RUN {"name":"chats__choose","input":{"level":"medium"}}
 THEN
 RUN {"name":"chats__choose","input":{"model":"anthropic/none"}}'; rest

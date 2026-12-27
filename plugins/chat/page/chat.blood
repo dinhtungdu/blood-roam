@@ -160,7 +160,7 @@ fn is_calm(kind: str) -> bool { kind == "thinking" || kind == "tool" || kind == 
 
 /// A row in a box of its own, by which the page keeps the reader's place. Two quiet ones stand closer together.
 fn row(r: Row, open: bool) -> str {
-    let calm = r.kind == "run" || r.kind == "work" || r.kind == "line" || r.kind == "updates" || r.kind == "item" && is_calm(r.items[0].kind)
+    let calm = r.kind == "run" || r.kind == "work" || r.kind == "line" || r.kind == "updates" || r.kind == "result" && !r.items[0].pictures || r.kind == "item" && is_calm(r.items[0].kind)
     let html = match r.kind {
         "run" => run(r, open)
         "updates" => updates(r, open)
@@ -250,15 +250,23 @@ fn foot(item: roam.Item, now: Item) -> str {
     "<div class=\"answer-foot\"><button class=\"quiet sign$copied\" on-click=\"copy\" aria-label=\"Copy\">${roam.icon(roam.icons.CONTENT_COPY)}${roam.icon(roam.icons.CHECK)}</button><button class=\"quiet sign\" on-click=\"quote\" keep-focus focuses=\"message\" aria-label=\"Quote\">${roam.icon(roam.icons.FORMAT_QUOTE)}</button>${when(item.at)}${if now.problem.is_empty() { "" } else { "<span class=\"error\" role=\"alert\">${now.problem}</span>" }}</div>"
 }
 
+/// The address of a conversation. A helper with a name is shown next to the chat, by the plugin subagents.
+fn way_to(id: str, helper: bool) -> str {
+    let parts = id.split(".")
+    if !helper || parts.len() < 2 || parts[1] == "1" { return roam.link(roam.Place { at: parts[0].clone() }) }
+    roam.link(roam.Place { at: parts[0].clone(), view: "subagents", what: parts[1].clone() })
+}
+
 /// What an agent or a plugin wrote: one line that says who, so nobody takes it for a person's words.
 fn news(item: roam.Item, now: Item) -> str {
     let first = cut(item.text.trim().lines().get_cloned(0) ?? "", 160)
     let (icon, words) = match item.by.kind {
         "agent" => (roam.icons.CHAT_BUBBLE.clone(), if item.by.name.is_empty() { "Message from another session" } else { "Message from ${item.by.name}" })
         "subagent" => (roam.icons.SMART_TOY.clone(), if item.failed { "${item.by.name} failed" } else { "${item.by.name} finished" })
+        "conversation" => (roam.icons.SMART_TOY.clone(), "Message from ${item.by.name}")
         _ => (roam.icons.SHAPES.clone(), if first.is_empty() { item.by.name.clone() } else if first.starts_with(item.by.name) { first.clone() } else { "${item.by.name}: $first" })
     }
-    let way = if item.by.kind != "agent" && item.by.kind != "subagent" { "" } else { "<a class=\"way\" href=\"${roam.link(roam.Place { at: item.by.id.clone() })}\">Open</a>" }
+    let way = if item.by.kind != "agent" && item.by.kind != "subagent" && item.by.kind != "conversation" { "" } else { "<a class=\"way\" href=\"${way_to(item.by.id, item.by.kind != "agent")}\">Open</a>" }
     let line = quiet(icon, words, "", "<span class=\"time\"> · ${when(item.at)}</span>", now.open, "<div class=\"said\">${roam.safe(item.text)}$way</div>")
     if item.failed { "<div class=\"bad\">$line</div>" } else { line }
 }
@@ -303,7 +311,7 @@ fn result(item: roam.Item, sessions: [roam.Session], now: Item) -> str {
     let out = pictures(item, now)
     for s in sessions { if s.id == item.session { for c in s.others { if c.parent == item.conversation && c.call == item.call {
         let state = match c.state { "working" => "working", "needs-you" => "needs you", "failed" => "failed", _ => "" }
-        out.push("<a class=\"item helper\" href=\"${roam.link(roam.Place { at: c.id.clone() })}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span class=\"words\">${roam.safe(c.title)}</span><span class=\"time\">$state</span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</a>")
+        out.push("<a class=\"item helper\" href=\"${if c.name.is_empty() { roam.link(roam.Place { at: c.id.clone() }) } else { way_to(c.id, true) }}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span class=\"words\">${roam.safe(c.title)}</span><span class=\"time\">$state</span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</a>")
     } } } }
     out
 }
