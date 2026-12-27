@@ -862,7 +862,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 - [x] The way to the chat's end, with a dot for a new answer
 - [~] The line with model, branch and cost, when you want it. It has the model. Missing: branch and cost, which nothing here shows yet
 - [x] Archive, Rename and Pin at a press on the name
-- [~] Room for the keyboard. Tried in Chrome with a screen that gets shorter. Missing: a look at it on a real iPhone
+- [~] Room for the keyboard. Tried in Chrome, with a keyboard beside the page and one over it. Missing: a look at it on a real iPhone
 
 ### For plugins
 

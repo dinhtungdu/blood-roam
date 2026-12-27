@@ -79,7 +79,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "ask" => ask(item, roam.data<roam.Session>(a, "session") ?? return roam.Answer {}, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, now)
         "working" => {
             let (words, what) = doing(item)
-            "<span class=\"words\">$words ${roam.safe(what)}</span>"
+            "<span class=\"words\">$words <span${if item.tool == "bash" { " class=\"command\"" } else { "" }}>${roam.safe(what)}</span></span>"
         }
         "summary" => quiet(roam.icons.COMPRESS, "Summed up what is above for the model", "", "", now.open, "<div class=\"said reply\">${roam.markdown(item.text)}</div>")
         "error" => "<div class=\"item failed\" role=\"alert\">$text</div>"

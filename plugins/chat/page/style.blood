@@ -13,6 +13,8 @@ const STYLE: str = """
 /* Where the reader's place is kept, each row is a box. Quiet ones are 28 high and 36 to the next. */
 .turn + .turn { margin-top: 16px }
 .calm + .calm { margin-top: 8px }
+/* 22, so that a line's middle is 48 from the words before and after it, as in Studio. */
+.turn:not(.calm) + .calm, .calm + .turn:not(.calm) { margin-top: 22px }
 .row-earlier { height: 1px }
 .item { overflow-wrap: anywhere }
 
@@ -62,6 +64,7 @@ const STYLE: str = """
 .quiet-line.wide { width: 100% }
 .quiet-line:is(button):is(:hover, :active) { background: none; color: var(--studio-ink); scale: none }
 .quiet-line::after { content: ''; position: absolute; inset: -4px 0 }
+.quiet-line .command { font-family: var(--semantic-font-family-code); font-weight: 400; letter-spacing: 0 }
 .quiet-line .words { min-width: 0; overflow: hidden; text-overflow: ellipsis }
 .quiet-line .icon { width: 16px; height: 16px }
 .quiet-line > :is(.icon, .mark):first-child { margin-right: 8px }

@@ -141,7 +141,7 @@ Use what works on both, and don't ask which system it is.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
 - A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
 - `test/browser.sh` uses the page in a headless Chrome with only Python. A press right after a redraw can miss, because the page still holds what was pressed in its place for 0.4 seconds. So it waits half a second there.
-- Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead, which only a real one shows.
+- Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead. The test gives `visualViewport` another height for that, but only a real one shows how the page is pushed up.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.
 

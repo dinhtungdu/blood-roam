@@ -158,6 +158,16 @@ def phone():
     until(f"!document.documentElement.dataset.keyboard && {RESTS}", "the pill, once the keyboard was put down")
     want(browser.run("document.activeElement === document.body"), "and the cursor is gone")
 
+    # An iPhone lays its keyboard over the page, which stays as high as it was.
+    browser.press(".write")
+    until(WHOLE, "the box")
+    browser.run("Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 500 }); visualViewport.dispatchEvent(new Event('resize'))")
+    until("document.documentElement.dataset.keyboard === 'over'", "a sign of a keyboard over the page")
+    want(not browser.run("document.querySelector('.dock').offsetHeight"), "the bar at the foot makes way")
+    want(browser.run(WHOLE) and browser.run("document.activeElement.id") == "message", "the box stays, with the cursor in it")
+    browser.run("delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize'))")
+    until(RESTS, "the pill, once that keyboard was put down")
+
     # Back puts it away and stays in the chat.
     browser.press(".write")
     until(WHOLE, "the box again")
