@@ -26,7 +26,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] Building an app from a plain request with a real cheap model, now that the starter is a counter
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
-- [ ] Subagents with a real model from a plain request: whether it goes on without asking again and again. Only the stand-in model used them
 - [ ] A pane next to the chat asks plugins as the main conversation, so `@` and `/` in a subagent's box look in the folder of the chat
 - [ ] The bars, the list, the sheets and Back on a real iPhone. Only Chrome was tried. The lifted card under the app and the row in use needs Safari 26 to glide, and stands still before
 - [ ] The sidebar's width by dragging, the list on a phone by a swipe, and a project's own menu
