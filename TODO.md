@@ -7,7 +7,8 @@
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
 - [ ] **Mac and Linux, with the Mac first.** It builds on macOS and the unit tests pass. Left: what needs `setsid`, `/proc` and GNU options, and all of `test/` passing on the Mac
-- [ ] **`PORTING.md`:** every feature and design decision of Pi Roam, Chord and Durable, and whether it is here, differs or is missing. The order of this list then follows from it
+- [ ] **The core's design, as Pi has it**, before any more plugins. In the order of "Fix first" in `PORTING.md`: who asks (2), what an entry holds (4), several conversations in a session (3), tool names and typed answers (5), addresses (6), then things in places (1)
+- [ ] **Code mode**, a trial: JavaScript in QuickJS, as Pi has it
 - [ ] **The Studio look**, first the shared base: the values and the creatures
 
 ## Next
@@ -42,6 +43,8 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 
 - This is a rewrite of Pi Roam in Blood, not a new design. Its application design and architecture come first, and the look after them. Where we differ, `PORTING.md` says so and why.
 - Studio is the default look, not an extra.
+- Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
+- A plugin's method says what it takes and answers, and the lowest role it needs. There are no adapters between versions.
 - macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one.
 - Not wanted: plugins from npm, Radius, and sign-ins that use another program's app ID.
 - Left out until someone wants them: Mac and Windows apps, and other languages.
