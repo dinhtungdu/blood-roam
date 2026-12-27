@@ -6,7 +6,7 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Search and the context tools**, and **the page of plugins** with switches and settings, each on a branch of its own. Versions 1 to 3 of what plugins get are in use and frozen. New additions go in version 4
+- [ ] **Search and the context tools**, on `work/search`. Versions 1 to 3 of what plugins get are in use and frozen. New additions go in version 4
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
@@ -19,6 +19,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 
 ## To fix or try
 
+- [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
 - [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
