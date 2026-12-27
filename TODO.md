@@ -6,7 +6,7 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Code mode** is being wired into the agent. `PORTING.md` lists what that needs
+- [ ] **Documents** that people and agents write together, **requests with the inbox** and the command menu, and **what goes into a message**: files, `@`, sending while it works. Each on a branch of its own. They share version 2 of what plugins get, which is frozen once it is in use
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
