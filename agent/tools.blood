@@ -135,6 +135,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
     let at = spot(s, input)?
     if name == "read" {
         let path = std.path.join(at.cwd, field(input, "path")?)
+        if at.on.is_none() { if (try std.sys.Fs.stat(path)).ok() is .Some(f) { if f.kind is std.sys.FileKind.Dir { fail ToolFailed { message: "$path is a folder, and read is for files. bash can list it." } } } }
         try {
             let file = path.clone()
             if at.on is .Some(c) {

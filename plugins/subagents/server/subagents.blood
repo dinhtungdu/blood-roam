@@ -23,7 +23,7 @@ struct Spawn {
     pub model: Option<str> = Option.None
     /// Where it works. Left out: your folder on your computer. Several in one folder can edit the same files.
     pub location: Option<Location> = Option.None
-    /// The only tools it gets, from the names under `tools` that `subagents__list` answers: "read", or a plugin for all of its tools. Left out: all of yours. []: none at all, so it can only answer, for text you don't trust. Any other list comes with sending, answering and listing here.
+    /// Leave this out, and it has all of your tools, as nearly every task needs: with "read" alone it can't list a folder or run a command. A list is for a subagent that must not have the others. Its names are those under `tools` that `subagents__list` answers: a tool of Roam's own, or a plugin for all of its tools. []: none at all, so it can only answer, for text you don't trust. Any other list comes with sending, answering and listing here.
     pub tools: Option<Vec<str>> = Option.None
     /// Wait for its answer and get it here, as text, result (with a schema) or error.
     pub wait: bool = false
