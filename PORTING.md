@@ -149,7 +149,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | C4 | Places others add to | same | keep |
 | C5 | Values and events | same | keep |
 | C6 | Jobs | same | keep |
-| C7 | Contracts with a version | missing | decide |
+| C7 | Contracts with a version | missing | follow |
 | C8 | Kept data and its versions | differs | keep, add versions |
 | C9 | Clean-up when something goes | missing | follow, with A4 |
 | C10 | On, off, needed, refused | missing | follow |
@@ -202,7 +202,7 @@ These get costlier with every plugin, because each plugin would build on what is
 ### To decide (Tung)
 
 1. **Code mode's language.** Pi uses JavaScript in QuickJS, which models write best. Here that means C code through Blood's FFI. Blood also has a sandboxed Lua, `pkg/lua`, in pure Blood, which its README calls early. Neither was tried. Advice: try QuickJS in a program of its own first, because Pi's tools and guides are written for it.
-2. **Versions between plugins (C7).** The old README called them left out on purpose, but `TODO.md` doesn't. Advice: no version adapters, but let a method declare its shape, and check it.
+2. **Versions between plugins (C7).** Decided: as in Pi, with a mapping for older readers.
 3. **Does Stop in the main chat end its subagents?** Pi says no. Ours does.
 4. **Settings in files and an admin's rules (E4).** They are for companies. Advice: leave out the admin's part until someone wants it.
 
