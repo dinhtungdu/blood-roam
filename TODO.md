@@ -10,7 +10,7 @@ One session coordinates, and each piece is made in a worktree of its own under `
 - [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`: places, things of a kind, their roles, and what comes down from above, with `prompt`, `computers` and the keys moved over
 - [ ] **Subagents** as Pi has them: tools, the bar over the message box, the list and a tab. A session holds several conversations already
 - [ ] **Code mode.** Scripts run and go on after a restart, and tools have full names and typed answers. The agent can get it now. `PORTING.md` lists what wiring it in needs
-- [ ] **Studio's screens.** The base is there: values, panes, creatures, icons. Next are Home, the calm chat, the foot of the phone and the apps at the top right, as `PORTING.md` lists under "Studio"
+- [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
 
