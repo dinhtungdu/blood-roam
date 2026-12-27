@@ -398,6 +398,10 @@ def desk():
     pick("Delete…")
     pick("Delete chat")
     until(f"{AT} === '-/new'", "a place that is there")
+    # The page leaves at once, and the server deletes it meanwhile.
+    end = time.time() + 30
+    while title(levels_one) is not None and time.time() < end:
+        time.sleep(0.05)
     want(title(levels_one) is None, "it is gone")
 
 
