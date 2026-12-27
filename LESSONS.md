@@ -49,6 +49,8 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
 - A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`.
+- C sources go in `ffi: Ffi { common: Link { c_sources: [...] } }`, with their own `-O2` in `c_flags`. `--dev` doesn't change those.
+- A struct that holds a child program (`std.sys.IoChild`) has to be given back on every way out, also when something fails. Do what can fail in a function that takes it as `mut`, and close it after.
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
 - The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
 
@@ -75,6 +77,7 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - **Anyone who may write to an agent can do what the owner can** on that computer. There is no sandbox. Pi Roam has the same limit.
 - **Only a person trusts another computer's host key.** A chat whose computer was removed is refused, so its work never lands on this one by mistake.
 - **Each terminal has its own program,** so it outlives restarts and crashes of Roam.
+- **A script runs in a program of its own.** It takes about 12 ms from start to end, 6 of them for closing off files and the network on a Mac. A call costs 0.02 ms there and back, and 0.13 ms with the journal.
 - **HTTPS goes through `curl`.** Blood's own TLS has not been audited.
 
 ## Models
@@ -91,6 +94,7 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - The tests use the ports 8086, 8093 to 8096, 8098, 8793 to 8797, 2293 and 2294. A taken port looks like a broken model.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
+- A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.
 

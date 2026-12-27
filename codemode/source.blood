@@ -1,0 +1,53 @@
+/// The script as the model wrote it. Its first line may set limits: `// @options: {"timeout_ms": 30000, "max_output_tokens": 2000}`.
+namespace codemode
+
+const OPTIONS: str = "// @options:"
+const FIELDS: str = "`max_output_tokens` and `timeout_ms`"
+
+pub struct Source { pub code: str, pub timeout_ms: u64 = 0, pub max_output_tokens: Option<u64> = Option.None }
+
+/// Why a script can't start, in words for the model.
+pub struct BadSource { pub message: str }
+
+/// Takes the options off. An empty line stays in their place, so the script's line numbers don't change.
+pub fn parse(input: str) -> Source fails { BadSource } {
+    if input.trim().is_empty() { fail BadSource { message: "Expected JavaScript source text (non-empty). Provide JS only, optionally with a first line `// @options: {\"max_output_tokens\": 1000}`." } }
+    let lines = input.lines()
+    let i: u64 = 0
+    for l in lines {
+        if i > 0 && l.trim().starts_with(OPTIONS) { fail BadSource { message: "The $OPTIONS line must be the first line of the input; found one on line ${i + 1}" } }
+        i += 1
+    }
+    let first = lines[0].trim()
+    if !first.starts_with(OPTIONS) { return Source { code: input.clone() } }
+    let end = input.find("\n") ?? input.len()
+    let out = Source { code: input[end..].clone() }
+    if out.code.trim().is_empty() { fail BadSource { message: "The @options line must be followed by JavaScript source on subsequent lines" } }
+    let value = std.json.Value.parse(first[OPTIONS.len()..]) ?? std.json.Value.Null
+    let .Object { keys, values } = value else { fail BadSource { message: "@options must be a JSON object with supported fields $FIELDS" } }
+    let at: u64 = 0
+    while at < keys.len() {
+        let key = keys.get(at)
+        let n = values.get(at).as_u64()
+        match key {
+            "max_output_tokens" => out.max_output_tokens = .Some(n ?? fail BadSource { message: "@options field `$key` must be a whole number" })
+            "timeout_ms" => {
+                out.timeout_ms = n ?? 0
+                if out.timeout_ms == 0 || out.timeout_ms > 2_147_483_647 { fail BadSource { message: "@options field `$key` must be a whole number from 1 to 2147483647" } }
+            }
+            _ => fail BadSource { message: "@options only supports $FIELDS; got `$key`" }
+        }
+        at += 1
+    }
+    out
+}
+
+test "limits on the first line, and nowhere else" {
+    let plain = parse("return 1")?
+    assert plain.code == "return 1" && plain.timeout_ms == 0 && plain.max_output_tokens.is_none()
+    let s = parse("// @options: {\"timeout_ms\": 50, \"max_output_tokens\": 0}\nreturn 1")?
+    assert s.code == "\nreturn 1" && s.timeout_ms == 50 && s.max_output_tokens == Option.Some(0)
+    for bad in [" \n", "// @options: {}", "return 1\n// @options: {}", "// @options: [1]\nx", "// @options: {\"timeout_ms\": 0}\nx", "// @options: {\"timeout\": 1}\nx", "// @options: {\"max_output_tokens\": -1}\nx"] {
+        assert (try parse(bad)).is_err()
+    }
+}

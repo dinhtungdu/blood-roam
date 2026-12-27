@@ -1,0 +1,41 @@
+/// Runs one script: `codemode HEAP STACK SEED STARTED`, with the script and its tools in the first line of its input.
+/// Each line after that is the answer to a call. `codemode/lines.blood` has the lines.
+namespace codemode.sandbox
+
+extern service Engine {
+    fn shut() -> i32 = "cm_shut"
+    fn try_doors() -> i32 = "cm_try_doors"
+    fn begin(heap: u64, stack: u64, seed: u32, started: i64, prelude: [u8], bridge: [u8], start: [u8]) = "cm_begin"
+    fn give(line: [u8]) = "cm_give"
+}
+
+priv fn number(at: u64) -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.arg(at) ?? "") ?? 0 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Engine } {
+        if Engine.shut() != 0 {
+            let _ = std.sys.Stdio.write_out("{\"kind\":\"crash\",\"text\":\"This computer can't close the sandbox off, so no script runs.\"}\n") ?? ()
+            return 1
+        }
+        if (std.sys.Env.arg(0) ?? "") == "doors" { return Engine.try_doors().to_u8() }
+        let got = std.bytes.Bytes.new()
+        // Up to where there is no end of a line.
+        let seen: u64 = 0
+        let began = false
+        while (std.sys.Stdio.read_in(mut got) ?? 0) > 0 {
+            let from: u64 = 0
+            while seen < got.len() {
+                if got.view_of()[seen] == '\n' {
+                    let line = got.view_of()[from..seen]
+                    if began { Engine.give(line) } else { Engine.begin(number(0), number(1), number(2).to_u32(), number(3).to_i64(), std.bytes.of_str(PRELUDE), std.bytes.of_str(BRIDGE), line) }
+                    began = true
+                    from = seen + 1
+                }
+                seen += 1
+            }
+            got.consume(from)
+            seen -= from
+        }
+        0
+    }
+}

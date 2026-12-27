@@ -36,7 +36,7 @@ It needs Blood 0.0.22 and Linux. `LESSONS.md` says how to install them.
     blood test                      # unit tests
     blood lint 2>&1 | grep warning  # two old silent_catch warnings in server/main.blood are known
     ./build.sh --dev                # about a minute
-    for t in agent server people computers prompt roam; do test/$t.sh || break; done   # about 10 minutes
+    for t in agent server people computers prompt roam codemode; do test/$t.sh || break; done   # about 10 minutes
 
 The tests in `test/` use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs.
 

@@ -1,0 +1,349 @@
+/// One script, from its start to its end, also when what runs it is cut off in between.
+///
+/// Pi's way, and ours: the script starts again from its first line and gets the answers it had, in the same order. With the same answers,
+/// time and random numbers it makes the same calls again, so none of those runs twice. Then it goes on.
+///
+/// The journal `NAME.jsonl` in the scripts' folder has the start, each call before it runs, each answer before the script gets it, and the end.
+///
+///     let run = codemode.open("bin/codemode", folder, "call-1", script)?
+///     loop {
+///         match run.next(1_000)? {
+///             .Call(c) => ...            // run it, now or beside others, then: run.answer(...)
+///             .Waiting => ...            // nothing happens until a call is answered
+///             .Quiet => ...              // it computes. Look whether someone pressed Stop
+///             .Ended(end) => break end
+///         }
+///     }
+namespace codemode
+
+/// A script to run. `code` is without its options line, see `parse`.
+pub struct Script {
+    pub code: str
+    pub tools: Vec<Tool> = []
+    pub globals: Vec<Global> = []
+    pub pending: Vec<str> = []
+    /// 0 is no limit.
+    pub timeout_ms: u64 = 0
+}
+
+/// `again` says that the call was cut off while it ran. Run it again only if that does no harm, and otherwise answer that it was cut off.
+pub struct Call { pub id: u64, pub name: str, pub args: str, pub global: bool, pub again: bool }
+
+pub enum Next {
+    Call { call: Call }
+    Waiting
+    Quiet
+    Ended { end: End }
+}
+
+pub struct Run {
+    journal: str
+    store: str
+    start: Start
+    /// One while the script runs, and then none.
+    program: Vec<std.sys.IoChild> = []
+    /// What the program wrote and we haven't read, and up to where it has no end of a line.
+    got: std.bytes.Bytes
+    seen: u64 = 0
+    engine: str = ""
+    /// The calls and answers of the runs before this one.
+    before: Map<u64, Made>
+    answers: Vec<Answer> = []
+    replaying: bool = false
+    /// Calls the script made in this run that were made before. The others wait in `held` until all answers are given again.
+    matched: u64 = 0
+    held: Vec<Call> = []
+    ready: Vec<Call> = []
+    given: u64 = 0
+    waits: bool = false
+    calls: Vec<Made> = []
+    /// When each call began.
+    began: Map<u64, i64>
+    output: Vec<Item> = []
+    end: Option<End> = Option.None
+}
+
+fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn note(r: Run, n: Noted) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let line = std.json.encode(n)
+    line.push("\n")
+    let fd = std.sys.Fs.open(r.journal, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+}
+
+/// What scripts of this folder kept with `store()`.
+pub fn kept(folder: str) -> Vec<Kept> needs { std.sys.Fs } { std.json.decode<Vec<Kept>>(std.sys.Fs.read_text("$folder/store.json") ?? "[]") ?? [] }
+
+priv fn keep(path: str, folder: str, writes: [Kept]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if writes.len() == 0 { return }
+    let all = kept(folder)
+    for w in writes {
+        all.retain { one => one.key != w.key }
+        if !w.text.is_empty() { all.push(w.clone()) }
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(all)))?
+}
+
+/// Starts the script, or goes on with the one that has this name. Give the run back with `close`, whatever happened.
+pub fn open(program: str, folder: str, name: str, s: Script) -> Run needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let time = now()
+    let r = Run {
+        journal: "$folder/$name.jsonl", store: "$folder/store.json", got: std.bytes.Bytes.new(), before: Map.new(), began: Map.new()
+        start: Start { version: VERSION, code: s.code.clone(), tools: s.tools.clone(), globals: s.globals.clone(), pending: s.pending.clone(), store: [], started: time, seed: 0, deadline: if s.timeout_ms == 0 { 0 } else { time + s.timeout_ms.to_i64() } }
+    }
+    if (try r.begin(program, folder, name)) is .Err(e) {
+        r.close()
+        fail e.clone()
+    }
+    r
+}
+
+priv fn Run.begin(mut r: Run, program: str, folder: str, name: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let time = r.start.started
+    for t in mut r.start.tools { if t.script.is_empty() { t.script = script_name(t.name) } }
+    let known = false
+    let text = std.sys.Fs.read_text(r.journal) ?? ""
+    for line in text.lines() {
+        // The last line is cut short when the computer went down while it was written.
+        let n = std.json.decode<Noted>(line) ?? continue
+        if n.start is .Some(start) {
+            r.start = start.clone()
+            known = true
+        }
+        if !n.engine.is_empty() { r.engine = n.engine.clone() }
+        if n.call is .Some(c) { r.before.insert(c.id, c.clone()) }
+        if n.answer is .Some(a) { r.answers.push(a.clone()) }
+        if n.end is .Some(end) {
+            // It may have been cut off before the store had it.
+            keep(r.store, folder, end.writes)?
+            r.end = .Some(end.clone())
+            return
+        }
+    }
+    if !known {
+        let dice = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => std.bytes.of_str(name) }
+        for d in dice { r.start.seed = (r.start.seed << 8) | d.to_u32() }
+        r.start.store = kept(folder)
+        std.sys.Fs.make_dir_all(folder)?
+        note(r, Noted { kind: "start", start: .Some(r.start.clone()) })?
+    } else {
+        if !text.ends_with("\n") { std.sys.Fs.write_atomic(r.journal, std.bytes.of_str("$text\n"))? }
+        r.replaying = true
+        if r.start.version != VERSION {
+            r.finish(End { kind: "sandbox", message: "The script can't go on: Roam changed how scripts run since it started." })?
+            return
+        }
+        if r.start.deadline > 0 && time >= r.start.deadline {
+            // It can't tell any more what it showed, but what it did stays done.
+            r.remember()
+            r.finish(late(r))?
+            return
+        }
+    }
+    let cmd = std.sys.command(program)
+    for a in ["$HEAP", "$STACK", "${r.start.seed}", "${r.start.started}"] { std.sys.arg(mut cmd, a) }
+    let none: Vec<str> = []
+    cmd.env = .Some(none)
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, how) catch {
+        std.sys.IoError { .. } => {
+            r.finish(End { kind: "sandbox", message: "The program that runs scripts could not be started." })?
+            return
+        }
+    }
+    r.program.push(child)
+    r.tell("${std.json.encode(r.start)}\n")
+}
+
+priv fn late(r: Run) -> End { End { kind: "timeout", message: "It ran longer than its ${r.start.deadline - r.start.started} ms." } }
+
+/// The calls of the runs before, with their answers, for a script that ends without another run.
+priv fn Run.remember(mut r: Run) {
+    r.calls = r.before.values()
+    for a in r.answers { r.mark(a) }
+}
+
+priv fn Run.mark(mut r: Run, a: Answer) {
+    for c in mut r.calls {
+        if c.id != a.id || c.status != "running" { continue }
+        c.status = if a.failed { "error" } else { "ok" }
+        if r.began.lookup(c.id) is .Some(t) { c.ms = a.at - t }
+    }
+}
+
+/// Writes to the program. When it is gone already, reading what it left says why.
+priv fn Run.tell(mut r: Run, line: str) {
+    if !r.program.is_empty() { let _ = try r.program[0].write_all(std.bytes.of_str(line)) }
+}
+
+/// Lets go of the run. A script that hasn't ended goes on the next time it is opened, which is also how it can wait for days.
+pub fn Run.close(move r: Run) needs { std.sys.Process } {
+    let Run { program, .. } = move r
+    std.Vec.drain_with(move program) { move child => std.sys.IoChild.abort(move child) }
+}
+
+priv fn Run.stop(mut r: Run) needs { std.sys.Process } {
+    if (try r.program.pop()).ok() is .Some(child) { std.sys.IoChild.abort(move child) }
+}
+
+/// Ends the script for good, because a person stopped it.
+pub fn Run.abort(mut r: Run, why: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if r.end.is_none() { r.finish(End { kind: "aborted", message: why.clone() })? }
+}
+
+priv fn Run.finish(mut r: Run, move end: End) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    r.stop()
+    end.output = r.output.clone()
+    end.calls = r.calls.clone()
+    for c in mut end.calls { if c.status == "running" { c.status = "cancelled" } }
+    note(r, Noted { kind: "end", end: .Some(end.clone()) })?
+    keep(r.store, std.path.parent(r.store) ?? ".", end.writes)?
+    r.end = .Some(end)
+}
+
+priv fn Run.diverge(mut r: Run, what: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    r.finish(End { kind: "sandbox", message: "The script took a different path when it went on after a restart: $what." })?
+}
+
+/// Gives the script the answer to a call. `text` is JSON text, and empty for nothing. For a failed call it is the error's plain words.
+/// It is fine to answer after the script ended.
+pub fn Run.answer(mut r: Run, a: Answer) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if r.end.is_some() { return }
+    let known = false
+    for c in r.calls { if c.id == a.id && c.status == "running" { known = true } }
+    if !known { return }
+    let own = Answer { at: now(), ..a.clone() }
+    note(r, Noted { kind: "answer", answer: .Some(own.clone()) })?
+    r.mark(own)
+    r.give(own)
+}
+
+priv fn Run.give(mut r: Run, a: Answer) {
+    r.waits = false
+    r.given += 1
+    r.tell("${std.json.encode(a)}\n")
+}
+
+/// Lets the agent run a call. One that is new is written down first.
+priv fn Run.release(mut r: Run, move c: Call) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if !c.again { note(r, Noted { kind: "call", at: now(), call: .Some(Made { id: c.id, name: c.name.clone(), args: c.args.clone(), global: c.global }) })? }
+    r.ready.push(c)
+}
+
+priv fn Run.hear(mut r: Run, s: Said) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    match s.kind {
+        "text" | "console" | "image" => r.output.push(Item { kind: s.kind.clone(), text: s.text.clone(), mime: s.mime.clone() })
+        "started" => {
+            if r.engine.is_empty() {
+                r.engine = s.text.clone()
+                note(r, Noted { kind: "engine", engine: s.text.clone() })?
+            } else if r.engine != s.text { r.finish(End { kind: "sandbox", message: "The script can't go on: the sandbox changed since it started (${r.engine} -> ${s.text})." })? }
+        }
+        "call" => {
+            r.calls.push(Made { id: s.id, name: s.name.clone(), args: s.text.clone(), global: s.global })
+            r.began.insert(s.id, now())
+            let c = Call { id: s.id, name: s.name.clone(), args: s.text.clone(), global: s.global, again: false }
+            if r.before.lookup(s.id) is .Some(was) {
+                if was.name != c.name || was.args != c.args || was.global != c.global {
+                    r.diverge("call ${c.id} is ${c.name}(${c.args}), but was ${was.name}(${was.args})")?
+                    return
+                }
+                r.matched += 1
+                c.again = true
+            }
+            if r.replaying { r.held.push(c) } else { r.release(move c)? }
+        }
+        "idle" => {
+            r.waits = s.given == r.given
+            if r.replaying { r.replay(s.issued)? }
+        }
+        "done" | "failed" => {
+            if r.matched < r.before.len() {
+                r.diverge("it ended without a call it made before")?
+                return
+            }
+            r.finish(if s.kind == "done" { End { value: s.text.clone(), writes: s.writes.clone() } } else { End { kind: "script", name: s.name.clone(), message: s.text.clone(), stack: s.stack.clone() } })?
+        }
+        _ => r.finish(End { kind: "sandbox", message: s.text.clone() })?
+    }
+}
+
+/// The script waits, and has had `given` of its old answers. Gives the next one, or lets it go on from here.
+priv fn Run.replay(mut r: Run, issued: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if r.given < r.answers.len() {
+        let next = r.answers[r.given].clone()
+        if next.id > issued {
+            r.diverge("it waits without call ${next.id}, which it made before")?
+            return
+        }
+        r.mark(next)
+        r.held.retain { c => c.id != next.id }
+        r.give(next)
+        return
+    }
+    if r.matched < r.before.len() {
+        r.diverge("it waits without a call it made before")?
+        return
+    }
+    r.replaying = false
+    let held = std.mem.replace(mut r.held, [])
+    for c in move held { r.release(move c)? }
+}
+
+/// The next whole line of the program, if there is one.
+priv fn Run.line(mut r: Run) -> Option<str> {
+    while r.seen < r.got.len() {
+        if r.got.view_of()[r.seen] == '\n' {
+            let out = std.text.from_utf8_lossy(r.got.view_of()[..r.seen])
+            r.got.consume(r.seen + 1)
+            r.seen = 0
+            return .Some(out)
+        }
+        r.seen += 1
+    }
+    .None
+}
+
+/// What happens next. It waits at most `wait_ms` for a script that computes.
+pub fn Run.next(mut r: Run, wait_ms: u64) -> Next needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let until = now() + wait_ms.to_i64()
+    loop {
+        if r.end is .Some(end) { return .Ended(end.clone()) }
+        if !r.ready.is_empty() { 
+            let c = r.ready[0].clone()
+            let _ = try r.ready.remove(0)
+            return .Call(c)
+        }
+        let line = r.line()
+        if line is .Some(text) {
+            r.hear(std.json.decode<Said>(text) ?? Said { kind: "crash", text: "It wrote something that can't be read." })?
+            continue
+        }
+        let time = now()
+        if r.start.deadline > 0 && time >= r.start.deadline {
+            r.finish(late(r))?
+            continue
+        }
+        if r.waits { return .Waiting }
+        if time > until { return .Quiet }
+        let most = if r.start.deadline > 0 && r.start.deadline < until { r.start.deadline - time } else { until - time }
+        r.read(most.to_u64())?
+    }
+}
+
+/// Reads what the program wrote. When it is gone, the script ends with that.
+priv fn Run.read(mut r: Run, ms: u64) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if r.program.is_empty() {
+        r.finish(End { kind: "sandbox", message: "The program that runs scripts is gone." })?
+        return
+    }
+    let n = r.program[0].read_stdout_within(mut r.got, ms * 1_000_000 + 1) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return
+        std.sys.IoError { .. } => 0
+    }
+    if n > 0 { return }
+    let how = match (try r.program[0].wait_within(1_000_000_000)) { .Ok(.Some(.Signal { number })) => "signal $number", .Ok(.Some(.Code { code })) => "code $code", _ => "no reason given" }
+    r.finish(End { kind: "sandbox", message: "The program that runs scripts broke down ($how)." })?
+}

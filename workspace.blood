@@ -1,5 +1,5 @@
 Workspace {
-    members: ["agent", "ai", "host", "keys", "launch", "people", "plugin", "roam", "server", "plugins/**", "starter/**"]
+    members: ["agent", "ai", "codemode", "codemode/sandbox", "host", "keys", "launch", "people", "plugin", "roam", "server", "plugins/**", "starter/**", "test/codemode"]
     toolchain: "0.0.22"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

@@ -1,0 +1,15 @@
+/// The program that runs one script. It is a program of its own, so a script that crashes or never ends takes nothing with it.
+/// `quickjs/` holds the sources of QuickJS-ng 0.19.0, unchanged, without its tools and its access to files. MIT, see `quickjs/LICENSE`.
+Package {
+    name: "codemode.sandbox"
+    entry: "codemode.sandbox.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["cm_*"]
+        common: Link {
+            c_sources: ["engine.c", "doors.c", "quickjs/quickjs.c", "quickjs/libregexp.c", "quickjs/libunicode.c", "quickjs/dtoa.c"]
+            c_flags: ["-O2", "-funsigned-char", "-D_GNU_SOURCE", "-DNDEBUG", "-DQUICKJS_NG_BUILD", "-DQJS_DISABLE_OS_CLOCK"]
+        }
+        linux: Link { libs: ["m"] }
+    }
+}

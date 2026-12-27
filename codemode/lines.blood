@@ -1,0 +1,141 @@
+/// The lines between an agent and the program that runs its script, and the lines of the script's journal. Each is one JSON object.
+///
+/// The agent writes a `Start` first and then an `Answer` for each call. The program writes `Said`:
+/// started (what the engine is), call, text, console, image, idle, and at its end done, failed or crash. It ends after that by itself.
+///
+/// Values travel as JSON text inside a text, so nobody between the script and the tool has to read them. An empty one is `undefined`.
+namespace codemode
+
+/// Changes when a script would see something else than before for the same answers. A script that was cut off then ends with an error.
+pub const VERSION: u64 = 1
+
+/// Memory for one script. Pi gives 64 MB, but its engine is 32-bit, and most values take twice the room here.
+pub const HEAP: u64 = 134_217_728
+/// How deep functions may call each other.
+pub const STACK: u64 = 1_048_576
+
+/// A tool as the script sees it: `tools.SCRIPT(args)`. `script` is empty when the name's own identifier will do.
+@derive(std.Json, Eq)
+pub struct Tool {
+    pub name: str
+    pub script: str = ""
+    pub description: str = ""
+}
+
+/// A function next to `tools`, such as `api`. With `spread` it gets all its arguments as a list, not only the first.
+@derive(std.Json, Eq)
+pub struct Global {
+    pub name: str
+    pub spread: bool = false
+}
+
+/// What a script keeps with `store()`. An empty text takes the key away.
+@derive(std.Json, Eq)
+pub struct Kept {
+    pub key: str
+    @std.Json(omit_empty: true) pub text: str = ""
+}
+
+/// All a script starts with. It is written down, so the script can start again from exactly this.
+@derive(std.Json)
+pub struct Start {
+    pub version: u64
+    pub code: str
+    pub tools: Vec<Tool>
+    pub globals: Vec<Global>
+    /// Groups of tools that may still arrive, such as those of an MCP server that connects.
+    pub pending: Vec<str>
+    pub store: Vec<Kept>
+    pub started: i64
+    pub seed: u32
+    /// When the script has to be done. 0 is never.
+    pub deadline: i64
+}
+
+/// The answer to a call, given at `at`. `more` is an object whose fields the script's error gets.
+@derive(std.Json)
+pub struct Answer {
+    pub id: u64
+    pub failed: bool = false
+    pub text: str = ""
+    @std.Json(omit_empty: true) pub more: str = ""
+    pub at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Said {
+    pub kind: str
+    @std.Json(omit_empty: true) pub text: str = ""
+    pub id: u64 = 0
+    @std.Json(omit_empty: true) pub name: str = ""
+    pub global: bool = false
+    @std.Json(omit_empty: true) pub mime: str = ""
+    @std.Json(omit_empty: true) pub stack: str = ""
+    @std.Json(omit_empty: true) pub writes: Vec<Kept> = []
+    /// For idle: how many answers the script has had, and how many calls it made in all.
+    pub given: u64 = 0
+    pub issued: u64 = 0
+}
+
+/// One thing the script showed. `kind` is text, console or image. An image is base64 in `text`.
+@derive(std.Json, Eq)
+pub struct Item {
+    pub kind: str
+    pub text: str
+    @std.Json(omit_empty: true) pub mime: str = ""
+}
+
+/// A call the script made. `status` is running, ok, error or cancelled. Its arguments are JSON text.
+@derive(std.Json, Eq)
+pub struct Made {
+    pub id: u64
+    pub name: str
+    pub args: str = ""
+    pub global: bool = false
+    pub status: str = "running"
+    pub ms: i64 = 0
+}
+
+/// How a script ended. `kind` is empty when it went well, and otherwise script, timeout, aborted or sandbox.
+@derive(std.Json)
+pub struct End {
+    pub kind: str = ""
+    /// What it returned, as JSON text.
+    @std.Json(omit_empty: true) pub value: str = ""
+    @std.Json(omit_empty: true) pub name: str = ""
+    @std.Json(omit_empty: true) pub message: str = ""
+    @std.Json(omit_empty: true) pub stack: str = ""
+    pub output: Vec<Item> = []
+    pub calls: Vec<Made> = []
+    pub writes: Vec<Kept> = []
+}
+
+/// A line of a script's journal: start, engine, call, answer or end. Each is written before what follows from it happens.
+@derive(std.Json)
+struct Noted {
+    kind: str
+    @std.Json(omit_empty: true) start: Option<Start> = Option.None
+    @std.Json(omit_empty: true) engine: str = ""
+    @std.Json(omit_empty: true) call: Option<Made> = Option.None
+    at: i64 = 0
+    @std.Json(omit_empty: true) answer: Option<Answer> = Option.None
+    @std.Json(omit_empty: true) end: Option<End> = Option.None
+}
+
+/// The name a script uses for a tool: what can't be in a JavaScript name becomes `_`.
+pub fn script_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$'
+        let digit = c >= '0' && c <= '9'
+        if letter || digit && !out.is_empty() { std.text.push_char(mut out, c) } else { out.push("_") }
+    }
+    if out.is_empty() { "_" } else { out }
+}
+
+test "a tool's name becomes one a script can use" {
+    assert script_name("mcp__docs__search") == "mcp__docs__search"
+    assert script_name("my-tool") == "my_tool"
+    assert script_name("2nd.é") == "_nd__"
+    assert script_name("") == "_"
+}

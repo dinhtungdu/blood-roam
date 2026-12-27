@@ -63,7 +63,7 @@ These get costlier with every plugin, because each plugin would build on what is
 **5. Tools: names, sets and code mode.** (B7, B8)
 - Now: every tool of every plugin goes to the model with each request, under a bare name such as `models`. A second plugin with that name takes its place. Nothing can be switched off.
 - Why first: names are in logs, hooks and the page's places. And with Pi's tools ported this way, each request would carry more than 80 of them.
-- Do now: names as `plugin__tool`, plugin names with `.` and `-`, a set of tools as a thing with switches (after 1), and the shape of each answer. Then code mode, so the model gets one line for each set and looks up the rest. Tung has to pick its language, see "To decide".
+- Do now: names as `plugin__tool`, plugin names with `.` and `-`, a set of tools as a thing with switches (after 1), and the shape of each answer. Then wire in code mode, so the model gets one line for each set and looks up the rest. What it needs is under B8.
 
 **6. Addresses.** (D4)
 - Now: `#CHAT/PANE/WHAT`, written by hand in nine plugins. There is no address for a document, a project, a message or a helper.
@@ -120,7 +120,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | B5 | Helpers report back | differs | follow |
 | B6 | Prompt sections | differs | follow, later |
 | B7 | Tool names and sets | differs | follow |
-| B8 | Code mode | missing | decide |
+| B8 | Code mode | missing | follow, wire it in |
 | B9 | Sending while it works, and Stop | differs | follow |
 | B10 | Tools at the same time | differs | follow |
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
@@ -133,7 +133,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the call that started the helper waits for it, and Stop ends both. `host/sessions.blood` (`settled_in`, `stop_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
 - **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: bare names, all on. `agent/plugin_tools.blood`.
-- **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself.
+- **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself. But scripts run already, in `codemode/`. See "Code mode" below.
 - **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: always at the next step. After Stop the agent reads it with the next message. `agent/log.blood`.
 - **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: one after the other. Only waiting ones overlap. `agent/main.blood` (`run_calls`).
 - **B11.** Pi: shortens early in the background, by hand and with words of your own, starts fresh with a note, and branches at any entry. `durable/src/harness/compaction.ts`. We: shortens when it must. `agent/shorten.blood`.
@@ -199,12 +199,38 @@ These get costlier with every plugin, because each plugin would build on what is
 - **E3.** Pi: an encrypted vault, a value for each thing. Only the server reads it, and a worker gets what one request needs. `plugins/secrets`. We: `keys.json`, which only the owner's account can read, and each agent reads it itself. `ai/keys.blood`.
 - **E4.** Pi: `pi.json` and others, read live, with locks an admin sets. `src/config/config-reader.ts`. We: four environment variables.
 
+### Code mode
+
+**What is there.** `codemode/` runs one script, and `test/codemode.sh` tests it with stand-in tools.
+
+- `codemode/sandbox` is a program for one script, `bin/codemode`: QuickJS-ng 0.19.0 from its C sources, and Pi's prelude word for word. So `tools`, `ALL_TOOLS`, `text`, `image`, `console`, `store`, `load`, `exit` and the errors are Pi's.
+- It has no files, no network, no environment, and can't start programs. macOS (`sandbox_init`) and Linux (seccomp) hold it to that. The Linux half compiles, but never ran.
+- `codemode/run.blood` is for the agent: `open`, `next`, `answer`, `abort`, `close`. `codemode/lines.blood` has the lines between the two programs.
+- After a restart it does what Pi does, a replay. The script starts again from its first line, with the same clock, the same random numbers and the answers it had, in their order. A journal for each script has the calls and answers.
+- `codemode/source.blood` reads `// @options:`, for the time limit and the length of the output.
+
+**Where it differs from Pi.**
+
+- A program for each script, where Pi has a thread with WebAssembly. A crash or an endless loop ends only that program.
+- The journal is one file for each script, with the calls in it, so it checks calls themselves. Pi checks how many there were.
+- 128 MB for a script, where Pi has 64. Values take about twice the room here.
+- A script can't catch "out of memory". In Pi's older engine it can.
+- Functions can call each other about 1000 deep before a `RangeError`.
+
+**What wiring it in needs.**
+
+1. A tool `codemode` with `code`, and Pi's description of it (`CODEMODE_DESCRIPTION` in Pi: `packages/codemode/src/discovery.ts`).
+2. In the agent, `codemode.open` with the call's id as name and a folder in the session, and a loop over `next`. A script's call goes the same way as the model's own: hooks, rights, plugins. A call with `again` was cut off: run it again if its tool is safe, and else answer that it was cut off, as `agent/main.blood` does.
+3. Answers as data (B7). An answer is JSON text. A tool without a shape for its answer gives its text as a JSON string.
+4. `api()`, `searchTools`, `describeTool` and `describeNamespace`: functions next to the tools (`Global` with `spread`), which the agent answers from the tools there are. They need Pi's `discovery.ts`, `declarations.ts` and `ranking.ts` in Blood, about 1400 lines, and the sets of B7.
+5. The prompt section that names each set in one line.
+6. The end as text for the model: Pi's `durable/src/codemode/output.ts`, with cutting and pictures as files. And the script's calls on the page.
+7. Waiting. When `next` says `Waiting` and all open calls wait for a person or a time, `close` the run and end. Opening it again goes on. The agent must wake it at its time limit.
+8. Stop calls `abort`. A place's switch and its length of output come with the sets.
+
 ### To decide (Tung)
 
-1. **Code mode's language.** Pi uses JavaScript in QuickJS, which models write best. Here that means C code through Blood's FFI. Blood also has a sandboxed Lua, `pkg/lua`, in pure Blood, which its README calls early. Neither was tried. Advice: try QuickJS in a program of its own first, because Pi's tools and guides are written for it.
-2. **Versions between plugins (C7).** Decided: as in Pi, with a mapping for older readers.
-3. **Does Stop in the main chat end its subagents?** Pi says no. Ours does.
-4. **Settings in files and an admin's rules (E4).** They are for companies. Advice: leave out the admin's part until someone wants it.
+1. **Settings in files and an admin's rules (E4).** They are for companies. Advice: leave out the admin's part until someone wants it.
 
 ## 3. Every plugin
 
@@ -374,7 +400,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A conversation that gets too long is shortened
 - [~] Who wrote a message, by name in the text. Missing: as data, and for agents and plugins
 - [~] The agent asks a person: a plugin can build it. Missing: a tool, a card and the inbox
-- [ ] Code mode
+- [ ] Code mode. Scripts run and go on after a restart, but no agent has them yet. See "Code mode" in part 2
 - [ ] Tools at the same time
 - [ ] The output of a tool while it runs
 - [ ] The agent finds, opens, renames, moves, archives and deletes things and places

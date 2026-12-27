@@ -1,0 +1,66 @@
+/// Turns what Pi's prelude reports into lines, and lines into what it takes. `codemode/lines.blood` says what each line means.
+namespace codemode.sandbox
+
+const BRIDGE: str = r#"(function (send, compile, clock, prelude, line, engine) {
+	"use strict";
+	const { parse, stringify } = JSON;
+	const { fromEntries } = Object;
+	let issued = 0;
+	let given = 0;
+
+	// Half of a character is fine in JavaScript and nowhere else.
+	const whole = (text) => (text === undefined ? undefined : text.toWellFormed());
+	const wholeJson = (json) =>
+		json === undefined || !json.includes("\\ud")
+			? whole(json)
+			: json.replace(/\\\\|\\ud[0-9a-f]{3}/g, (found) => (found === "\\\\" ? found : "\ufffd"));
+	const tell = (message, last) => send(stringify(message), last === true);
+
+	function bridge(kind, a, b, c) {
+		if (kind === "output") tell({ kind: a, text: whole(b), mime: c });
+		else if (kind !== "done") {
+			issued++;
+			tell({ kind: "call", id: a, global: kind === "global", name: b, text: wholeJson(c) });
+		} else if (a) {
+			const writes = parse(c).map(([key, json]) => ({ key: whole(key), text: wholeJson(json) }));
+			tell({ kind: "done", text: wholeJson(b), writes }, true);
+		} else {
+			const { name, message, stack } = parse(b);
+			tell({ kind: "failed", name: whole(name), text: whole(message), stack: whole(stack) }, true);
+		}
+	}
+
+	const start = parse(line);
+	const vm = prelude(
+		bridge,
+		stringify(start.tools.map(({ name, script, description }) => ({ name, jsName: script, description }))),
+		stringify(start.globals),
+		stringify(fromEntries(start.store.map(({ key, text }) => [key, text]))),
+		stringify(start.pending),
+	);
+	tell({ kind: "started", text: engine });
+
+	let script;
+	try {
+		// On one line with the script's first, so its line numbers are right.
+		script = compile("(async () => {" + start.code + "\n})");
+	} catch (error) {
+		const frames = error.stack.split("\n").filter((frame) => frame.includes("codemode.js:"));
+		const stack = [error.name + ": " + error.message, ...frames].join("\n");
+		tell({ kind: "failed", name: error.name, text: whole(error.message), stack: whole(stack) }, true);
+	}
+	vm.run(script);
+
+	return {
+		give(line) {
+			const { id, failed, text, more, at } = parse(line);
+			given++;
+			clock(at);
+			vm.settle(id, !failed, failed ? text : text || undefined, more || undefined);
+		},
+		idle() {
+			vm.stalled();
+			tell({ kind: "idle", given, issued });
+		},
+	};
+})"#

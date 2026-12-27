@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 mkdir -p bin/page bin/side
 for p in agent plugin keys server; do blood build "$p.main" "$@" -o "bin/$p"; done
 blood build launch.main "$@" -o bin/roam
+blood build codemode.sandbox.main "$@" -o bin/codemode
 for d in plugins/*/page; do
   name=$(basename "$(dirname "$d")")
   blood build "$name.page" "$@" --target wasm32-unknown-unknown --emit cdylib -o "bin/page/$name.wasm"

@@ -8,7 +8,7 @@ To work on it, start with [AGENTS.md](AGENTS.md). [PORTING.md](PORTING.md) has w
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
 It needs `clang` 16 or newer, `curl`, `git`, `ps`, `setsid` and `pkill`, so Linux only for now. For other computers it needs `ssh`, and they need Bash and the GNU tools. It prints a sign-in link.
-The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh`, `test/computers.sh` (which needs `sshd`), `test/prompt.sh` and `test/roam.sh` test the built programs without a key.
+The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh`, `test/computers.sh` (which needs `sshd`), `test/prompt.sh`, `test/codemode.sh` and `test/roam.sh` test the built programs without a key.
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
   does not come up gives way to the one before it.
@@ -22,6 +22,8 @@ The agent can run any command as you, so keep the link private, and let only peo
 - `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
 - `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
+- `codemode/` runs a script that the agent wrote, with tools as its only way out, and goes on with it after a restart. The agent doesn't use it yet.
+  `codemode/sandbox` is the program for one script, with [QuickJS-ng](https://github.com/quickjs-ng/quickjs) in it.
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data.
 - `roam/` is the library plugins use, also for Markdown. `starter/` is what a new plugin begins as.
 - `plugin/` makes, builds and undoes plugins and apps while Roam stays up. A build that crashes gives way to the version before it.
@@ -48,4 +50,4 @@ Of 44 design decisions, 9 are the same, 23 differ and 12 are missing here.
 
 ## License
 
-[MIT](LICENSE). Blood Roam is a rewrite of [Pi Roam](https://pi.dev/roam) by Earendil Inc., which is under the MIT license too.
+[MIT](LICENSE). Blood Roam is a rewrite of [Pi Roam](https://pi.dev/roam) by Earendil Inc., which is under the MIT license too. `codemode/sandbox/prelude.blood` is Pi's code, and `codemode/sandbox/quickjs/` is QuickJS-ng, also under MIT.

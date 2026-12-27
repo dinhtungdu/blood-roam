@@ -8,7 +8,7 @@ One session coordinates, and each piece is made in a worktree of its own under `
 
 - [ ] **Mac and Linux, with the Mac first.** It builds on macOS and the unit tests pass. Left: what needs `setsid`, `/proc` and GNU options, and all of `test/` passing on the Mac
 - [ ] **The core's design, as Pi has it**, before any more plugins. In the order of "Fix first" in `PORTING.md`: who asks (2), contracts with versions (C7), what an entry holds (4), several conversations in a session (3), tool names and typed answers (5), addresses (6), then things in places (1)
-- [ ] **Code mode**, a trial: JavaScript in QuickJS, as Pi has it
+- [ ] **Code mode.** Scripts run and go on after a restart. The agent gets it once tools have full names and typed answers. `PORTING.md` lists what wiring it in needs
 - [ ] **The Studio look**, first the shared base: the values and the creatures
 
 ## Next
@@ -25,6 +25,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
 - [ ] A message from a plugin or another agent looks like the person's own, because it has no name. See `PORTING.md`, B2
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
+- [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call
 
 ## Later: an iPhone app
 
