@@ -315,6 +315,8 @@ pub fn doing_in(root: str, id: str) -> str needs { std.sys.Fs } {
             "entry" => if !l.text.is_empty() { return "" }
             "error" => return roam.words_of(l.text)
             "waiting" => if l.waits is .Some(w) { if w.person { return roam.words_of("Waiting ${l.text}") } }
+            // A call of a script.
+            "call" => if !l.blocks.is_empty() { return does(l.blocks[0].name, l.blocks[0].input) }
             "assistant" => {
                 let b = l.blocks.len()
                 while b > 0 {
@@ -331,6 +333,7 @@ pub fn doing_in(root: str, id: str) -> str needs { std.sys.Fs } {
 
 /// A tool call in a few words.
 fn does(tool: str, input: str) -> str {
+    if tool == "codemode" { return "Running a script" }
     let given = std.json.Value.parse(input) ?? std.json.Value.Null
     let path = (given.get("path") ?? std.json.Value.Null).as_str() ?? ""
     let command = (given.get("command") ?? std.json.Value.Null).as_str() ?? ""

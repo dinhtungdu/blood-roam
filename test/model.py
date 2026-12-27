@@ -2,6 +2,7 @@
 
 It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
 A line "THEN" starts the calls of its next answer. Like a real model, it can only call the tools it was given then.
+A tool that only scripts can call is called by a script that answers what the tool did. After "RUN! " it is called directly.
 The first message with BUSY in it gets an "overloaded" error once.
 """
 import base64, json, struct, sys, time, zlib
@@ -60,8 +61,14 @@ class Model(BaseHTTPRequestHandler):
                 steps = m["content"][-1]["text"].split("\nTHEN\n")
                 break
         now = steps[step] if step < len(steps) else ""
+        given = [t["name"] for t in body.get("tools") or []]
         calls = [json.loads(l[4:]) for l in now.splitlines() if l.startswith("RUN ")]
-        lacks = [c["name"] for c in calls if step and c["name"] not in [t["name"] for t in body["tools"]]]
+        for c in calls:
+            if "__" in c["name"] and c["name"] not in given and "codemode" in given:
+                c["input"] = {"code": f"return await tools.{c['name']}({json.dumps(c['input'])})"}
+                c["name"] = "codemode"
+        lacks = [c["name"] for c in calls if step and c["name"] not in given]
+        calls += [json.loads(l[5:]) for l in now.splitlines() if l.startswith("RUN! ")]
         if lacks:
             self.send_response(400)
             self.end_headers()

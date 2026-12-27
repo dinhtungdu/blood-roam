@@ -2,8 +2,8 @@
 
 Roam is a small core with plugins on it. Everything on the page is drawn by plugins, and a plugin can also run on this computer, keep data,
 work in the background, give the agent tools and change how the agent works. All of it changes while Roam runs.
-An app is a plugin with a server side that keeps its data, methods to use it, and a page. A button on the page calls a method, and you call the same one with your tool `NAME__METHOD`: for you, that is pressing the button.
-What a person can do in an app, you can do too. You have its tools from your next step on, also in the middle of an answer, and open pages show at once what you did.
+An app is a plugin with a server side that keeps its data, methods to use it, and a page. A button on the page calls a method, and you call the same one from a `codemode` script with `await tools.NAME__METHOD(args)`: for you, that is pressing the button.
+What a person can do in an app, you can do too. Your scripts have its tools from your next step on, also in the middle of an answer, and open pages show at once what you did.
 The files this guide names, such as `host/news.blood`, are next to it, in the folder it is in. That is the code plugins are built with. `core/source` in Roam's data folder is only a copy to change the core in, and may be old.
 The built-in plugins are in `plugins/`, and their source is the best example of each thing. The last part is about the core.
 
@@ -11,7 +11,7 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 | --- | --- |
 | `plugin new NAME` | makes a small app that works from the start: a number and a button, on the page and as tools. NAME is lowercase letters and digits, with dashes and dots between them, such as `notes` or `acme.reading-list` |
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
-| `plugin apply NAME` | builds it and puts it live, and names the tools you have now. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
+| `plugin apply NAME` | builds it and puts it live, and shows the tools that your scripts have now, with what they take and answer. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
 | `plugin update NAME` | has a plugin that was made for an older Roam built with today's libraries. Only when it needs something new from them |
 | `plugin ask NAME METHOD JSON` | asks the running server side and prints the answer. From your shell it asks as you, with the role of this chat's agents, and from a person's as the owner. JSON can be left out |
@@ -323,6 +323,7 @@ fn about() -> roam.About {
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
   the field `at` of the input names: "roam", or the id of a project or a session. `kind: "page"` is for a method about one thing of that kind. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. For the plugin `acme.reading-list` it is `acme__reading_list__add`, with at most 64 letters. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.
+  Only scripts call it. A request to the model has one line for all tools of a plugin, `tools` in `about()`, and a model that wants them looks them up with `api("PLUGIN")`, in a script too.
   With `main: true` only the agent that people write to gets it, and not the ones that were started next to it.
   What the method answers is what the agent reads. With `safe: true` it simply runs again when the agent was cut off in the middle of it. Leave that out when running it twice does harm.
 
@@ -458,7 +459,9 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 `about()` answers a `roam.About`:
 
 - `methods`: the ones with words in `tool` are the agent's tools, as described above. To change what a tool of Roam does, such as `bash`, use the hooks `before_tool` and `after_tool`.
-- `prompt`: words for the agent's instructions, always the same.
+- `tools`: one line on what its tools are for and when to use them. Each request to the model has this line in place of the tools. Without it the line has their names, which is enough for a small app.
+- `how`: what to know before using them, such as an order of steps. The agent reads it with the tools when it looks them up. Longer than 400 letters it has to ask for it.
+- `prompt`: words for the agent's instructions, always the same. They are in every request, so what is only about the tools belongs in `how`.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall`, with the tool's full name, and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
@@ -468,7 +471,7 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 ### A tool that answers more than text
 
 `host.answer(roam.ToolAnswer { text, data, images, usage, failed })` is for a tool that says something in words and as data, makes pictures or uses another model.
-Give a tool a shape in `answers`: then its answer is also data, which a part in `chat.tool.PLUGIN__METHOD` has in `item.data`. A tool that answers JSON needs nothing more. For one that answers words, put the JSON in `data`.
+Give a tool a shape in `answers`: then its answer is also data, which a part in `chat.tool.PLUGIN__METHOD` has in `item.data`. A script of the agent gets the data and not the text, so one without a shape gives it only text. A tool that answers JSON needs nothing more. For one that answers words, put the JSON in `data`.
 A field that `std.Json` leaves out when it is empty needs a default, or the shape says it is always there. Put the pictures in `host.images_dir(c.session)`, and name the files in `images`: they show in the chat.
 `usage` is what it cost, as `roam.json` of an `ai.Usage`. `plugins/modeltools/server` shows all of it.
 
@@ -497,6 +500,7 @@ Agents can't press it, because an agent would then approve its own work. For ano
   Handle each: on `message`, answer what there is so far, or wait on.
 - `c.conversation` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.conversation` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
 - `person: true` in the wait, and `ask` too, says that a person has to do something first. The list then shows that this session needs them.
+- A tool waits in a script as it does outside of one. The script waits with it, without a program too, and its other calls go on.
 - `host.signal(conversation, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
 - `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
 - The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs, also with `ask`. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.
@@ -526,7 +530,7 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
 A plugin can also put something of its own in a chat: `host.add(c.conversation, host.Said { entry: "added", data: json })?`. With a `text` the agent reads that and answers. Without one only the chat shows it, as one line.
 To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets a `roam.Item` with your `data`.
 
-So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times in one reply, the helpers work at the same time.
+So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times at once, in one script or in several of one reply, the helpers work at the same time.
 A helper has the same tools, so it could start helpers too. To forbid that, give the method `main: true`.
 On the page, `roam.chat(id)` in a part shows the chat of another conversation of the session with a message box of its own, next to the main one.
 

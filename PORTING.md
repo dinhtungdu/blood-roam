@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 145 | 49 | 180 | 7 |
+| Their features, with the base | 145 | 51 | 178 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
-Of 44 design decisions, 22 are the same, 17 differ and 5 are missing here.
+Of 44 design decisions, 23 are the same, 17 differ and 4 are missing here.
 
 The marks, as in the lists below:
 
@@ -67,11 +67,12 @@ These get costlier with every plugin, because each plugin would build on what is
 - A plugin puts entries of its own in a chat with `host.add`: data, and words for the model if it wants. A part in `chat.entry.PLUGIN/NAME` draws them.
 - A tool's answer has its data next to its text, in the shape that the method says.
 
-**5. Tools: names, sets and code mode.** (B7, B8) The names and answers are done.
+**5. Tools: names, sets and code mode.** (B7, B8) Only the switches are left.
 - A tool is a method with words, called `PLUGIN__METHOD`, and so no plugin can take the place of another's tool or of Roam's own. A plugin's name can be `acme.reading-list`, and then its tools begin with `acme__reading_list__`.
 - A tool says the shape of its answer, and gives it as data next to the text that the model reads. Roam's own do too. One without a shape answers its text.
-- `run_call` in `agent/plugin_tools.blood` is the one way to a tool, with hooks, rights and the plugin's own check. So a script's call only has to go through it.
-- Left: a set of tools as a thing with switches, after 1. Then wire in code mode, so the model gets one line for each set and looks up the rest. A set is a plugin's tools, by `Tool.plugin`. What it needs is under B8.
+- `run_call` in `agent/plugin_tools.blood` is the one way to a tool, with hooks, rights and the plugin's own check. A script's call goes through it too.
+- The model gets one line for each plugin and looks up the rest. See "Code mode" below.
+- Left: a set of tools as a thing with switches, and one for all of code mode, after 1. A set is a plugin's tools, by `Tool.plugin`.
 
 **6. Addresses.** (D4) Done.
 - Pi's order: the place, then a thing or a message in it, then after `-/` the view with its own part. `#SESSION.2/m/14` is a message of a helper, `#SESSION/-/files/home/me/a.md` a file next to the chat, `#PROJECT` a project, `#-/people` a view of all of Roam.
@@ -128,7 +129,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | B5 | Helpers report back | same | keep |
 | B6 | Prompt sections | differs | follow, later |
 | B7 | Tool names and sets | differs | follow |
-| B8 | Code mode | missing | follow, wire it in |
+| B8 | Code mode | same | keep, add the switch |
 | B9 | Sending while it works, and Stop | differs | follow |
 | B10 | Tools at the same time | differs | follow |
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
@@ -141,9 +142,9 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same. Each message says where its answer goes, to a conversation or to a call that waits, and the log says which messages an answer was for. `host/helpers.blood` (`Back`, `owed_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
 - **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, all on. `agent/plugin_tools.blood`.
-- **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: each tool goes to the model by itself. But scripts run already, in `codemode/`. See "Code mode" below.
+- **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: the same. `codemode/`, `agent/script.blood`. See "Code mode" below.
 - **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: always at the next step. After Stop the agent reads it with the next message. `agent/log.blood`.
-- **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: one after the other. Only waiting ones overlap. `agent/main.blood` (`run_calls`).
+- **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: one after the other, and only waiting ones overlap. Those of one script run together. `agent/main.blood` (`run_calls`), `agent/script.blood`.
 - **B11.** Pi: shortens early in the background, by hand and with words of your own, starts fresh with a note, and branches at any entry. `durable/src/harness/compaction.ts`. We: shortens when it must. `agent/shorten.blood`.
 - **B12.** Both: before and after a tool, before a request, before shortening. Pi also: before the provider's request, when the model wants to end, after a run. `durable/README.md` "Hooks". We: `roam/part.blood` (`About`).
 
@@ -270,17 +271,30 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
 - Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
 
-**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen at version 1 with this.
+**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat.
 
 ### Code mode
 
-**What is there.** `codemode/` runs one script, and `test/codemode.sh` tests it with stand-in tools.
+The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and `codemode`. All that plugins give is for scripts. A request has one line for each plugin, and the model looks up the rest with `api()`. So a request with our plugins is 9 kB where it was 25 kB, and one more app costs 40 bytes.
+
+**The engine.** `codemode/` runs one script, and `test/codemode.sh` tests it with stand-in tools.
 
 - `codemode/sandbox` is a program for one script, `bin/codemode`: QuickJS-ng 0.19.0 from its C sources, and Pi's prelude word for word. So `tools`, `ALL_TOOLS`, `text`, `image`, `console`, `store`, `load`, `exit` and the errors are Pi's.
 - It has no files, no network, no environment, and can't start programs. macOS (`sandbox_init`) and Linux (seccomp) hold it to that. The Linux half compiles, but never ran.
 - `codemode/run.blood` is for the agent: `open`, `next`, `answer`, `abort`, `close`. `codemode/lines.blood` has the lines between the two programs.
 - After a restart it does what Pi does, a replay. The script starts again from its first line, with the same clock, the same random numbers and the answers it had, in their order. A journal for each script has the calls and answers.
 - `codemode/source.blood` reads `// @options:`, for the time limit and the length of the output.
+- `codemode/{declare,discover,rank,output}.blood` are Pi's `declarations.ts`, `discovery.ts`, `ranking.ts` and `output.ts`. For 110 tools and 24 questions, also with nasty schemas, their answers were the same as Pi's, letter for letter.
+
+**In the agent.** `agent/script.blood`, tested by `test/scripts.sh`.
+
+- Each call of a script goes through `run_call`, as one of the model does: hooks, roles, the tools that a subagent was given, and the shapes. A call that was cut off runs again only if its tool is safe.
+- Calls beside each other run at the same time, up to 16, each in a program of its own (`agent hand`). So one that breaks down, or that nobody needs any more, ends alone.
+- A tool with a shape gives the script its data, also when that says that something failed. One without gives its text, up to 1 MB.
+- The conversation's log has each call with `of`, the call of its script. By that the page shows it, and a signal or a person's answer finds it.
+- When all that a script waits for waits itself, its program and the agent end. It starts again when one of them can go on, or when its time limit is over. A message of the person wakes each waiting call once.
+- `tools` in a plugin's `about()` is its line in each request, and `how` is what comes with `api()`. Without `tools` the line has the names of its tools, so an app that was just made is found.
+- `scripts_in` in `agent/script.blood` is the place for the switch and the length of output, which a kind with `sets`, `one` and `seed` would hold. Off, an agent has only its direct tools, as in Pi.
 
 **Where it differs from Pi.**
 
@@ -289,17 +303,10 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - 128 MB for a script, where Pi has 64. Values take about twice the room here.
 - A script can't catch "out of memory". In Pi's older engine it can.
 - Functions can call each other about 1000 deep before a `RangeError`.
-
-**What wiring it in needs.**
-
-1. A tool `codemode` with `code`, and Pi's description of it (`CODEMODE_DESCRIPTION` in Pi: `packages/codemode/src/discovery.ts`).
-2. In the agent, `codemode.open` with the call's id as name and a folder in the session, and a loop over `next`. A script's call goes the same way as the model's own: hooks, rights, plugins. A call with `again` was cut off: run it again if its tool is safe, and else answer that it was cut off, as `agent/main.blood` does.
-3. Answers as data (B7). An answer is JSON text. A tool without a shape for its answer gives its text as a JSON string.
-4. `api()`, `searchTools`, `describeTool` and `describeNamespace`: functions next to the tools (`Global` with `spread`), which the agent answers from the tools there are. They need Pi's `discovery.ts`, `declarations.ts` and `ranking.ts` in Blood, about 1400 lines, and the sets of B7.
-5. The prompt section that names each set in one line.
-6. The end as text for the model: Pi's `durable/src/codemode/output.ts`, with cutting and pictures as files. And the script's calls on the page.
-7. Waiting. When `next` says `Waiting` and all open calls wait for a person or a time, `close` the run and end. Opening it again goes on. The agent must wake it at its time limit.
-8. Stop calls `abort`. A place's switch and its length of output come with the sets.
+- A namespace is a plugin, where Pi has one for each kind of thing.
+- `wait` is one of the direct tools, because an agent uses it by itself. Pi has schedules for that.
+- The tool's words are Pi's but for the time limit, which they show without a number.
+- Left out until something needs it: tools that may still arrive (`pending`, for MCP servers), named types in `api()`, `models.*`, and the grammar that lets OpenAI's models write a script without quoting it.
 
 ### What a person can do, can the agent?
 
@@ -509,8 +516,8 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A conversation that gets too long is shortened
 - [x] Who wrote a message, also when an agent or a plugin did
 - [~] The agent asks a person: a plugin can build it. Missing: a tool, a card and the inbox
-- [ ] Code mode. Scripts run and go on after a restart, but no agent has them yet. See "Code mode" in part 2
-- [ ] Tools at the same time
+- [~] Code mode. Missing: its switch and length of output in a place. See "Code mode" in part 2
+- [~] Tools at the same time. Those of one script do. Missing: several calls of one reply
 - [ ] The output of a tool while it runs
 - [~] The agent finds, renames, moves, archives and deletes chats. Missing: opens them for the person, and the same for things and places
 - [ ] The agent gives roles, invites people and makes groups, where it is admin
@@ -958,7 +965,7 @@ These touch the same few files, so one worker does them one after another: `host
 2. Rename, move, archive, delete, and clean-up in plugins (A4, C9)
 3. What comes down from above, and the Settings of a place (A3)
 4. Move `prompt`, `computers` and the keys over. This shows whether it holds
-5. A switch for each tool, then code mode (B7, B8)
+5. A switch for each tool and for code mode (B7, B8)
 
 **3. Every day.**
 1. Subagents, and tools at the same time (B5, B10)

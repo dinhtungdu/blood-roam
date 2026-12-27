@@ -141,7 +141,7 @@ layer Chats(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Proces
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, kinds: [roam.Kind { name: "project", title: "Project", icon: roam.icons.FOLDER, place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
+    roam.About { version: 1, tools: "Other chats and projects: make them, write to a chat's agent, read how it is doing, stop it, and choose the model of any chat, also this one.", kinds: [roam.Kind { name: "project", title: "Project", icon: roam.icons.FOLDER, place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
         roam.Method { name: "list", answers: roam.shape<host.Reached>(), agents: "viewer", safe: true, tool: "The chats and projects that you have a role in, the newest first, and the chats in the archive." }
         roam.Method { name: "make", takes: roam.shape<Make>(), answers: roam.shape<str>(), agents: "editor", at: "input", tool: "Start a new chat with an agent of its own, and get its id. You need the role editor where it goes." }
         roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Write to the agent of another chat." }

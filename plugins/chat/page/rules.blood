@@ -28,6 +28,9 @@ fn is_step(i: roam.ItemLine, level: u64) -> bool {
     }
 }
 
+/// Whether it is the script and not one of its calls.
+fn is_script(i: roam.ItemLine) -> bool { i.tool == "codemode" }
+
 /// Whether a call has something to see besides its line: pictures it made, or a conversation it started. `started` are the calls that did.
 fn shows(i: roam.ItemLine, started: Vec<str>) -> bool { i.kind == "tool" && (i.pictures && i.tool != "read" || started.contains(i.call)) }
 
@@ -113,13 +116,20 @@ priv fn speaks(r: Row) -> bool {
 /// What the steps of a run were, in a few words, how many failed, and how long they took.
 struct Told { words: str, failed: u64, time: str }
 
+/// What a script did is told by its calls, so the script itself counts only when it made none. A call that failed in one is for the script to deal with.
 fn tell(run: Row) -> Told {
     let names: Vec<str> = []
     let counts: Map<str, u64> = Map.new()
     let failed: u64 = 0
+    let shown: u64 = 0
+    let running = false
     for i in run.items {
+        // It can wait for a question that stands below its line.
+        if is_script(i) && i.live { running = true }
+        if i.kind == "tool" && i.failed && i.of.is_empty() { failed += 1 }
+        if is_script(i) && calls(run.items, i.call) > 0 { continue }
+        shown += 1
         if i.kind == "tool" {
-            if i.failed { failed += 1 }
             let name = match i.tool { "write" => "edit", _ => i.tool.clone() }
             if !names.contains(name) { names.push(name.clone()) }
             counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1)
@@ -132,6 +142,7 @@ fn tell(run: Row) -> Told {
             "bash" => if n == 1 { "ran a command" } else { "ran $n commands" }
             "read" => if n == 1 { "read a file" } else { "read $n files" }
             "edit" => if n == 1 { "edited a file" } else { "edited $n files" }
+            "codemode" => if running { "running a script" } else if n == 1 { "ran a script" } else { "ran $n scripts" }
             "wait" => "waited"
             "subagents__spawn" => if n == 1 { "started a subagent" } else { "started $n subagents" }
             "subagents__send" => if n == 1 { "messaged a subagent" } else { "messaged subagents $n times" }
@@ -139,12 +150,20 @@ fn tell(run: Row) -> Told {
         })
     }
     let words = if parts.is_empty() { "Thought" } else { capital(std.text.join(parts, ", ")) }
-    let steps = run.items.len()
     // There is room for one more fact on a phone, and what failed matters more.
-    if steps > 1 && failed == 0 { words.push(" · $steps steps") }
-    let last = run.items[steps - 1]
+    if shown > 1 && failed == 0 { words.push(" · $shown steps") }
+    let last = run.items[run.items.len() - 1]
     let end = if last.ended > 0 { last.ended } else { last.at }
+    // A script is done after its last call.
+    for i in run.items { if is_script(i) && i.ended > end { end = i.ended } }
     Told { words, failed, time: long(run.items[0].from, end) }
+}
+
+/// How many of these a script called.
+priv fn calls(items: [roam.ItemLine], script: str) -> u64 {
+    let out: u64 = 0
+    for i in items { if i.of == script { out += 1 } }
+    out
 }
 
 /// A tool's name as words: "todos__add" is "todos add".
@@ -220,4 +239,9 @@ test "a run says what it did" {
     assert told.words == "Ran 2 commands, edited a file, used todos add" && told.failed == 1 && told.time.is_empty()
     assert tell(Row { kind: "run", key: "1", items: [ran.clone(), ran.clone()] }).words == "Ran 2 commands · 2 steps" && tell(Row { kind: "run", key: "1", items: [ran] }).time == "1m 03s"
     assert tell(Row { kind: "run", key: "1", items: [line("2", "thinking")] }).words == "Thought"
+    let script = roam.ItemLine { tool: "codemode", call: "c", ended: 70_000, ..line("3", "tool") }
+    let inner = roam.ItemLine { tool: "todos__add", of: "c", failed: true, ..line("4", "tool") }
+    assert tell(Row { kind: "run", key: "3", items: [script.clone()] }).words == "Ran a script"
+    let both = tell(Row { kind: "run", key: "3", items: [script.clone(), inner.clone(), inner] })
+    assert both.words == "Used todos add 2 times · 2 steps" && both.failed == 0
 }

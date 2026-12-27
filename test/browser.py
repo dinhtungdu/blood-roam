@@ -1,10 +1,10 @@
 """Uses the page as a person on a phone does, in a headless Chrome of its own, over its debugging port. For test/browser.sh.
 
-browser.py CHROME PORT URL TOKEN SESSION LONG LEVELS: ids of an empty chat, one longer than the screen, and one that a plugin wrote in.
+browser.py CHROME PORT URL TOKEN SESSION LONG LEVELS SCRIPTS: ids of an empty chat, one longer than the screen, one that a plugin wrote in, and one with a script.
 """
 import base64, json, os, socket, subprocess, sys, tempfile, time, urllib.request
 
-chrome, port, url, token, session, long_one, levels_one = sys.argv[1:8]
+chrome, port, url, token, session, long_one, levels_one, scripts_one = sys.argv[1:9]
 
 
 class Browser:
@@ -287,6 +287,15 @@ def levels():
     until("document.querySelector('select[on-change=detail]')?.value === '3'", "the level in the preferences")
     want(not browser.run(SIDEWAYS), "the preferences don't scroll sideways")
     api("/api/ask/chat/set", {"detail": 2})
+    # A script is one line with its calls under it, and what it was and gave back unfolds.
+    go(scripts_one)
+    until("document.querySelector('[key^=run] .words')?.textContent === 'Used stock left 2 times · 2 steps'", "what a script did, on one line")
+    browser.press("[key^=run] .quiet-line")
+    until("[...document.querySelectorAll('.inside .words')].map((e) => e.textContent).join() === 'Count what is left,Used stock left a,Used stock left b'", "the script and its calls")
+    want(box(".inside > .of")[0] > box(".inside .quiet-line")[0], "its calls stand further in")
+    browser.press(".inside .quiet-line")
+    until("[...document.querySelectorAll('.inside pre')].map((e) => e.textContent.slice(0, 6)).join() === '// Cou,[4,4]'", "the code and what came of it")
+    want(not browser.run(SIDEWAYS), "a wide script doesn't scroll the page")
     go(session)
 
 

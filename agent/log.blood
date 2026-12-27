@@ -12,6 +12,8 @@ pub const LOG_VERSION: u64 = 1
 /// A given event has the text the agent reads in place of the message at the event `seen`, because a plugin changed it.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
+/// A call, waiting or result event with `of` is of a script: `of` is the call of `codemode` that made it, whose id and "/c1" is its own. The first call event has it
+/// in `blocks`. What it got and answered is short here, because the script's journal has all of it. The model never sees these.
 /// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
 /// A stopped event says in `by` who stopped it. The answer to a message with `back` goes there, which `host/helpers.blood` sees to.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
@@ -33,6 +35,7 @@ pub struct Event {
     @std.Json(omit_empty: true) pub blocks: Vec<ai.Block> = []
     @std.Json(omit_empty: true) pub call_id: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
+    @std.Json(omit_empty: true) pub of: str = ""
     pub failed: bool = false
     @std.Json(omit_empty: true) pub wake: str = ""
     @std.Json(omit_empty: true) pub waits: Option<Waits> = Option.None

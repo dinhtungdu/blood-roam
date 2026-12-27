@@ -1,0 +1,148 @@
+/// Finds tools by words: Pi's ranking, `packages/codemode/src/ranking.ts`. It is BM25 over a tool's name, its words and fields, and its namespace.
+namespace codemode
+
+const K1: f64 = 1.2
+const B: f64 = 0.75
+/// A word in the name counts more than any number of mentions in the text, and one in the namespace helps to find that, but not the tool in it.
+const IN_NAME: f64 = 3.0
+const IN_GROUP: f64 = 0.5
+
+const STOP: str = " a an and are as at be by for from in is it of on or that the this to with "
+
+/// A tool as it is searched. `about` is what is said of its namespace, and empty when all are in the same.
+struct Page { name: str, text: str, about: str = "" }
+
+/// Chinese and Japanese have no spaces between words, so each sign is one.
+priv fn stands_alone(c: std.text.Char) -> bool { c >= 0x2e80 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff }
+
+/// The words of a text, in small letters and each in one form. `deleteFile` and `delete_files` have the same two.
+fn terms(text: str) -> Vec<str> {
+    let chars: Vec<std.text.Char> = []
+    for c in text.chars() { chars.push(c) }
+    let line = ""
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if i > 0 && big(c) && (small(chars[i - 1]) || big(chars[i - 1]) && i + 1 < chars.len() && letter(chars[i + 1])) { line.push(" ") }
+        if stands_alone(c) { line.push(" ") }
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut line, c) } else { line.push(" ") }
+        if stands_alone(c) { line.push(" ") }
+    }
+    let out: Vec<str> = []
+    for word in std.text.split_whitespace(std.text.lower(line)) { if !STOP.contains(" $word ") { out.push(singular(word)) } }
+    out
+}
+
+priv fn big(c: std.text.Char) -> bool { c >= 'A' && c <= 'Z' }
+priv fn letter(c: std.text.Char) -> bool { c >= 'a' && c <= 'z' }
+priv fn small(c: std.text.Char) -> bool { letter(c) || c >= '0' && c <= '9' }
+
+/// `issues` becomes `issue` and `searches` `search`. Only for English, and only roughly.
+priv fn singular(word: str) -> str {
+    let n = word.len()
+    for c in word.chars() { if !small(c) { return word.clone() } }
+    if n > 4 && word.ends_with("ies") { return "${word[0..n - 3]}y" }
+    if n > 4 { for end in ["ches", "shes", "sses", "xes", "zes"] { if word.ends_with(end) { return word[0..n - 2].clone() } } }
+    if n > 3 && word.ends_with("s") && !word.ends_with("ss") { return word[0..n - 1].clone() }
+    word.clone()
+}
+
+/// What is searched of a tool besides its name: its words, and the names and words of all its fields.
+fn search_text(t: Known) -> str {
+    let out: Vec<str> = [t.words.clone()]
+    let seen: Vec<str> = []
+    schema_text(t.takes, t.takes, mut out, mut seen)
+    std.text.join(out, " ")
+}
+
+priv fn schema_text(s: std.json.Value, root: std.json.Value, mut out: Vec<str>, mut seen: Vec<str>) {
+    if !s.is_object() { return }
+    let to = text_in(s, "$$ref")
+    if !to.is_empty() && !seen.contains(to) {
+        seen.push(to.clone())
+        if at_ref(to, root) is .Some(target) { schema_text(target, root, mut out, mut seen) }
+    }
+    out.push(text_in(s, "description"))
+    for f in pairs((try s.get("properties")).ok()) {
+        out.push(f.0.clone())
+        schema_text(f.1, root, mut out, mut seen)
+    }
+    if s.get_view("items") is .Some(one) { schema_text(one.clone(), root, mut out, mut seen) }
+    for key in ["anyOf", "oneOf", "allOf"] { for v in listed(s, key) ?? [] { schema_text(v, root, mut out, mut seen) } }
+}
+
+priv fn plain_name(name: str) -> str {
+    let out = ""
+    for c in std.text.lower(name.trim()).chars() { if small(c) || c == '_' || c == '$' { std.text.push_char(mut out, c) } else { out.push("_") } }
+    out
+}
+
+struct Hit { name: str, score: f64, covered: u64, exact: bool, at: u64 }
+
+/// The names of the best matches, best first. One that has more of the words comes before one that has fewer, and one that is named so exactly before all.
+fn rank(query: str, pages: [Page], most: u64) -> Vec<str> {
+    let words: Vec<str> = []
+    for w in terms(query) { if !words.contains(w) { words.push(w.clone()) } }
+    if words.is_empty() || pages.is_empty() { return [] }
+    let names: Vec<Vec<str>> = []
+    let texts: Vec<Vec<str>> = []
+    let groups: Vec<Vec<str>> = []
+    let total: u64 = 0
+    for p in pages {
+        names.push(terms(p.name))
+        let text = terms(p.text)
+        total += text.len()
+        texts.push(text)
+        groups.push(terms(p.about))
+    }
+    let count = pages.len().to_f64()
+    let average = if total == 0 { 1.0 } else { total.to_f64() / count }
+    let weights: Vec<f64> = []
+    let bonus: f64 = 0.0
+    for w in words {
+        let found: f64 = 0.0
+        for i in 0..pages.len() { if names[i].contains(w) || texts[i].contains(w) || groups[i].contains(w) { found += 1.0 } }
+        let weight = std.f64.ln(1.0 + (count - found + 0.5) / (found + 0.5))
+        bonus += weight
+        weights.push(weight)
+    }
+    let asked = plain_name(query)
+    let hits: Vec<Hit> = []
+    for i in 0..pages.len() {
+        let norm = K1 * (1.0 - B + B * texts[i].len().to_f64() / average)
+        let h = Hit { name: pages[i].name.clone(), score: 0.0, covered: 0, exact: false, at: i }
+        for k in 0..words.len() {
+            let n: f64 = 0.0
+            for t in texts[i] { if t == words[k] { n += 1.0 } }
+            let weight = (if names[i].contains(words[k]) { IN_NAME } else { 0.0 }) + (if groups[i].contains(words[k]) { IN_GROUP } else { 0.0 }) + n * (K1 + 1.0) / (n + norm)
+            if weight > 0.0 { h.covered += 1 }
+            h.score += weights[k] * weight
+        }
+        if h.score == 0.0 { continue }
+        // The part of the name that people say, after the last "__".
+        let parts = h.name.split("__")
+        let own = terms(parts[parts.len() - 1])
+        let all = !own.is_empty()
+        for t in own { if !words.contains(t) { all = false } }
+        if all { h.score += bonus }
+        let name = plain_name(h.name)
+        h.exact = name == asked || name.ends_with("__$asked")
+        hits.push(h)
+    }
+    hits.sort_by({ a, b =>
+        if a.exact != b.exact { if a.exact { .Less } else { .Greater } } else if a.covered != b.covered { b.covered.cmp(a.covered) } else if a.score != b.score { if a.score > b.score { .Less } else { .Greater } } else { a.at.cmp(b.at) }
+    })
+    let out: Vec<str> = []
+    for h in hits { if out.len() < most { out.push(h.name.clone()) } }
+    out
+}
+
+test "words are found in any form, and a name counts most" {
+    assert std.text.join(terms("deleteFile HTMLParser the_issues 猫が searches"), " ") == "delete file html parser issue 猫 が search"
+    let pages = [
+        Page { name: "notes__add", text: "Write a note down." }
+        Page { name: "chats__read", text: "Read another chat, with its notes and what to add." }
+        Page { name: "costs__add", text: "Write down what something cost." }
+    ]
+    assert std.text.join(rank("add a note", pages, 9), " ") == "notes__add chats__read costs__add"
+    assert std.text.join(rank("read", pages, 9), " ") == "chats__read" && rank("the", pages, 9).is_empty() && rank("add", pages, 1).len() == 1
+}

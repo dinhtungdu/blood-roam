@@ -19,10 +19,10 @@ up $model_port; up $port
 url=http://127.0.0.1:$port
 token=$(cat "$work/data/token")
 make() { curl -s -b "roam=$token" -H 'X-Roam: 1' -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id; }
-empty=$(make); long=$(make); levels=$(make)
+empty=$(make); long=$(make); levels=$(make); scripts=$(make)
 
-# Two chats that were had before: sixty questions with an output that failed in its middle, and one in which a plugin wrote.
-python3 - "$work/data/sessions/$long/1/log.jsonl" "$work/data/sessions/$levels/1/log.jsonl" <<'PY'
+# Two chats that were had before: sixty questions with an output that failed in its middle, and one in which a plugin wrote. The third has a script.
+python3 - "$work/data/sessions/$long/1/log.jsonl" "$work/data/sessions/$levels/1/log.jsonl" "$work/data/sessions/$scripts/1/log.jsonl" <<'PY'
 import json, sys, time
 at = int(time.time() * 1000) - 9_000_000
 person, plugin = dict(kind="person", id="1", name="Owner"), dict(kind="plugin", id="till", name="till")
@@ -45,6 +45,16 @@ with open(sys.argv[2], "a") as f:
     for n in range(3):
         put(f, kind="user", text=f"Order {n} came in", by=plugin)
     turn(f, 0, "All of them are fine.")
+with open(sys.argv[3], "a") as f:
+    put(f, kind="user", text="How many are left?", by=person)
+    put(f, kind="assistant", blocks=[dict(kind="call", id="s", name="codemode", input=json.dumps({"code": "// Count what is left\nreturn await Promise.all(['a', 'b'].map((name) => tools.stock.left({ name })))" + " // wide" * 40}))])
+    put(f, kind="call", call_id="s", tool="codemode")
+    for i, name in enumerate("ab", 1):
+        put(f, kind="call", call_id=f"s/c{i}", tool="stock__left", of="s", blocks=[dict(kind="call", id=f"s/c{i}", name="stock__left", input=json.dumps({"name": name}))])
+        put(f, kind="result", call_id=f"s/c{i}", tool="stock__left", of="s", text="4")
+    put(f, kind="result", call_id="s", tool="codemode", text="Script completed\nWall time 0.1 seconds\nOutput:\n[4,4]")
+    put(f, kind="assistant", blocks=[dict(kind="text", text="Four of each.")])
+    put(f, kind="done")
 PY
 # Its profile goes in the folder that is removed at the end.
-TMPDIR=$work python3 test/browser.py "$chrome" $chrome_port $url "$token" $empty $long $levels
+TMPDIR=$work python3 test/browser.py "$chrome" $chrome_port $url "$token" $empty $long $levels $scripts

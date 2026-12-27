@@ -161,7 +161,7 @@ priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { host.Reac
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, methods: [
+    roam.About { version: 1, tools: "Make pictures with an image model, ask a classifier model about text and pictures, and list the models you can use.", methods: [
         roam.Method { name: "models", takes: roam.shape<ListArgs>(), answers: roam.shape<Vec<FoundProvider>>(), agents: "viewer", safe: true, tool: "List the chat, image or classifier models you may use, by provider." }
         roam.Method { name: "classify", takes: roam.shape<ClassifyArgs>(), answers: roam.shape<std.Map<str, std.json.Value>>(), agents: "viewer", safe: true, tool: "Ask a classifier model questions about `state` and about pictures. One call answers all questions. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each." }
         roam.Method { name: "generate_images", takes: roam.shape<DrawArgs>(), answers: roam.shape<MadePictures>(), agents: "viewer", tool: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. It costs money and can take minutes." }

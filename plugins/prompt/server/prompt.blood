@@ -165,7 +165,7 @@ fn told(all: [Told], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
         for t in all { if t.at == at && !t.text.is_empty() { some = true } }
         where.push("\n- \"$at\" for ${name_of(at, places)}, ${if some { "where the instructions above are the whole text now" } else { "where nothing is written yet" }}")
     }
-    out.push("When the person wants something to hold from now on, keep it at once with the tool `prompt__write`. The text replaces the one in that place, so repeat what should stay. A place can have several, and `thing` with an id from above says which one. `at` is one of:$where")
+    out.push("When the person wants something to hold from now on, keep it at once with `tools.prompt__write` in a codemode script. The text replaces the one in that place, so repeat what should stay. A place can have several, and `thing` with an id from above says which one. `at` is one of:$where")
     out
 }
 
@@ -307,7 +307,7 @@ fn files_kind(what: str, about: str) -> roam.Kind {
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, hooks: ["prompt", "message"], kinds: [
+    roam.About { version: 1, tools: "What agents are told in a place: instructions, AGENTS.md files, skills and saved prompts. Read it, write it, or turn a part off.", hooks: ["prompt", "message"], kinds: [
         roam.Kind { name: "instructions", title: "Instructions", icon: roam.icons.EDIT_SQUARE, sets: true, takes: roam.shape<Text>(), tool: "Make one more text of instructions for the agents in a place, with a name of its own. To change what a place has already, use `prompt__write`." }
         files_kind("agents", "Give a place its own setting for which AGENTS.md files agents get. `prompt__set` does the same and also changes it.")
         files_kind("skill", "Give a place its own setting for which skills agents get. `prompt__set` does the same and also changes it.")

@@ -1,0 +1,60 @@
+/// A program that is told things and says things, each a line.
+namespace codemode
+
+pub struct Talk {
+    /// One while it runs, and then none.
+    program: Vec<std.sys.IoChild> = []
+    /// What it wrote and we haven't read, and up to where that has no end of a line.
+    got: std.bytes.Bytes
+    seen: u64 = 0
+}
+
+/// Starts it. `env` is all of its environment, and without one it has ours. End it with `close`, whatever happened.
+pub fn talk(words: [str], env: Option<Vec<str>>) -> Talk needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd.env = env.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let out = Talk { got: std.bytes.Bytes.new() }
+    out.program.push(child)
+    out
+}
+
+pub fn Talk.runs(t: Talk) -> bool { !t.program.is_empty() }
+
+pub fn Talk.pid(t: Talk) -> u64 { if t.program.is_empty() { 0 } else { t.program[0].pid().to_u64() } }
+
+/// Says a line to it. When it is gone already, reading what it left says why.
+pub fn Talk.tell(mut t: Talk, line: str) { if t.runs() { let _ = try t.program[0].write_all(std.bytes.of_str("$line\n")) } }
+
+/// The next whole line it said, if one is there.
+pub fn Talk.line(mut t: Talk) -> Option<str> {
+    while t.seen < t.got.len() {
+        if t.got.view_of()[t.seen] == '\n' {
+            let out = std.text.from_utf8_lossy(t.got.view_of()[..t.seen])
+            t.got.consume(t.seen + 1)
+            t.seen = 0
+            return .Some(out)
+        }
+        t.seen += 1
+    }
+    .None
+}
+
+/// Waits for more, at most so long. Answers why there won't be any more, and nothing while it runs.
+pub fn Talk.hear(mut t: Talk, ms: u64) -> str needs { std.sys.Process } {
+    if !t.runs() { return "it is gone" }
+    let n = t.program[0].read_stdout_within(mut t.got, ms * 1_000_000 + 1) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return ""
+        std.sys.IoError { .. } => 0
+    }
+    if n > 0 { return "" }
+    match (try t.program[0].wait_within(1_000_000_000)) { .Ok(.Some(.Signal { number })) => "signal $number", .Ok(.Some(.Code { code })) => "code $code", _ => "no reason given" }
+}
+
+pub fn Talk.stop(mut t: Talk) needs { std.sys.Process } { if (try t.program.pop()).ok() is .Some(child) { std.sys.IoChild.abort(move child) } }
+
+pub fn Talk.close(move t: Talk) needs { std.sys.Process } {
+    let Talk { program, .. } = move t
+    std.Vec.drain_with(move program) { move child => std.sys.IoChild.abort(move child) }
+}

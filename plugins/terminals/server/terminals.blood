@@ -70,7 +70,7 @@ const OWN: str = "agents have the tools open, send, read, list and close, which 
 
 fn about() -> roam.About {
     let told = roam.shape<Told>()
-    roam.About { version: 1, steps: ["roam/session"], methods: [
+    roam.About { version: 1, tools: "Terminal windows next to the chat that the person sees and types in too: for programs that ask things, servers and watchers.", steps: ["roam/session"], methods: [
         // For the page, which draws the screen and tells single keys. An editor of a chat uses its terminals.
         roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor", people_only: OWN }
         roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor", people_only: OWN }

@@ -1,0 +1,465 @@
+/// What a model is told of scripts and their tools: the words of the tool `codemode`, one line for each namespace in every request, and what
+/// `api()` and its older sisters answer. It is Pi's: `packages/codemode/src/discovery.ts`.
+namespace codemode
+
+/// The name of the tool, and its words. They are Pi's but for the last line, which shows a time limit there. A cheap model would take that for every script, also for
+/// one that waits for a person.
+pub const NAME: str = "codemode"
+
+pub const WORDS: str = r#"Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you `return` or `text()` comes back, so filter, join and count inside the script. The sandbox is plain JavaScript without Node or browser APIs (no `process`, `require`, `fs`, `fetch` or timers): reach files, commands and the network through tools.
+Before first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: "what you want to do", namespace? }` to search. Ask for everything you need in one call; "…" marks text cut short.
+Also: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, and for a script that needs other limits than 10000 tokens of output and no end of time, a first line `// @options: {"max_output_tokens": <n>, "timeout_ms": <n>}`."#
+
+/// A namespace: the tools of one plugin. `words` is its line in every request, and `how` what whoever looks at its tools should know.
+pub struct Group { pub name: str, pub words: str = "", pub how: str = "" }
+
+/// All that a script can call.
+pub struct Catalog { pub tools: Vec<Known> = [], pub groups: Vec<Group> = [] }
+
+/// The functions next to `tools` that answer from the catalog.
+pub fn lookups() -> Vec<Global> {
+    let out: Vec<Global> = []
+    for name in ["api", "searchTools", "describeTool", "describeNamespace"] { out.push(Global { name: name.clone(), spread: true }) }
+    out
+}
+
+/// Why a lookup says no, in words for the script.
+pub struct BadLookup { pub message: str }
+
+/// The answer to a lookup as JSON text, empty for `undefined`. `args` is the JSON list of what the script gave.
+pub fn lookup(c: Catalog, name: str, args: str) -> str fails { BadLookup } {
+    let all = list_of(std.json.Value.parse(args) ?? std.json.Value.Null)
+    let first = all.get_cloned(0) ?? std.json.Value.Null
+    match name {
+        "api" => {
+            let flat: Vec<std.json.Value> = []
+            for a in all { if a.is_array() { for one in list_of(a) { flat.push(one.clone()) } } else { flat.push(a.clone()) } }
+            std.json.encode(api(c, flat))
+        }
+        "searchTools" => search_tools(c, first, all.get_cloned(1) ?? std.json.Value.Null)?
+        "describeTool" => {
+            let wanted = first.as_str() ?? fail BadLookup { message: "describeTool() expects a tool name" }
+            for t in c.tools { if t.name == wanted || script_name(t.name) == wanted { return std.json.encode(sample(t)) } }
+            ""
+        }
+        "describeNamespace" => {
+            let wanted = first.as_str() ?? fail BadLookup { message: "describeNamespace() expects a namespace name" }
+            for g in c.groups { if g.name == wanted || script_name(g.name) == script_name(wanted) {
+                let names: Vec<str> = []
+                for t in c.tools { if t.group == g.name { names.push(script_name(t.name)) } }
+                return std.json.encode(About { name: g.name.clone(), description: g.words.clone(), instructions: g.how.clone(), tools: names })
+            } }
+            ""
+        }
+        _ => fail BadLookup { message: "Unknown global $name" }
+    }
+}
+
+@derive(std.Json)
+struct About {
+    pub name: str
+    @std.Json(omit_empty: true) pub description: str = ""
+    @std.Json(omit_empty: true) pub instructions: str = ""
+    pub tools: Vec<str>
+}
+
+@derive(std.Json)
+struct FoundTool { pub name: str, pub description: str }
+
+// ---- In every request
+
+/// How long the lines of all namespaces are together. Their words get shorter to fit, so hundreds of them don't flood a request. The names always stand there.
+const LINES: u64 = 4_096
+
+/// What an agent is told in every request: what the `offered` tools, which it also calls by itself, give in a script, and a line for each namespace.
+pub fn section(offered: [Known], groups: [Group]) -> str {
+    let out: Vec<str> = []
+    let line = offered_line(offered)
+    if !line.is_empty() { out.push(line) }
+    let all: Vec<Group> = []
+    for g in groups { all.push(g.clone()) }
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    if !all.is_empty() { out.push("Namespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:") }
+    let names: u64 = 0
+    // Each also takes ": " and a line break.
+    for g in all { names += g.name.len() + 3 }
+    let room = if all.is_empty() || names >= LINES { 0 } else { (LINES - names) / all.len() }
+    for g in all {
+        let words = one_line(g.words)
+        out.push("- ${g.name}${if words.is_empty() || room < 4 { "" } else { ": ${cut(words, room - 2)}" }}")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn one_line(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
+
+/// At most `most` long, with a "…" when something is missing.
+priv fn cut(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most - 1)].trim()}…" } }
+
+// ---- Looking tools up
+
+/// A name as models write it: `GitHub`, `git-hub` and `git_hub` are one, and `notes.add` is `notes__add`.
+priv fn loose(name: str) -> str {
+    let out = std.text.lower(script_name(name.trim().replace(".", "__").replace("/", "__")))
+    if out.starts_with("mcp__") { out[5..out.len()].clone() } else { out }
+}
+
+priv fn groups_named(c: Catalog, name: str) -> Vec<Group> {
+    let wanted = loose(name)
+    let out: Vec<Group> = []
+    for g in c.groups { if loose(g.name) == wanted { out.push(g.clone()) } }
+    out
+}
+
+priv fn tools_in(c: Catalog, group: str) -> Vec<Known> {
+    let out: Vec<Known> = []
+    for t in c.tools { if t.group == group { out.push(t.clone()) } }
+    out
+}
+
+/// How many tools a bare name may mean.
+const MOST_MEANT: u64 = 5
+
+/// The tool with this name in any spelling, or else those whose name ends in it: `add` for `notes__add`.
+priv fn tools_named(c: Catalog, name: str) -> Vec<Known> {
+    let wanted = loose(name)
+    let out: Vec<Known> = []
+    for t in c.tools { if loose(t.name) == wanted { out.push(t.clone()) } }
+    if !out.is_empty() { return out }
+    for t in c.tools { if !t.group.is_empty() && wanted == "${loose(t.group)}__${loose(t.name)}" { out.push(t.clone()) } }
+    if !out.is_empty() { return out }
+    for t in c.tools { if out.len() < MOST_MEANT && loose(t.name).ends_with("__$wanted") { out.push(t.clone()) } }
+    out
+}
+
+/// The best matches, among the tools of `within` when it is given. Its own words are left out then, because they would match all of them.
+fn search(c: Catalog, query: str, most: u64, within: Option<Vec<Group>>) -> Vec<Known> {
+    let pages: Vec<Page> = []
+    let pool: Vec<Known> = []
+    for t in c.tools {
+        let about = ""
+        if within is .Some(some) {
+            let there = false
+            for g in some { if g.name == t.group { there = true } }
+            if !there { continue }
+        } else { for g in c.groups { if g.name == t.group && !g.name.is_empty() { about = "${g.name} ${g.words} ${g.how}" } } }
+        pages.push(Page { name: t.name.clone(), text: search_text(t), about })
+        pool.push(t.clone())
+    }
+    let out: Vec<Known> = []
+    for name in rank(query, pages, most) { for t in pool { if t.name == name { out.push(t.clone()) } } }
+    out
+}
+
+priv fn search_tools(c: Catalog, query: std.json.Value, options: std.json.Value) -> str fails { BadLookup } {
+    let words = query.as_str() ?? fail BadLookup { message: "searchTools() expects a query string" }
+    let limit = options.get("limit") ?? std.json.Value.Null
+    let most = if limit.is_null() { 8 } else { limit.as_u64() ?? 0 }
+    if most == 0 { fail BadLookup { message: "searchTools() limit must be a positive integer" } }
+    let group = options.get("namespace") ?? std.json.Value.Null
+    if !group.is_null() && !group.is_str() { fail BadLookup { message: "searchTools() namespace must be a string" } }
+    let name = group.as_str() ?? ""
+    let out: Vec<FoundTool> = []
+    for t in search(c, words, most, if name.is_empty() { .None } else { .Some(groups_named(c, name)) }) { out.push(FoundTool { name: script_name(t.name), description: sample(t) }) }
+    std.json.encode(out)
+}
+
+/// How many results a search gives, and how many of them with their types.
+const FOUND: u64 = 6
+const FOUND_WHOLE: u64 = 2
+/// A namespace whose tools take more than this is only a list of names.
+const GROUP_ROOM: u64 = 6_000
+const LONGEST_HOW: u64 = 400
+
+/// How much of a tool is shown: its first sentence and short notes, a found one with all its words when those are short, or everything.
+enum Detail { Short, Hit, Full }
+
+struct Shown { blocks: Vec<str> = [], heads: Vec<str> = [] }
+
+/// `api(...)`: each argument is a namespace, a tool, `{ query, namespace?, limit? }`, `{ namespace }`, or words to look for.
+fn api(c: Catalog, args: [std.json.Value]) -> str {
+    let out = Shown {}
+    for a in args {
+        if a.is_object() {
+            let query = text_in(a, "query").trim().clone()
+            let group = text_in(a, "namespace")
+            let limit = a.get_view("limit").map({ move v => v.as_f64() ?? 0.0 }) ?? 0.0
+            if !query.is_empty() { out.search(c, query, group, if limit > 0.0 { limit.ceil().to_u64() } else { FOUND }) } else if !group.is_empty() {
+                let some = groups_named(c, group)
+                if some.is_empty() { out.blocks.push("// no namespace named \"$group\"") }
+                for g in some { out.group(c, g) }
+            } else { out.blocks.push("// api() takes tool and namespace names, { query, namespace?, limit? } and { namespace }") }
+            continue
+        }
+        let name = a.as_str() ?? a.encode()
+        let groups = groups_named(c, name)
+        if !groups.is_empty() {
+            for g in groups { out.group(c, g) }
+            continue
+        }
+        let tools = tools_named(c, name)
+        if tools.is_empty() {
+            out.blocks.push("// no namespace or tool named \"$name\"; searching instead")
+            out.search(c, name, "", FOUND)
+            continue
+        }
+        let lines: Vec<str> = []
+        for t in tools {
+            let head = out.head(c, t.group)
+            if !head.is_empty() { lines.push(head) }
+            lines.push(signature(t, .Full))
+        }
+        out.blocks.push(std.text.join(lines, "\n"))
+    }
+    std.text.join(out.blocks, "\n\n")
+}
+
+/// `// NAMESPACE` with what one should know of it, the first time an answer comes to it.
+priv fn Shown.head(mut s: Shown, c: Catalog, group: str) -> str {
+    if group.is_empty() || s.heads.contains(group) { return "" }
+    s.heads.push(group.clone())
+    let how = ""
+    for g in c.groups { if g.name == group { how = one_line(g.how) } }
+    if how.is_empty() { "// $group" } else if how.len() > LONGEST_HOW { "// $group (instructions: describeNamespace(\"$group\"))" } else { "// $group\n// ${comment(how)}" }
+}
+
+/// Shows all tools of a namespace when they have room. Answers whether they did.
+priv fn Shown.fits(mut s: Shown, c: Catalog, g: Group, detail: Detail) -> bool {
+    let known = s.heads.contains(g.name)
+    let lines: Vec<str> = []
+    let head = s.head(c, g.name)
+    if !head.is_empty() { lines.push(head) }
+    for t in tools_in(c, g.name) { lines.push(signature(t, detail)) }
+    let text = std.text.join(lines, "\n")
+    if text.len() > GROUP_ROOM {
+        if !known { s.heads.retain { name => name != g.name } }
+        return false
+    }
+    s.blocks.push(text)
+    true
+}
+
+/// A namespace with all there is to say, or else its tools in short, or else their names.
+priv fn Shown.group(mut s: Shown, c: Catalog, g: Group) {
+    if s.fits(c, g, .Full) || s.fits(c, g, .Short) { return }
+    let tools = tools_in(c, g.name)
+    let before = "${g.name}__"
+    let names: Vec<str> = []
+    let quoted: Vec<str> = []
+    let all = true
+    for t in tools {
+        let own = t.name.starts_with(before)
+        if !own { all = false }
+        names.push(if own { t.name[before.len()..t.name.len()].clone() } else { t.name.clone() })
+    }
+    for name in names.slice(0, if names.len() < 2 { names.len() } else { 2 }) { quoted.push(std.json.encode(name)) }
+    let head = s.head(c, g.name)
+    let called = if all { ", called as tools.${script_name(before)}<name>(args)" } else { "" }
+    s.blocks.push("${if head.is_empty() { "" } else { "$head\n" }}// ${tools.len()} tools$called. Signatures, several names at once: api(${std.text.join(quoted, ", ")}); search: api({ query: \"what you want to do\", namespace: \"${g.name}\" }).\n${std.text.join(names, ", ")}")
+}
+
+/// The best matches, the first ones with their types. A namespace that is small enough is shown whole instead, because a first sentence can
+/// leave out what a call has to get right.
+priv fn Shown.search(mut s: Shown, c: Catalog, query: str, group: str, most: u64) {
+    let within: Option<Vec<Group>> = if group.is_empty() { .None } else { .Some(groups_named(c, group)) }
+    if within is .Some(some) {
+        if some.is_empty() {
+            s.blocks.push("// no namespace named \"$group\"")
+            return
+        }
+        let whole = Shown {}
+        let fits = true
+        for g in some { if !whole.fits(c, g, .Full) { fits = false } }
+        if fits {
+            for g in some { let _ = s.fits(c, g, .Full) }
+            return
+        }
+    }
+    let place = if group.is_empty() { "" } else { " in $group" }
+    let found = search(c, query, most, within)
+    if found.is_empty() {
+        s.blocks.push("// nothing matches \"$query\"$place")
+        return
+    }
+    let lines: Vec<str> = ["// best matches for \"$query\"$place"]
+    let i: u64 = 0
+    for t in found {
+        if i < FOUND_WHOLE {
+            let head = s.head(c, t.group)
+            if !head.is_empty() { lines.push(head) }
+            lines.push(signature(t, .Hit))
+        } else { lines.push(brief(t)) }
+        i += 1
+    }
+    if found.len() > FOUND_WHOLE { lines.push("// full signatures: api(\"<name>\")") }
+    s.blocks.push(std.text.join(lines, "\n"))
+}
+
+/// All words of a tool as comments, then how it is called: `tools.NAME(args: T): Promise<R>;`.
+pub fn whole(t: Known) -> str { signature(t, .Full) }
+
+const LONGEST_HIT: u64 = 600
+
+priv fn signature(t: Known, detail: Detail) -> str {
+    let words = t.words.trim().clone()
+    let first = sentence(words)
+    let full = detail is .Full
+    let lines: Vec<str> = []
+    if full || detail is .Hit && words.len() <= LONGEST_HIT { for line in words.lines() { if !line.trim().is_empty() { lines.push("// ${comment(line)}") } } } else if !first.is_empty() { lines.push("// ${comment(first)}${if first.len() < words.len() { " …" } else { "" }}") }
+    let takes = if t.takes.is_null() { "unknown" } else { line_type(t.takes, 0, mut Style { refs: Refs { root: t.takes.clone() }, notes: if full { .Whole } else { .Cut } }) }
+    let answers = answers_of(t)
+    lines.push("tools.${script_name(t.name)}(args: $takes): Promise<${line_type(answers, 0, mut Style { refs: Refs { root: answers.clone() }, notes: if full { .Whole } else { .Without }, deepest: if full { 1_000 } else { OUTLINE } })}>;")
+    std.text.join(lines, "\n")
+}
+
+/// `NAME(a, b?) — its first sentence`.
+priv fn brief(t: Known) -> str {
+    let need = names_in(t.takes, "required")
+    let fields: Vec<str> = []
+    for f in pairs((try t.takes.get("properties")).ok()) { fields.push(if need.contains(f.0) { f.0.clone() } else { "${f.0}?" }) }
+    "${script_name(t.name)}(${std.text.join(fields, ", ")}) — ${sentence(t.words.trim())}"
+}
+
+/// Up to the first full stop with a space after it, or the first line. "e.g." doesn't end it.
+priv fn sentence(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' { return text[0..i].trim().clone() }
+        if bytes[i] == '.' && (i + 1 == bytes.len() || bytes[i + 1] == ' ' || bytes[i + 1] == '\n' || bytes[i + 1] == '\t') { return text[0..i + 1].trim().clone() }
+    }
+    text.clone()
+}
+
+/// Words that can't end the comment they stand in.
+priv fn comment(text: str) -> str { text.replace("*/", "*\\/") }
+
+// ---- Types on one line
+
+const LONGEST_NOTE: u64 = 120
+/// How many levels of an answer a short signature shows.
+const OUTLINE: u64 = 2
+
+enum Notes { Whole, Cut, Without }
+
+struct Style { refs: Refs, notes: Notes, deepest: u64 = 1_000 }
+
+priv fn line_type(schema: std.json.Value, depth: u64, mut s: Style) -> str {
+    if schema.as_bool() is .Some(any) { return if any { "unknown" } else { "never" } }
+    if !schema.is_object() { return "unknown" }
+    let to = text_in(schema, "$$ref")
+    if !to.is_empty() {
+        let target = follow(to, mut s.refs) ?? return "unknown"
+        let out = line_type(target, depth, mut s)
+        followed(mut s.refs)
+        return out
+    }
+    if schema.get_view("const") is .Some(v) { return v.encode() }
+    if listed(schema, "enum") is .Some(all) {
+        let types: Vec<str> = []
+        for v in all { types.push(v.encode()) }
+        return either(types)
+    }
+    for key in ["anyOf", "oneOf", "allOf"] { if listed(schema, key) is .Some(all) {
+        let types: Vec<str> = []
+        for v in all { types.push(line_type(v, depth, mut s)) }
+        return if key == "allOf" { both(types) } else { either(types) }
+    } }
+    let kinds = names_in(schema, "type")
+    if !kinds.is_empty() {
+        let types: Vec<str> = []
+        for kind in kinds { types.push(line_type(with_type(schema, kind), depth, mut s)) }
+        return either(types)
+    }
+    match text_in(schema, "type") {
+        "string" => "string"
+        "number" | "integer" => "number"
+        "boolean" => "boolean"
+        "null" => "null"
+        "array" => line_list(schema, depth, mut s)
+        "object" => line_object(schema, depth, mut s)
+        "" => if schema.get_view("properties").is_some() || schema.get_view("additionalProperties").is_some() { line_object(schema, depth, mut s) } else if schema.get_view("items").is_some() { line_list(schema, depth, mut s) } else { "unknown" }
+        _ => "unknown"
+    }
+}
+
+priv fn line_list(schema: std.json.Value, depth: u64, mut s: Style) -> str {
+    let one = schema.get("items") ?? std.json.Value.Null
+    let item = if one.is_object() || one.is_bool() { line_type(one, depth, mut s) } else { "unknown" }
+    if is_several(item) { "($item)[]" } else { "$item[]" }
+}
+
+priv fn line_object(schema: std.json.Value, depth: u64, mut s: Style) -> str {
+    let fields = pairs((try schema.get("properties")).ok())
+    if fields.is_empty() {
+        let more = schema.get("additionalProperties") ?? std.json.Value.Null
+        if more.is_object() { return "Record<string, ${line_type(more, depth + 1, mut s)}>" }
+        return if schema.get_view("properties").is_some() && more.as_bool() != .Some(true) { "{}" } else { "object" }
+    }
+    if depth >= s.deepest { return "{…}" }
+    let need = names_in(schema, "required")
+    let members: Vec<str> = []
+    for f in fields { members.push("${field_name(f.0)}${if need.contains(f.0) { "" } else { "?" }}: ${line_type(f.1, depth + 1, mut s)}${remark(f.1, s.notes)}") }
+    "{ ${std.text.join(members, "; ")} }"
+}
+
+/// What is said of a field, after its type.
+priv fn remark(field: std.json.Value, notes: Notes) -> str {
+    if notes is .Without { return "" }
+    let words = one_line(text_in(field, "description"))
+    if words.ends_with(".") { words = words[0..words.len() - 1].clone() }
+    if words.is_empty() { "" } else { " /* ${comment(if notes is .Cut { cut(words, LONGEST_NOTE) } else { words })} */" }
+}
+
+/// Whether a type is several joined by | or &, outside of its brackets and texts.
+priv fn is_several(kind: str) -> bool {
+    let depth: u64 = 0
+    let quoted = false
+    let skip = false
+    for b in std.bytes.of_str(kind) {
+        if skip {
+            skip = false
+            continue
+        }
+        if quoted {
+            if b == '\\' { skip = true } else if b == '"' { quoted = false }
+            continue
+        }
+        match b {
+            '"' => quoted = true
+            '{' | '(' | '[' | '<' => depth += 1
+            '}' | ')' | ']' | '>' => if depth > 0 { depth -= 1 }
+            '|' | '&' => if depth == 0 { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+fn test_catalog() -> Catalog {
+    let takes = std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"What it says.\"},\"n\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"text\"]}") ?? .Null
+    let answers = std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"kept\":{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}}},\"required\":[\"kept\"]}") ?? .Null
+    Catalog { groups: [Group { name: "notes", words: "Notes.", how: "One line each." }], tools: [
+        Known { name: "read", words: "Read a file." }
+        Known { name: "notes__add", words: "Write a note down. It stays.", takes, answers, group: "notes" }
+    ] }
+}
+
+// All of it was compared with the answers of Pi's own code for some hundred tools. These are a few of them.
+test "a tool is looked up as Pi shows it" {
+    let c = test_catalog()
+    let shown = "// notes\n// One line each.\n// Write a note down. It stays.\ntools.notes__add(args: { text: string /* What it says */; n?: number }): Promise<{ kept: (string | null)[] }>;"
+    for ask in ["[\"notes\"]", "[\"add\"]", "[[\"Notes.Add\"]]", "[{\"query\":\"x\",\"namespace\":\"notes\"}]"] { assert std.json.decode<str>(lookup(c, "api", ask)?)? == shown }
+    assert std.json.decode<str>(lookup(c, "api", "[\"write it\"]")?)?.contains("searching instead\n\n// best matches for \"write it\"\n// notes")
+    assert lookup(c, "describeTool", "[\"notes__add\"]")? == std.json.encode("Write a note down. It stays.\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { notes__add(args: {\n  // @integer @minimum 1\n  n?: number;\n  // What it says.\n  text: string;\n}): Promise<{ kept: Array<string | null>; }>; };\n```")
+    assert lookup(c, "describeTool", "[\"no\"]")?.is_empty() && (try lookup(c, "searchTools", "[1]")).is_err()
+    assert lookup(c, "describeNamespace", "[\"notes\"]")? == "{\"name\":\"notes\",\"description\":\"Notes.\",\"instructions\":\"One line each.\",\"tools\":[\"notes__add\"]}"
+}
+
+test "a request says one line for each namespace, however many there are" {
+    let c = test_catalog()
+    assert section(c.tools, c.groups) == "In scripts, the tools you are offered resolve to text, except: `tools.notes__add()` to `{ kept }`.\nNamespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:\n- notes: Notes."
+    let many: Vec<Group> = []
+    for i in 100..300 { many.push(Group { name: "app$i", words: "what it is for ".repeat(20) }) }
+    let text = section([], many)
+    assert text.len() < 5_200 && text.contains("- app299: what it…")
+}

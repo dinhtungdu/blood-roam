@@ -79,7 +79,7 @@ want "$(status -b "roam=$token" "$url/api/sessions/$id/images/..%2Flog.jsonl")$(
 
 cp "$work/data/sessions/$id/images/$(log | jq -r 'select(.images).images[0]' | head -1)" "$work/cat.dat"
 say $'RUN {"name":"modeltools__models","input":{"type":"image","query":"pai"}}\nRUN {"name":"modeltools__classify","input":{"provider":"openrouter","model":"lab/judge","state":{"a":1},"images":["cat.dat"],"questions":{"ok":{"type":"bool","instructions":"Is it?","criteria":{"true":"yes","false":"no"}}}}}\nRUN {"name":"modeltools__generate_images","input":{"provider":"openrouter","model":"lab/painter","prompt":"forbidden"}}\nRUN {"name":"modeltools__classify","input":{"provider":"openrouter","model":"lab/painter","state":{},"questions":{}}}'
-rest; media=$(log | jq -c 'select(.kind=="result")' | tail -4)
+rest; media=$(log | jq -c 'select(.kind=="result")' | tail -8)
 want "$media" '[{\"provider\":\"openrouter\",\"models\":[{\"model\":\"lab/painter\"' "the agent finds image models"
 want "$media" '{\"ok\":{\"type\":\"bool\",\"probability\":0.75}}' "a classifier answers"; want "$media" '"cost":0.001' "and its price is kept"
 want "$media" '"text":"that prompt is not allowed","call_id"' "a provider's refusal"; want "$media" '"cost":0.01' "which costs money too"
@@ -127,7 +127,7 @@ want "$(me -X POST $url/api/ask/counter/look)" '{"count":12}' "the app after a b
 sed 's/k.count += "x"/k.count += 1/; s/, agents: "participant", tool: "Press[^"]*"//' "$counter" > "$counter.new"; mv "$counter.new" "$counter"
 want "$(bin/plugin apply counter 2>&1)" "- press: it has no role in \`agents\` and no words in \`tool\`" "a method that only people have"
 change "$counter" 's/, people: "participant"/&, people_only: "a person counts"/'
-applied=$(bin/plugin apply counter 2>&1); want "$applied" "you have these tools, which do what the page does: counter__look." "the tools of a new plugin"
+applied=$(bin/plugin apply counter 2>&1); want "$applied" "tools.counter__look(args: {}): Promise<{ count?: number }>;" "the tools of a new plugin"
 [[ $applied != *WARNING* ]] || { echo "FAIL: a warning in spite of a reason: $applied"; exit 1; }
 want "$(for f in bin/side/*.about; do jq -r --arg f "$f" '.methods[] | select((.people // "") != "" and (.people_only // "") == "" and ((.agents // "") == "" or (.tool // "") == "")) | "\($f) \(.name)"' "$f"; done)." "." "a built-in plugin keeps something from the agent without a reason"
 # Why something can't be asked.
@@ -189,7 +189,7 @@ ticks=$(me -X POST $url/api/ask/guard/ticks); more() { [ "$(me -X POST $url/api/
 soon 20 more; more || { echo "FAIL: nothing works in the background"; exit 1; }
 say $'RUN {"name":"bash","input":{"command":"echo forbidden"}}\nRUN {"name":"bash","input":{"command":"echo replaced"}}'
 rest
-results() { log | jq -c 'select(.kind=="result")' | tail -2; }
+results() { log | jq -c 'select(.kind=="result" and (.of // "")=="")' | tail -2; }
 want "$(results)" "the guard says no, seen" "a hook refuses a call"
 want "$(results)" "by the guard, seen" "hooks change a call and its answer"
 want "$(cat "$work/data/sessions/$id/1/request.json")" "It is tick" "a hook adds to the instructions"
@@ -237,6 +237,12 @@ me -X POST $url/api/sessions/$id/stop
 for yes in true false; do
   say 'RUN {"name":"bash","input":{"command":"echo careful"}}'; comes 'log | tail -1' '"text":"for a yes"' "it waits"; decide $yes > /dev/null; rest
   want "$(results | tail -1)" "$([ $yes = true ] && echo '"text":"careful, seen"' || echo 'the person said no, seen')" "the answer $yes counts"
+done
+# The same for a call of a script: it is held back by itself, and its script waits for it. The guard changes the words, so the script gets those and no data.
+for yes in true false; do
+  say 'RUN {"name":"codemode","input":{"code":"const got = await tools.bash({ command: \"echo care\" + \"ful\" }); return got.output ?? got"}}'; comes 'log | tail -1' '"text":"for its calls"' "a script waits"; soon 5 none; want "$(running)" 0 "without a program"
+  want "$(log | jq -c 'select(.kind=="waiting" and .of) | [.tool, .text]' | tail -1)" '["bash","for a yes"]' "for a hook of its call"; decide $yes > /dev/null; rest
+  want "$(results | tail -1)" "$([ $yes = true ] && echo 'Output:\ncareful, seen, seen' || echo 'Error: the person said no')" "the answer $yes counts for it"
 done
 want "$(decide true)" "nobody waits for that" "an answer that comes too late"
 # The same with a question, which the page answers by itself.

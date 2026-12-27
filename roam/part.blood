@@ -163,13 +163,15 @@ pub struct ToolAnswer { pub text: str = "", pub data: std.json.Value = std.json.
 
 /// What a plugin's server side has and adds: its methods, of which some are the agent's tools, words for the agent's instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "message", "before_tool", "after_tool" and "before_shorten".
+/// `tools` says in one line what its tools are for, which each of the agent's requests has. Without it the line has their names. `how` is what to know before using
+/// them, which the agent reads when it looks them up.
 /// `follows` and `hears` name what it wants to know of other plugins: live values and events. See `host/news.blood`.
 /// `events` are the events it sends itself, and `offers` the places it has for others.
 /// `kinds` are the kinds of things it has. `steps` names kinds of others, as "roam/session", for which it does something when one goes, is archived or comes back.
 /// `version` is the one of its contract, once other plugins use it, and `oldest` the oldest one it still answers. See `roam/contract.blood`.
 /// `roam` is the version of these libraries it was built with, which `host.run` writes in.
 @derive(std.Json, Shape)
-pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [], pub kinds: Vec<Kind> = [], pub steps: Vec<str> = [] }
+pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", @std.Json(omit_empty: true) pub tools: str = "", @std.Json(omit_empty: true) pub how: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [], pub kinds: Vec<Kind> = [], pub steps: Vec<str> = [] }
 
 /// What `before_tool` and `after_tool` are asked. `text` and `failed` are the tool's answer, so only `after_tool` has them.
 @derive(std.Json, Shape)

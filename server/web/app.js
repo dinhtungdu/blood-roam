@@ -151,6 +151,9 @@ function take(s, e, changed) {
     s.busy = true
     add({ kind: "note", text: e.text || "The agent was cut off and goes on from here" })
   } else if (e.kind === "waiting" || e.kind === "call") {
+    // A call that a script made comes with its first event.
+    const own = e.of && e.blocks?.[0]
+    if (own) s.calls.set(own.id, add({ kind: "tool", tool: own.name, call: own.id, of: e.of, input: JSON.parse(own.input), live: true }))
     const item = s.calls.get(e.call_id)
     const waits = e.kind === "waiting" ? [e.text, e.waits.until && `until ${clock(e.waits.until)}`].filter(Boolean).join(", ") || "for something to happen" : ""
     const person = Boolean(waits && e.waits.person)
@@ -214,8 +217,8 @@ async function read(s) {
 }
 
 // What the chat needs to know of every item, to say which ones show and which stand together. It is told only when one of these changes.
-const lineOf = ({ key, kind, tool, entry, call, by, at, from, ended, live, failed, final, person, ask, images, text }) => ({
-  key, kind, tool, entry, call, at, from, ended, live, failed, final, person,
+const lineOf = ({ key, kind, tool, entry, call, of, by, at, from, ended, live, failed, final, person, ask, images, text }) => ({
+  key, kind, tool, entry, call, of, at, from, ended, live, failed, final, person,
   by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓",
 })
 const view = (s) => ({ session: publicPart(s), items: s?.items.map(lineOf) ?? [] })

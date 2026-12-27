@@ -71,6 +71,7 @@ Then on both, the last line in the clone of this repo:
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
 - The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
 - `..old` in a struct moves the fields out of `old`. Change a copy instead when `old` is still needed.
+- `is` binds tighter than `??`, so `(a ?? b) is .Some(x)` needs its parentheses. A `const` list of a fixed length has no `contains`.
 - A `const` that nobody names isn't in the build. So a long table, such as the icons, is one `const` for each entry and not one list.
 
 ### macOS and Linux
@@ -119,6 +120,8 @@ Use what works on both, and don't ask which system it is.
 - **Only a person trusts another computer's host key.** A chat whose computer was removed is refused, so its work never lands on this one by mistake.
 - **Each terminal has its own program,** so it outlives restarts and crashes of Roam.
 - **A script runs in a program of its own.** It takes about 12 ms from start to end, 6 of them for closing off files and the network on a Mac. A call costs 0.02 ms there and back, and 0.13 ms with the journal.
+- **A script's calls run in programs, not in threads.** Nothing stops a thread that waits for a command or for a plugin, and a script can end while its calls run. A program starts in 5 ms and stays for the next calls: 100 reads in turn take 0.05 s, 100 calls of a plugin 0.13 s, and a whole script 25 ms.
+- **A script's answer goes in its journal first and in the chat's log after it.** The journal decides what runs again, so a crash between the two repeats nothing.
 - **HTTPS goes through `curl`.** Blood's own TLS has not been audited.
 
 ## Models
@@ -127,6 +130,7 @@ Use what works on both, and don't ask which system it is.
 - A plugin can change the tools in the middle of a chat. Newer Claude models then refuse their old thinking, unless the request asks to drop it. `ai/anthropic.blood` does.
 - An agent that runs without the server waits 15 seconds for plugins with hooks. `test/agent.sh` writes `run/NAME.failed` for each of them to skip that.
 - An example in a tool's words is taken as advice. `tools` of a subagent named "read" as its example, and Claude Haiku then gave each helper only that, for a task that needed `bash`.
+- For the same reason the words of `codemode` name a time limit without a number. With one, every script would get it, also one that asks a person.
 - A cheap model copies what the guide says. When it got something wrong, the fix was nearly always a clearer line in `PLUGINS.md`.
 
 ## Testing
@@ -135,6 +139,7 @@ Use what works on both, and don't ask which system it is.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - `test/lib.sh` gives each run free ports. Put `$port` in the name of a program that a test starts and looks for, as in `sleep 77.$port`. Otherwise it finds another run's, and stops it.
 - Wait for what should happen with `comes` or `soon` from `test/lib.sh`, not with `sleep 3`, because a busy computer is slower. Keep a `sleep` only to see that something does not happen, or happens in time.
+- The stand-in model calls a plugin's tool through a script, as a real one does. `RUN! ` in place of `RUN ` calls it directly. The log then has two results: the tool's, with `of`, and the script's.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.

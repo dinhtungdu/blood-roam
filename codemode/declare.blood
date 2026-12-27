@@ -1,0 +1,301 @@
+/// What a script's author reads of a tool: its words and its types as TypeScript, made from the JSON Schemas it has.
+/// It is Pi's: `packages/codemode/src/declarations.ts`.
+namespace codemode
+
+/// A tool as scripts see it. `takes` and `answers` are JSON Schemas. One without `answers` gives its text.
+/// `group` is the name of its namespace, and empty for one of Roam's own.
+pub struct Known { pub name: str, pub words: str = "", pub takes: std.json.Value = std.json.Value.Null, pub answers: std.json.Value = std.json.Value.Null, pub group: str = "" }
+
+/// How often a schema's references are followed, so that shared parts can't blow up what is written.
+const MOST_REFS: u64 = 32
+/// The longest type of what a tool takes, before it becomes `unknown`.
+const LONGEST_INPUT: u64 = 16_000
+const LONGEST_TAG: u64 = 80
+
+/// Limits of which only the strictest is told, because all of them hold.
+priv fn is_lower(tag: str) -> bool { tag == "minimum" || tag == "exclusiveMinimum" || tag == "minLength" || tag == "minItems" }
+priv fn is_upper(tag: str) -> bool { tag == "maximum" || tag == "exclusiveMaximum" || tag == "maxLength" || tag == "maxItems" }
+/// Limits of a field that its type can't say.
+const TAGS: [str; 11] = ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "pattern", "format", "minItems", "maxItems"]
+
+/// The references that are followed now, and how many were in all.
+struct Refs { root: std.json.Value, open: Vec<str> = [], used: u64 = 0 }
+
+/// A field of a schema that is text, or nothing.
+priv fn text_in(v: std.json.Value, key: str) -> str { v.get_view(key).map({ move one => one.as_str() ?? "" }) ?? "" }
+
+priv fn names_in(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in listed(v, key) ?? [] { if one.as_str() is .Some(name) { out.push(name.clone()) } }
+    out
+}
+
+/// The part of a schema that "#/$defs/Item" names. None when it names nothing here.
+fn at_ref(name: str, root: std.json.Value) -> Option<std.json.Value> {
+    if name != "#" && !name.starts_with("#/") { return .None }
+    let out = root.clone()
+    if name.len() <= 2 { return .Some(out) }
+    let path = name[2..name.len()].clone()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let key = ""
+        std.url.decode_segment(part, mut key) catch { std.Malformed { .. } => return .None }
+        let next = out.get(key.replace("~1", "/").replace("~0", "~")) ?? return .None
+        out = next
+    }
+    if out.is_bool() || out.is_object() { .Some(out) } else { .None }
+}
+
+/// Follows a reference with `body`, unless that would never end.
+priv fn follow(name: str, mut r: Refs) -> Option<std.json.Value> {
+    if r.open.contains(name) || r.used >= MOST_REFS { return .None }
+    let target = at_ref(name, r.root) ?? return .None
+    r.used += 1
+    r.open.push(name.clone())
+    .Some(target)
+}
+
+priv fn followed(mut r: Refs) { let _ = try r.open.pop() }
+
+/// Several types as one, each named once.
+priv fn either(types: [str]) -> str {
+    let out: Vec<str> = []
+    for t in types { if !out.contains(t) { out.push(t.clone()) } }
+    if out.contains("unknown") { "unknown" } else if out.is_empty() { "never" } else { std.text.join(out, " | ") }
+}
+
+/// All of them together.
+priv fn both(types: [str]) -> str {
+    let out: Vec<str> = []
+    for t in types { if t != "unknown" { out.push(if t.contains(" | ") { "($t)" } else { t.clone() }) } }
+    if out.is_empty() { "unknown" } else { std.text.join(out, " & ") }
+}
+
+fn is_word(name: str) -> bool { !name.is_empty() && script_name(name) == name }
+
+priv fn field_name(name: str) -> str { if is_word(name) { name.clone() } else { std.json.encode(name) } }
+
+/// A schema's keys with their values.
+priv fn pairs(v: Option<std.json.Value>) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if (v ?? std.json.Value.Null) is .Object { keys, values } { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) } }
+    out
+}
+
+fn list_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
+}
+
+priv fn listed(v: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    let one = v.get(key) ?? return .None
+    if one.is_array() { .Some(list_of(one)) } else { .None }
+}
+
+/// The same schema with one of its types.
+priv fn with_type(v: std.json.Value, kind: str) -> std.json.Value {
+    let out = std.json.object()
+    for p in pairs(.Some(v.clone())) { if p.0 != "type" { out.push(p.0, p.1) } }
+    out.push("type", std.json.Value.Str { value: kind.clone() })
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// A schema as a TypeScript type. What can't be said in the type stands above each field: `// @integer @minimum 1`.
+/// One longer than `most` is written without that, and is `unknown` when it is still too long.
+pub fn type_of(schema: std.json.Value, most: u64) -> str {
+    let out = write_type(schema, mut Refs { root: schema.clone() }, true)
+    if out.len() <= most { return out }
+    let short = write_type(schema, mut Refs { root: schema.clone() }, false)
+    if short.len() <= most { short } else { "unknown" }
+}
+
+priv fn write_type(schema: std.json.Value, mut r: Refs, tags: bool) -> str {
+    if schema.as_bool() is .Some(any) { return if any { "unknown" } else { "never" } }
+    if !schema.is_object() { return "unknown" }
+    let to = text_in(schema, "$$ref")
+    if !to.is_empty() {
+        let target = follow(to, mut r) ?? return "unknown"
+        let out = write_type(target, mut r, tags)
+        followed(mut r)
+        return out
+    }
+    if schema.get_view("const") is .Some(v) { return v.encode() }
+    if listed(schema, "enum") is .Some(all) {
+        let types: Vec<str> = []
+        for v in all { types.push(v.encode()) }
+        return either(types)
+    }
+    if (if listed(schema, "anyOf") is .Some(a) { Option.Some(a.clone()) } else { listed(schema, "oneOf") }) is .Some(all) {
+        let types: Vec<str> = []
+        for v in all { types.push(write_type(v, mut r, tags)) }
+        return either(types)
+    }
+    if listed(schema, "allOf") is .Some(all) {
+        let types: Vec<str> = []
+        for v in all { types.push(write_type(v, mut r, tags)) }
+        return both(types)
+    }
+    let kinds = names_in(schema, "type")
+    if !kinds.is_empty() {
+        let types: Vec<str> = []
+        for kind in kinds { types.push(write_type(with_type(schema, kind), mut r, tags)) }
+        return either(types)
+    }
+    match text_in(schema, "type") {
+        "string" => "string"
+        "number" | "integer" => "number"
+        "boolean" => "boolean"
+        "null" => "null"
+        "array" => write_list(schema, mut r, tags)
+        "object" => write_object(schema, mut r, tags)
+        "" => {
+            for key in ["properties", "additionalProperties", "required"] { if schema.get_view(key).is_some() { return write_object(schema, mut r, tags) } }
+            for key in ["items", "prefixItems"] { if schema.get_view(key).is_some() { return write_list(schema, mut r, tags) } }
+            "unknown"
+        }
+        _ => "unknown"
+    }
+}
+
+priv fn write_list(schema: std.json.Value, mut r: Refs, tags: bool) -> str {
+    if schema.get_view("items") is .Some(one) { if !one.is_array() { return "Array<${write_type(one.clone(), mut r, tags)}>" } }
+    let all = listed(schema, "prefixItems") ?? (listed(schema, "items") ?? [])
+    if all.is_empty() { return "unknown[]" }
+    let types: Vec<str> = []
+    for v in all { types.push(write_type(v, mut r, tags)) }
+    "[${std.text.join(types, ", ")}]"
+}
+
+priv fn write_object(schema: std.json.Value, mut r: Refs, tags: bool) -> str {
+    let need = names_in(schema, "required")
+    let fields = pairs((try schema.get("properties")).ok())
+    fields.sort_by({ a, b => a.0.cmp(b.0) })
+    let members: Vec<str> = []
+    let notes: Vec<Vec<str>> = []
+    let noted = false
+    for f in fields {
+        members.push("${field_name(f.0)}${if need.contains(f.0) { "" } else { "?" }}: ${write_type(f.1, mut r, tags)};")
+        let lines: Vec<str> = []
+        for line in text_in(f.1, "description").lines() { if !line.trim().is_empty() { lines.push(line.trim().clone()) } }
+        let more = if tags { tags_of(f.1) } else { "" }
+        if !more.is_empty() { lines.push(more) }
+        if !lines.is_empty() { noted = true }
+        notes.push(lines)
+    }
+    match schema.get_view("additionalProperties") {
+        .Some(.Bool { value }) => if value { members.push("[key: string]: unknown;") }
+        .Some(more) => members.push("[key: string]: ${write_type(more.clone(), mut r, tags)};")
+        .None => if fields.is_empty() { members.push("[key: string]: unknown;") }
+    }
+    if members.is_empty() { return "{}" }
+    if !noted { return "{ ${std.text.join(members, " ")} }" }
+    let out = "{\n"
+    for i in 0..members.len() {
+        if i < notes.len() { for line in notes[i] { out.push("  // $line\n") } }
+        out.push("  ${members[i].replace("\n", "\n  ")}\n")
+    }
+    "$out}"
+}
+
+/// What a field's type can't say, such as `@integer @minimum 1 @default 20`.
+fn tags_of(schema: std.json.Value) -> str {
+    if !schema.is_object() { return "" }
+    // One that can also be null keeps its limits in its other branch, and both hold.
+    let from: Vec<std.json.Value> = [schema.clone()]
+    let real: Vec<std.json.Value> = []
+    for v in listed(schema, "anyOf") ?? (listed(schema, "oneOf") ?? []) { if text_in(v, "type") != "null" { real.push(v.clone()) } }
+    if real.len() == 1 && real[0].is_object() { from.push(real[0].clone()) }
+    let out: Vec<str> = []
+    for s in from { if out.is_empty() && (text_in(s, "type") == "integer" || names_in(s, "type").contains("integer")) { out.push("@integer") } }
+    for key in TAGS {
+        let values: Vec<str> = []
+        let best: Option<f64> = Option.None
+        let said = ""
+        for s in from {
+            let v = s.get_view(key) ?? continue
+            if v.is_str() { values.push(v.as_str() ?? "") }
+            let n = v.as_f64() ?? continue
+            values.push(v.encode())
+            let better = if best is .Some(old) { if is_lower(key) { n > old } else { n < old } } else { true }
+            if better {
+                best = .Some(n)
+                said = v.encode()
+            }
+        }
+        if is_lower(key) || is_upper(key) { if !said.is_empty() { out.push("@$key $said") } } else { for v in values { if !out.contains("@$key $v") { out.push("@$key $v") } } }
+    }
+    for s in from { if (s.get_view("uniqueItems").map({ move v => v.as_bool() ?? false }) ?? false) && !out.contains("@uniqueItems") { out.push("@uniqueItems") } }
+    if schema.get_view("default") is .Some(v) { if !v.is_null() { out.push("@default ${v.encode()}") } }
+    if schema.get_view("deprecated").map({ move v => v.as_bool() ?? false }) ?? false { out.push("@deprecated") }
+    out.retain { tag => tag.len() <= LONGEST_TAG }
+    std.text.join(out, " ").replace("\n", "\\u000a").replace("\r", "\\u000d")
+}
+
+fn answers_of(t: Known) -> std.json.Value { if t.answers.is_null() { std.json.Value.parse("{\"type\":\"string\"}") ?? .Null } else { t.answers.clone() } }
+
+/// A tool's words with its declaration, as `ALL_TOOLS`, `searchTools` and `describeTool` give it.
+pub fn sample(t: Known) -> str {
+    let takes = if t.takes.is_null() { "unknown" } else { type_of(t.takes, LONGEST_INPUT) }
+    "${t.words.trim()}\n\ncodemode tool declaration:\n```ts\ndeclare const tools: { ${script_name(t.name)}(args: $takes): Promise<${type_of(answers_of(t), 0xffff_ffff)}>; };\n```"
+}
+
+priv fn followed_to(schema: std.json.Value, root: std.json.Value) -> std.json.Value {
+    let out = schema.clone()
+    let i: u64 = 0
+    while i < MOST_REFS {
+        let to = text_in(out, "$$ref")
+        if to.is_empty() { break }
+        out = at_ref(to, root) ?? break
+        i += 1
+    }
+    out
+}
+
+/// The names of an object's fields: `{ output, code? }`, and those of the objects in it `depth` levels down.
+priv fn field_names(schema: std.json.Value, root: std.json.Value, depth: u64) -> Option<str> {
+    let s = followed_to(schema, root)
+    if text_in(s, "type") != "object" { return .None }
+    let fields = s.get("properties") ?? return .None
+    let need = names_in(s, "required")
+    let out: Vec<str> = []
+    for f in pairs(.Some(fields)) {
+        let inside: Option<str> = if followed_to(f.1, root).get_view("const") is .Some(v) { .Some(v.encode()) } else if depth > 0 { field_names(f.1, root, depth - 1) } else { .None }
+        out.push("${f.0}${if need.contains(f.0) { "" } else { "?" }}${if inside is .Some(text) { ": $text" } else { "" }}")
+    }
+    .Some("{ ${std.text.join(out, ", ")} }")
+}
+
+/// What a call of a tool resolves to, in a few words, or none for text.
+fn outcome_of(t: Known) -> Option<str> {
+    let answers = answers_of(t)
+    let kind = type_of(answers, 0xffff_ffff)
+    if kind == "string" { return .None }
+    if field_names(answers, answers, 1) is .Some(names) { return .Some("`$names`") }
+    let s = followed_to(answers, answers)
+    let all = listed(s, "anyOf") ?? (listed(s, "oneOf") ?? [])
+    let names: Vec<str> = []
+    for v in all { if field_names(v, answers, 0) is .Some(one) { names.push(one.clone()) } }
+    if !all.is_empty() && names.len() == all.len() { return .Some("`${std.text.join(names, " | ")}`") }
+    if !kind.contains("\n") { return .Some("`$kind`") }
+    .Some("a value; `await api(${std.json.encode(t.name)})` shows its type")
+}
+
+/// What the tools that the model calls by itself resolve to in a script, in one line. Without it a model guesses, and spends a script on finding out.
+pub fn offered_line(tools: [Known]) -> str {
+    let shapes: Vec<(str, str)> = []
+    for t in tools {
+        let shape = outcome_of(t) ?? continue
+        let call = "`tools.${script_name(t.name)}()`"
+        let known = false
+        for one in mut shapes { if one.0 == shape {
+            one.1.push(", $call")
+            known = true
+        } }
+        if !known { shapes.push((shape, call)) }
+    }
+    if shapes.is_empty() { return "" }
+    let out: Vec<str> = []
+    for one in shapes { out.push("${one.1} to ${one.0}") }
+    "In scripts, the tools you are offered resolve to text, except: ${std.text.join(out, "; ")}."
+}

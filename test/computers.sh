@@ -46,7 +46,7 @@ want "$(ask computers/list null "$id")" '"address":"127.0.0.1"' "who manages Roa
 say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
 rest() { soon 60 [ ! -e "$work/data/sessions/$id/1/working" ]; } # until the agent is done
 log() { me $url/api/sessions/$id/log/0; }
-results() { log | jq -c 'select(.kind=="result")' | tail -"$1"; }
+results() { log | jq -c 'select(.kind=="result" and .tool!="codemode")' | tail -"$1"; }
 say $'RUN {"name":"bash","input":{"command":"echo at-$WHERE; pwd; exit 3"}}\nRUN {"name":"write","input":{"path":"b.txt","content":"it\'s $HOME\\n"}}\nRUN {"name":"edit","input":{"path":"b.txt","old":"it\'s","new":"é"}}\nRUN {"name":"read","input":{"path":"b.txt"}}\nRUN {"name":"bash","input":{"command":"echo at-$WHERE.","at_roam":true}}'
 rest
 want "$(results 5)" "at-far" "a command runs there"; want "$(results 5)" "it's a repo" "in its folder"; want "$(results 5)" "command failed: code(3)" "and its failure is told"

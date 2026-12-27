@@ -13,6 +13,30 @@ fn about(item: roam.Item) -> str {
     cut(out.trim().replace("\n", " "), 200)
 }
 
+/// What a script is for: its first line when that is a comment.
+fn purpose(code: str) -> str {
+    for line in code.lines() {
+        let l = line.trim()
+        if l.is_empty() || l.starts_with("// @options:") { continue }
+        return if l.starts_with("//") { l[2..l.len()].trim().clone() } else { "" }
+    }
+    ""
+}
+
+fn or_else(words: str, other: str) -> str { if words.is_empty() { other.clone() } else { words.clone() } }
+
+/// What a script gave back, without what is only for the model: how it ended, how long it took, and the calls it made before it failed, which stand under it.
+fn output_of(text: str) -> str {
+    if !text.starts_with("Script completed\n") && !text.starts_with("Script failed\n") { return text.clone() }
+    let at = text.find("\nOutput:\n") ?? return text.clone()
+    let out = text[at + "\nOutput:\n".len()..text.len()].clone()
+    if text.starts_with("Script completed") { return out }
+    let parts = out.split("Script error:\n")
+    let last = parts[parts.len() - 1].clone()
+    for end in ["\n\nTool calls made before the failure", "\n\nNo tool calls were made."] { last = last.split(end)[0].clone() }
+    "${out[0..out.len() - parts[parts.len() - 1].len() - (if parts.len() > 1 { "Script error:\n".len() } else { 0 })]}$last"
+}
+
 fn cut(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
 
 /// A step that goes on now.
@@ -25,6 +49,7 @@ fn doing(item: roam.Item) -> (str, str) {
         "read" => ("Reading", about(item))
         "write" | "edit" => ("Editing", about(item))
         "wait" => ("Waiting", field(item.input, "reason"))
+        "codemode" => (or_else(purpose(field(item.input, "code")), "Running a script"), "")
         "subagents__spawn" => ("Starting subagent", field(item.input, "name"))
         "subagents__send" => ("Messaging", field(item.input, "to"))
         _ => ("Using", plain(item.tool))
@@ -38,6 +63,7 @@ fn did(item: roam.Item) -> (str, str, str) {
         "read" => (roam.icons.DESCRIPTION.clone(), "Read", about(item))
         "write" => (roam.icons.EDIT.clone(), "Wrote", about(item))
         "edit" => (roam.icons.EDIT.clone(), "Edited", about(item))
+        "codemode" => (roam.icons.CODE.clone(), or_else(purpose(field(item.input, "code")), "Ran a script"), "")
         "wait" => (roam.icons.HISTORY.clone(), "Waited", field(item.input, "reason"))
         "subagents__spawn" => (roam.icons.SMART_TOY.clone(), "Started subagent", field(item.input, "name"))
         "subagents__send" => (roam.icons.SMART_TOY.clone(), "Messaged", field(item.input, "to"))
@@ -75,6 +101,12 @@ fn first_of(text: str, failed: bool) -> Part {
         }
     }
     Part { text: std.text.join(lines.slice(from, from + FIRST), "\n"), from, all }
+}
+
+test "a script says what it is for, and only its own output" {
+    assert purpose("// @options: {}\n\n// Count the files\nreturn 1") == "Count the files" && purpose("return 1 // no").is_empty()
+    assert output_of("Script completed\nWall time 0.1 seconds\nOutput:\n1\n2") == "1\n2" && output_of("There is no such tool") == "There is no such tool"
+    assert output_of("Script failed\nWall time 0.1 seconds\nOutput:\nshown\nScript error:\nError: no\n\nTool calls made before the failure (they are not undone): read (ok)") == "shown\nError: no"
 }
 
 test "a long output shows what went wrong first" {

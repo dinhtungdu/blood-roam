@@ -8,6 +8,8 @@ struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str = "", home: s
 
 fn Settings.session(s: Settings) -> str { std.path.file_name(s.files) ?? "" }
 
+fn Settings.log(s: Settings) -> str { std.path.join(s.dir, "log.jsonl") }
+
 /// The conversation's id.
 fn Settings.conversation(s: Settings) -> str { "${s.session()}.${std.path.file_name(s.dir) ?? ""}" }
 
@@ -38,7 +40,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
         if !open_calls(events).is_empty() {
             let calls = ready(events, clock_now())
             if calls.is_empty() { return }
-            run_calls(s, log, from_plugins(s)?, calls)?
+            run_calls(s, log, from_plugins(s, true)?, calls)?
             continue
         }
         // An answer in a shape ends the turn, whatever else the model called with it.
@@ -62,7 +64,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             return
         }
         // Plugins too, so the agent can use a tool right after it made it.
-        let added = from_plugins(s)?
+        let added = from_plugins(s, true)?
         if give(s, log, added, events)? { continue }
         let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.files), tools: added.offered(), level: level.clone(), session: s.conversation() }
         let window = model.context_window
@@ -109,9 +111,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone()
         })?
         if !has_calls(blocks) { append(log, if owes_reply(events, events.len()) { Event { kind: "user", text: ASK_REPLY, key: host.REPLY, by: .Some(roam.Who { kind: "roam", id: "roam", name: "Roam" }) } } else { Event { kind: "done" } })? }
-        let calls: Vec<Open> = []
-        for b in blocks { if b.kind == "call" { calls.push(Open { call: b.clone() }) } }
-        run_calls(s, log, added, calls)?
+        run_calls(s, log, added, open_calls(read(log)?))?
     }
 }
 
@@ -138,6 +138,7 @@ priv fn work(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
         if go { turn(mut s, log)? }
         let open = open_calls(read(log)?)
         if open.is_empty() {
+            forget_scripts(s)
             host.settled_in(ai.data_dir(), s.conversation())?
             if std.sys.Fs.exists(working)? { std.sys.Fs.remove(working)? }
         } else {
@@ -163,10 +164,10 @@ priv fn resume(s: Settings, log: str) -> bool needs { std.os.Libc, std.sys.Clock
     append(log, Event { kind: "resumed" })?
     let open = open_calls(events)
     if open.is_empty() { return true }
-    let added = from_plugins(s)?
+    let added = from_plugins(s, true)?
     for o in open {
         if !o.running || (added.find(o.call.name).map({ move t => t.safe }) ?? false) { continue }
-        append(log, Event { kind: "result", call_id: o.call.id.clone(), tool: o.call.name.clone(), failed: true, text: "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again." })?
+        append(log, Event { kind: "result", call_id: o.call.id.clone(), tool: o.call.name.clone(), failed: true, text: CUT_OFF })?
     }
     true
 }
@@ -179,7 +180,7 @@ You are the agent inside Roam, working in $cwd$there. Use your tools to do what 
 Roam is a program that people shape into whatever they need: a notebook, a dashboard, a tracker, a game, a place to write code. You are how it changes. You can change every part of it while it runs, and also build new apps on it.
 - Everything on the page, and every app, is a plugin: small programs in the Blood language, with a page side that draws and a server side that keeps running on this computer. That is the way to nearly every change. Read `$home/PLUGINS.md` first. It lists every part, place, tool and hook.
 - `plugin new NAME` makes a small app that works from the start, `plugin edit NAME` makes the person's copy of a built-in plugin, `plugin apply NAME` builds it and puts it live, and `plugin undo NAME` goes back.
-- You can use every app yourself, with the tools called APP__METHOD. A button on the page calls such a method, so when the person asks you to press it, call the same one. An app that you just made has its tools from your next step on. Try it with them before you say that it works, then link to it: [NAME](#-/NAME).
+- You can use every app yourself, from a `codemode` script. A button on the page calls a method of its app, and `await tools.APP__METHOD(args)` calls the same one, so when the person asks you to press it, do that. `return await api("APP")` shows what an app can do. One that you just made is there from your next step on. Try it before you say that it works, then link to it: [NAME](#-/NAME).
 - What no plugin can change, such as the server, the models and how you yourself work, is Roam's core. `roam edit` copies its code to change, `roam apply` builds, tries and starts it, and `roam undo` goes back. Read the part about it in PLUGINS.md first.
 - Applying needs no reload by the person. If something doesn't build or crashes, the version before it stays or comes back, and the output says what to fix.
 - To do something later, or again and again, or once something is ready, use the `wait` tool: it costs nothing and outlives restarts. For what must go on without you, make a plugin.
@@ -217,6 +218,13 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("$kind: $path")
                 1
             } }
+        }
+        if args.len() == 3 && args[0] == "hand" {
+            let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
+            return try {
+                be_hand(mut Settings { models: std.Map.new(), home, dir: args[1].clone(), files: std.path.parent(args[1]) ?? "", cwd: args[2].clone() })?
+                0
+            } catch { std.sys.IoError { .. } => 1 }
         }
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: agent CONVERSATION_DIR WORK_DIR")

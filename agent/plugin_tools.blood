@@ -5,17 +5,18 @@ namespace agent
 /// `takes` is a JSON Schema, and `answers` the shape of its data. One without answers only its text. `safe` says it can run twice without harm.
 struct Tool { name: str, words: str, takes: str, answers: std.json.Value = std.json.Value.Null, safe: bool = false, plugin: str = "", method: str = "" }
 
-struct Added { tools: Vec<Tool>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+/// `groups` are the namespaces of the plugins' tools in scripts.
+struct Added { tools: Vec<Tool>, groups: Vec<codemode.Group> = [], prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
 
 fn Added.find(a: Added, name: str) -> Option<Tool> {
     for t in a.tools { if t.name == name { return .Some(t.clone()) } }
     .None
 }
 
-/// What the model gets of them.
+/// What the model calls by itself: Roam's own tools, as in Pi. Those of plugins are only for scripts, so a request stays small however many there are.
 fn Added.offered(a: Added) -> Vec<ai.Tool> {
     let out: Vec<ai.Tool> = []
-    for t in a.tools { out.push(ai.Tool { name: t.name.clone(), description: t.words.clone(), schema: t.takes.clone() }) }
+    for t in a.tools { if t.plugin.is_empty() { out.push(ai.Tool { name: t.name.clone(), description: t.words.clone(), schema: t.takes.clone() }) } }
     out
 }
 
@@ -31,27 +32,44 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
 }
 
 /// The tools the agent has, Roam's own first. A plugin's are called PLUGIN__METHOD. A conversation that was given only some has no others.
-priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
+/// Without `words` nobody is asked for the instructions.
+priv fn from_plugins(s: Settings, words: bool) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
     // Without Roam's server no plugin can answer either, and then the agent has only its own tools.
     let places = host.places_of("${ai.data_dir()}/run", s.session()) ?? []
     let main = s.conversation() == host.conversation_id(s.session())
+    let lines: Vec<(str, codemode.Group)> = []
     for pair in if places.is_empty() { [] } else { plugin.additions(ai.data_dir(), s.home)? } {
         let (name, about) = pair
+        lines.push((name.clone(), codemode.Group { name: roam.tool_group(name), words: about.tools.clone(), how: about.how.clone() }))
         for m in about.methods {
             if m.main && !main || !host.may_use(m, places) { continue }
             out.tools.push(Tool { name: roam.tool_name(name, m.name), words: m.tool.clone(), takes: if m.takes.is_null() { object("", "") } else { m.takes.encode() }, answers: m.answers.clone(), safe: m.safe, plugin: name.clone(), method: m.name.clone() })
         }
-        let words = about.prompt.clone()
+        let said = about.prompt.clone()
         // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.
-        if about.hooks.contains("prompt") { words = ask_plugin(s, name, "prompt", "null", Open { call: ai.Block { kind: "" } }) ?? "" }
-        if !words.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n$words") }
+        if words && about.hooks.contains("prompt") { said = ask_plugin(s, name, "prompt", "null", Open { call: ai.Block { kind: "" } }) ?? "" }
+        if !said.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n$said") }
         if about.hooks.contains("message") { out.message.push(name.clone()) }
         if about.hooks.contains("before_tool") { out.before.push(name.clone()) }
         if about.hooks.contains("before_shorten") { out.shorten.push(name.clone()) }
         if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
     }
     if s.kept.tools is .Some(given) { out.tools.retain { t => given.contains(t.name) || !t.plugin.is_empty() && given.contains(t.plugin) } }
+    // One without any tool has no scripts either, so what it reads can only come out through its answer.
+    if scripts_in(s).on && !out.tools.is_empty() {
+        for pair in lines {
+            let names: Vec<str> = []
+            for t in out.tools { if t.plugin == pair.0 { names.push(t.name[pair.1.name.len() + 2..t.name.len()].clone()) } }
+            if names.is_empty() { continue }
+            // An app that says nothing is still found by what it can do.
+            out.groups.push(codemode.Group { words: if pair.1.words.is_empty() { "Its tools: ${std.text.join(names, ", ")}" } else { pair.1.words.clone() }, ..pair.1.clone() })
+        }
+        let own: Vec<codemode.Known> = []
+        for t in out.tools { if t.plugin.is_empty() { own.push(known(t)) } }
+        out.prompt = "\n\n<codemode>\n${codemode.section(own, out.groups)}\n</codemode>${out.prompt}"
+        out.tools.push(Tool { name: codemode.NAME, words: codemode.WORDS, takes: "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}", safe: true })
+    }
     if !s.kept.reply.is_null() { out.tools.push(Tool { name: host.REPLY, words: "Gives your result to the agent that started you, in the shape it asked for, and ends your work after this step. Call it once, when you are done.", takes: s.kept.reply.encode(), answers: s.kept.reply.clone() }) }
     out
 }
@@ -88,7 +106,7 @@ priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs
 /// The answer still lacks the call it belongs to. It has data when the tool says a shape for it, and otherwise its text is the answer.
 priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } {
     let c = o.call.clone()
-    let new = Open { call: c.clone() }
+    let new = Open { call: c.clone(), key: o.key.clone(), of: o.of.clone(), inner: o.inner.clone() }
     let kept = o.waits.clone() ?? Waits {}
     // The hooks before a tool are asked until all let it through, and then never again for this call.
     let let_through = !o.wake.is_empty() && kept.gate.is_empty()

@@ -75,6 +75,8 @@ const STYLE: str = """
 .bad, .bad .quiet-line, .chat .bad .time { color: var(--studio-failed) }
 /* What unfolds stands a step in from its line. */
 .inside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0 8px 24px }
+/* The calls of a script, a step further in. */
+.of { margin-left: 24px }
 .said { margin: 4px 0 8px 24px; padding: 8px 12px; border-radius: var(--studio-corner); background: var(--semantic-color-background-fill-ghost-neutral-hover); color: var(--studio-ink); overflow-wrap: anywhere }
 .said:not(.reply) { white-space: pre-wrap }
 .given > .said { margin: 4px 0 0; max-width: min(85%, 30rem) }

@@ -220,7 +220,7 @@ fn does(name: str, takes: std.json.Value, answers: std.json.Value, least: str, s
 fn about() -> roam.About {
     let text = roam.shape<str>()
     let none = std.json.Value.Null
-    roam.About { version: 1, methods: [
+    roam.About { version: 1, tools: "What is in a place, such as documents, chats and projects: list, rename, move, archive, restore, delete and share it. Also people, groups and invite links.", methods: [
         roam.Method { name: "list", takes: roam.shape<Where>(), answers: roam.shape<Vec<roam.Thing>>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "What is right in a place, given as `at`: documents and other things, chats and projects, also those in the archive, whose `archived` is above 0. A thing's `kind` is \"PLUGIN/KIND\", and the tools of that plugin work with its id." }
         roam.Method { name: "place", takes: text.clone(), answers: roam.shape<Place>(), people: "viewer", people_only: "it is what the page reads of a place, and things__held and things__makes say the same" }
         roam.Method { name: "get", takes: text.clone(), answers: roam.shape<One>(), people: "viewer", people_only: "it is what the page reads of a thing, and things__list says the same" }

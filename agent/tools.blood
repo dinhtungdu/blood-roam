@@ -1,15 +1,16 @@
 /// The tools the agent can call.
 namespace agent
 
+/// The most that the model gets of a long output.
 const MAX_OUTPUT: u64 = 50_000
 const BASH_TIMEOUT_NS: u64 = 600_000_000_000
 
 pub struct ToolFailed { message: str }
 
 /// Keeps the end of long output, where errors usually are.
-priv fn tail(s: str) -> str {
-    if s.len() <= MAX_OUTPUT { return s.clone() }
-    let from = s.floor_char_boundary(s.len() - MAX_OUTPUT)
+priv fn tail(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let from = s.floor_char_boundary(s.len() - most)
     "[earlier output cut]\n${s[from..s.len()]}"
 }
 
@@ -19,8 +20,8 @@ priv fn field(input: str, name: str) -> str fails { ToolFailed } {
     }
 }
 
-/// Where a tool works: this computer when `on` is none. `conversation` is the one it works for.
-struct Spot { root: str, on: Option<host.Computer>, cwd: str, conversation: str = "" }
+/// Where a tool works: this computer when `on` is none. `conversation` is the one it works for, and `most` how much of a long output counts.
+struct Spot { root: str, on: Option<host.Computer>, cwd: str, conversation: str = "", most: u64 = MAX_OUTPUT }
 
 priv fn read_file(at: Spot, path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     try {
@@ -63,7 +64,7 @@ pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Fs, st
         let out = std.sys.Process.run_status(cmd) catch {
             std.sys.IoError { .. } => fail ToolFailed { message: "could not start bash" }
         }
-        let text = tail("${out.stdout}${out.stderr}")
+        let text = tail("${out.stdout}${out.stderr}", at.most)
         let code: Option<i64> = if out.status is std.sys.Exit.Code { code } && !out.timed_out { .Some(code.to_i64()) } else { .None }
         let said = if out.timed_out { "$text\nstopped after 10 minutes" } else if code == .Some(0) { text.clone() } else { "$text\ncommand failed: ${out.status}" }
         let e = done(said, Ran { output: text, code })
@@ -71,7 +72,7 @@ pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Fs, st
         return e
     }
     let path = std.path.join(at.cwd, field(input, "path")?)
-    if name == "read" { return Event { kind: "result", text: tail(read_file(at, path)?) } }
+    if name == "read" { return Event { kind: "result", text: tail(read_file(at, path)?, at.most) } }
     if name == "write" {
         write_file(at, path, field(input, "content")?)?
         return done("wrote $path", Wrote { path: path.clone() })
@@ -112,14 +113,19 @@ priv fn not_there(s: Settings, name: str) -> str needs { std.sys.Env, std.sys.Fs
 /// Runs any tool, for `run_call`. `o` says why it goes on when it waited.
 priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
     let t = added.find(name) ?? fail ToolFailed { message: not_there(s, name) }
+    // A script reads a long text itself, and only what it says comes to the model.
+    let most = if o.of.is_empty() { MAX_OUTPUT } else { MOST_FOR_SCRIPT }
+    if name == codemode.NAME { return run_script(s, o, field(input, "code")?)? }
+    // The model reads of these tools, so it may call one directly. One that waits already goes on, as from before there were scripts.
+    if !t.plugin.is_empty() && o.of.is_empty() && o.wake.is_empty() { fail ToolFailed { message: "Tool $name is not available as a direct tool call: call it from a ${codemode.NAME} script, as `await tools.$name(args)`" } }
     if !t.plugin.is_empty() {
         let text = ask_plugin(s, t.plugin, t.method, input, o)?
         if host.as_wait(text) is .Some(w) { return waiting(w) }
         if host.as_answer(text) is .Some(a) {
-            return Event { kind: "result", text: tail(a.text), data: if a.data.is_null() { .None } else { .Some(a.data.clone()) }, failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
+            return Event { kind: "result", text: tail(a.text, most), data: if a.data.is_null() { .None } else { .Some(a.data.clone()) }, failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }
         }
         // One that answers with a shape gives data, and the model reads its JSON.
-        return Event { kind: "result", text: tail(text), data: if t.answers.is_null() { .None } else { (try std.json.Value.parse(text)).ok() } }
+        return Event { kind: "result", text: tail(text, most), data: if t.answers.is_null() { .None } else { (try std.json.Value.parse(text)).ok() } }
     }
     if name == host.REPLY {
         let given = std.json.Value.parse(input) ?? fail ToolFailed { message: "the input is not JSON" }
@@ -132,6 +138,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
         return wait_tool(a, o)?
     }
     let at = spot(s, input)?
+    at.most = most
     if name == "read" {
         let path = std.path.join(at.cwd, field(input, "path")?)
         if at.on.is_none() { if (try std.sys.Fs.stat(path)).ok() is .Some(f) { if f.kind is std.sys.FileKind.Dir { fail ToolFailed { message: "$path is a folder, and read is for files. bash can list it." } } } }
@@ -144,7 +151,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
             }
             defer if file != path { std.sys.Fs.remove(file) ?? () }
             if ai.picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.files, "read", b)?] } }
-            if file != path { return Event { kind: "result", text: tail(std.sys.Fs.read_text(file)?) } }
+            if file != path { return Event { kind: "result", text: tail(std.sys.Fs.read_text(file)?, most) } }
         } catch {
             ai.CallFailed { message } => fail ToolFailed { message: message.replace(std.path.join(s.dir, "fetched"), path) }
             host.Refused { message } => fail ToolFailed { message }

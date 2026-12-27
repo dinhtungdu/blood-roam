@@ -19,8 +19,15 @@ pub struct Waits {
 }
 
 /// Where a call without a result stands. It is running when an agent began or woke it and it didn't say more: then that agent was cut off.
+@derive(std.Json)
 struct Open {
     call: ai.Block
+    /// What only this call has in its conversation: the number of the reply it is in, and its place there.
+    key: str = ""
+    /// For a call that a script made: the call of the script.
+    of: str = ""
+    /// For a script: its calls that have no result yet.
+    inner: Vec<Open> = []
     began: bool = false
     running: bool = false
     waits: Option<Waits> = Option.None
@@ -42,25 +49,14 @@ priv fn open_calls(events: [Event]) -> Vec<Open> {
         match e.kind {
             "assistant" => {
                 out = []
-                for b in e.blocks { if b.kind == "call" { out.push(Open { call: b.clone(), since: e.seen }) } }
+                for b in e.blocks { if b.kind == "call" { out.push(Open { call: b.clone(), key: "$i-${out.len()}", since: e.seen }) } }
             }
             "stopped" | "error" => out = []
-            "result" => out.retain { o => o.call.id != e.call_id }
-            "call" | "waiting" | "signal" => {
-                let at: u64 = 0
-                while at < out.len() && out[at].call.id != e.call_id { at += 1 }
-                if at < out.len() {
-                    if e.kind == "signal" { out[at].signals.push(e.text.clone()) } else {
-                        out[at].running = e.kind == "call"
-                        if e.kind == "waiting" { out[at].waits = e.waits.clone() } else {
-                            out[at].began = true
-                            out[at].wake = e.wake.clone()
-                            out[at].value = if e.wake == "signal" { e.text.clone() } else { "null" }
-                            if e.wake == "signal" { out[at].used += 1 }
-                            if e.wake == "message" { out[at].since = i }
-                        }
-                    }
-                }
+            "result" => if e.of.is_empty() { out.retain { o => o.call.id != e.call_id } } else { for o in mut out { if o.call.id == e.of { o.inner.retain { c => c.call.id != e.call_id } } } }
+            "call" | "waiting" | "signal" => for o in mut out {
+                if o.call.id == e.call_id { heard(mut o, e, i) }
+                if !e.of.is_empty() && o.call.id == e.of && !e.blocks.is_empty() { o.inner.push(Open { call: e.blocks[0].clone(), of: e.of.clone(), since: i }) }
+                for c in mut o.inner { if c.call.id == e.call_id { heard(mut c, e, i) } }
             }
             _ => ()
         }
@@ -69,16 +65,38 @@ priv fn open_calls(events: [Event]) -> Vec<Open> {
     out
 }
 
+/// What the event `i` of the log says about a call.
+priv fn heard(mut o: Open, e: Event, i: u64) {
+    if e.kind == "signal" {
+        o.signals.push(e.text.clone())
+        return
+    }
+    o.running = e.kind == "call"
+    if e.kind == "waiting" {
+        o.waits = e.waits.clone()
+        return
+    }
+    o.began = true
+    o.wake = e.wake.clone()
+    o.value = if e.wake == "signal" { e.text.clone() } else { "null" }
+    if e.wake == "signal" { o.used += 1 }
+    if e.wake == "message" { o.since = i }
+}
+
 /// Whether nothing is left to do but wait.
 priv fn all_wait(open: [Open]) -> bool {
     for o in open { if !o.began || o.running { return false } }
     !open.is_empty()
 }
 
-/// Why a waiting call goes on now, and the signal it gets. None when it still waits.
+/// Why a waiting call goes on now, and the signal it gets. None when it still waits. A script goes on when one of its calls does, or when its own time is over.
 priv fn woken(o: Open, events: [Event], now: i64) -> Option<(str, str)> {
     if o.signals.len() > o.used { return .Some(("signal", o.signals[o.used].clone())) }
     if o.waits is .Some(w) { if w.until > 0 && now >= w.until { return .Some(("time", "null")) } }
+    if !o.inner.is_empty() {
+        for c in o.inner { if c.waits.is_some() && !c.running && woken(c, events, now).is_some() { return .Some(("script", "null")) } }
+        return .None
+    }
     let i: u64 = 0
     for e in events {
         if is_input(e) && i >= o.since { return .Some(("message", "null")) }
@@ -110,13 +128,22 @@ priv fn has_more(events: [Event], now: i64) -> bool {
 /// When the first of the waiting calls goes on by itself. Far away when only a signal or a message can wake them.
 priv fn first_time(open: [Open]) -> i64 {
     let out: i64 = 9_999_999_999_999
-    for o in open { if o.waits is .Some(w) { if w.until > 0 && w.until < out { out = w.until } } }
+    for o in open {
+        // One that was cut off may still have what it waited for before.
+        if o.running { continue }
+        if o.waits is .Some(w) { if w.until > 0 && w.until < out { out = w.until } }
+        let inner = first_time(o.inner)
+        if inner < out { out = inner }
+    }
     out
 }
 
 /// Whether one of them waits for a person.
 priv fn needs_person(open: [Open]) -> bool {
-    for o in open { if o.waits is .Some(w) { if w.person { return true } } }
+    for o in open {
+        if o.waits is .Some(w) { if w.person && !o.running { return true } }
+        if needs_person(o.inner) { return true }
+    }
     false
 }
 
@@ -175,4 +202,33 @@ test "a call goes on when it is time, when a signal comes, or when the person wr
     assert ready(told, 1)[0].value == "2"
     told.push(Event { kind: "stopped" })
     assert !has_more(told, 1000) && open_calls(told).is_empty()
+}
+
+test "a script goes on when one of its calls can, and waits for what they wait for" {
+    let call = ai.Block { kind: "call", id: "1", name: "codemode" }
+    let log: Vec<Event> = [
+        Event { kind: "user", text: "a" },
+        Event { kind: "assistant", seen: 1, blocks: [call] },
+        Event { kind: "call", call_id: "1" },
+        Event { kind: "call", call_id: "1/c1", of: "1", blocks: [ai.Block { kind: "call", id: "1/c1", name: "x" }] },
+        Event { kind: "call", call_id: "1/c2", of: "1", blocks: [ai.Block { kind: "call", id: "1/c2", name: "x" }] },
+        Event { kind: "waiting", call_id: "1/c1", of: "1", waits: .Some(Waits { person: true }) },
+        Event { kind: "waiting", call_id: "1/c2", of: "1", waits: .Some(Waits { until: 50 }) },
+        Event { kind: "waiting", call_id: "1", waits: .Some(Waits { until: 90 }) },
+    ]
+    let open = open_calls(log)
+    assert open.len() == 1 && open[0].key == "1-0" && open[0].inner.len() == 2 && all_wait(open) && needs_person(open) && first_time(open) == 50
+    assert !has_more(log, 49) && ready(log, 50)[0].wake == "script" && ready(log, 90)[0].wake == "time"
+    let told = log.clone()
+    told.push(Event { kind: "signal", call_id: "1/c1", text: "2" })
+    assert ready(told, 1)[0].wake == "script" && woken(ready(told, 1)[0].inner[0], told, 1) == .Some(("signal", "2"))
+    // A message wakes each of them, but not one that began after it.
+    let wrote = log.clone()
+    wrote.push(Event { kind: "user", text: "b" })
+    assert ready(wrote, 1)[0].wake == "script"
+    wrote.push(Event { kind: "result", call_id: "1/c1", of: "1" })
+    wrote.push(Event { kind: "result", call_id: "1/c2", of: "1" })
+    wrote.push(Event { kind: "call", call_id: "1/c3", of: "1", blocks: [ai.Block { kind: "call", id: "1/c3", name: "x" }] })
+    wrote.push(Event { kind: "waiting", call_id: "1/c3", of: "1", waits: .Some(Waits { until: 70 }) })
+    assert !has_more(wrote, 1) && first_time(open_calls(wrote)) == 70
 }

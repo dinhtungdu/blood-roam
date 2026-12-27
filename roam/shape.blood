@@ -66,7 +66,10 @@ pub fn derive_shape(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
 }
 
 /// The name the agent has for a method of a plugin: `acme.reading-list` and `add` make `acme__reading_list__add`. Models and scripts take only letters, digits and `_`.
-pub fn tool_name(plugin: str, method: str) -> str { "${plugin.replace(".", "__").replace("-", "_")}__${method.replace("-", "_")}" }
+pub fn tool_name(plugin: str, method: str) -> str { "${tool_group(plugin)}__${method.replace("-", "_")}" }
+
+/// The name that all tools of a plugin begin with, which is their namespace in scripts.
+pub fn tool_group(plugin: str) -> str { plugin.replace(".", "__").replace("-", "_") }
 
 pub fn shape<T: Shape>() -> std.json.Value { std.json.Value.parse(Shape.schema<T>()) ?? std.json.Value.Null }
 

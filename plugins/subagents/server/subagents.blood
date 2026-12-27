@@ -321,13 +321,12 @@ fn archive(c: host.Call, d: Archive) needs { host.Reach } fails { host.Refused }
     }
 }
 
-const FOR_MAIN: str = """
-Subagents are other agents of this chat that you start with subagents__spawn, for work that clearly splits, or when asked. Without wait a call answers at once, and the subagent's answer reaches you later as a message from it, also in the middle of your work: go on with something else, or tell the person what you started and end your turn. Never poll with subagents__answer or subagents__list, and don't wait for one with sleep or wait. Use wait: true (spawn, send) or once: true (spawn, then archived) when you need the answer to go on. Calls like that in one reply work at the same time.
-"""
+/// What whoever looks these tools up should know.
+const HOW: str = "Without wait, spawn answers at once, and the subagent's answer reaches you later as a message: go on with something else, or end your turn. Never poll with answer or list. With wait: true (spawn, send) or once: true (spawn, then archived) the call resolves with the answer: { text }, { result } with a schema, or { error }. Several in a Promise.all work at the same time."
 
-/// What an agent is told in every request.
+/// What a subagent is told in every request.
 fn words(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
-    if is_main(c) { return FOR_MAIN.trim() }
+    if is_main(c) { return "" }
     let me = host.conversation(c.conversation)?
     if me.name.is_empty() { return "" }
     let out = "You are the subagent ${me.name}. The main agent of this chat, called main, started you, and works on beside you. Your final answer is your report: it goes to whoever wrote to you, so put the result in it, and only the result."
@@ -374,7 +373,7 @@ layer Subagents(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Pr
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, hooks: ["prompt"], methods: [
+    roam.About { version: 1, tools: "Subagents: other agents of this chat that you start, write to and wait for. For work that clearly splits, or when asked.", how: HOW.clone(), hooks: ["prompt"], methods: [
         roam.Method { name: "spawn", takes: roam.shape<Spawn>(), answers: roam.shape<Started>(), agents: "editor", main: true, safe: true, tool: "Start a subagent on a task at once. Answers its name and the tools it got, or with wait or once its answer." }
         roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<Started>(), agents: "participant", safe: true, tool: "Write to a subagent, or to main. It reads it at its next step, also in the middle of its work. The main agent's message brings an archived one back." }
         roam.Method { name: "answer", takes: roam.shape<Which>(), answers: roam.shape<Answered>(), agents: "viewer", safe: true, tool: "A subagent's latest answer now, without waiting." }

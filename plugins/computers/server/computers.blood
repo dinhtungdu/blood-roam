@@ -153,7 +153,7 @@ layer Computers: host.Plugin needs { host.Reach, std.sys.Process } {
 const PERSON: str = "a person connects a computer, under Computers"
 
 fn about() -> roam.About {
-    let out = roam.About { version: 1, kinds: [roam.Kind { name: "computer", title: "Computer", icon: roam.icons.COMPUTER, sets: true, make: "admin", takes: roam.shape<host.Way>() }], methods: [
+    let out = roam.About { version: 1, tools: "The other computers that chats can work on, and who may use them.", kinds: [roam.Kind { name: "computer", title: "Computer", icon: roam.icons.COMPUTER, sets: true, make: "admin", takes: roam.shape<host.Way>() }], methods: [
         // Whoever can make a chat picks one of these.
         roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer", agents: "viewer", tool: "The other computers that chats here can work on." }
         roam.Method { name: "agents", takes: roam.shape<Let>(), people: "admin", agents: "admin", kind: "computer", tool: "Let agents work on a computer, or keep them off it. To take one out of Roam, use `things__delete`.", safe: true }

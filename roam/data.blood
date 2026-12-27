@@ -75,6 +75,8 @@ pub struct ItemLine {
     pub tool: str = ""
     pub entry: str = ""
     pub call: str = ""
+    /// For a call that a script made: the call of that script.
+    pub of: str = ""
     /// The kind of who wrote a message: person, agent, subagent or plugin.
     pub by: str = ""
     /// These are as in `Item`.
@@ -117,6 +119,8 @@ pub struct Item {
     /// For a tool: the call's id, which `host.signal` needs with the conversation, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
+    /// For a call that a script made: the call of that script. A long input and answer of one are cut short.
+    pub of: str = ""
     /// For an entry: which kind of its plugin's own it is, as "todos/added". It is drawn in the slot `chat.entry.todos/added`, or else in `chat.entry`.
     pub entry: str = ""
     /// For an entry: what its plugin keeps in it. For a tool: its answer as data, when the tool has a shape for it.

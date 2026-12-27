@@ -1,0 +1,375 @@
+/// The tool `codemode`: a script that the model wrote and that calls the other tools. `codemode/` runs it, and this gives it the tools and does its calls.
+///
+/// Each of its calls goes through `run_call`, so hooks, roles and shapes hold for it as for a call of the model. Calls that the script makes beside each other run
+/// beside each other, each in a program of its own: a hand, which is this program with `hand`. So a call that breaks down, or that nobody needs any more, ends alone.
+///
+/// The conversation's log has each call too, with `of`. That is how the page shows it, how a signal finds it, and how it can wait for days. When all that a script
+/// waits for waits itself, its program and the agent end, and it starts again when one of them can go on.
+namespace agent
+
+/// How scripts are in the place of a conversation. The switch for them belongs here: a kind with `sets`, `one` and `seed`, as Pi has it. Without scripts an agent has
+/// only its direct tools.
+struct Scripts { on: bool = true, most_tokens: u64 = codemode.MOST_TOKENS }
+
+priv fn scripts_in(_s: Settings) -> Scripts { Scripts {} }
+
+/// The longest output that a script can ask for.
+const MOST_ASKED: u64 = 200_000
+
+/// How many calls of a script run at the same time. More wait for their turn.
+const HANDS: u64 = 16
+/// The most that a script's call gets of a long text, and as much of a call as the log keeps.
+const MOST_FOR_SCRIPT: u64 = 1_000_000
+const KEPT_OF_CALL: u64 = 4_000
+
+const CUT_OFF: str = "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again."
+
+/// Where the scripts of a conversation are written down.
+priv fn scripts_dir(s: Settings) -> str { std.path.join(s.dir, "scripts") }
+
+/// Takes away the journals of scripts that ended or were stopped. What they kept with `store()` and their long outputs stay.
+priv fn forget_scripts(s: Settings) needs { std.sys.Fs } {
+    for f in std.sys.Fs.list(scripts_dir(s)) ?? [] { if f.name.ends_with(".jsonl") { std.sys.Fs.remove("${scripts_dir(s)}/${f.name}") ?? () } }
+}
+
+/// The tools that scripts can call: all but the ones that only the model calls.
+priv fn callable(a: Added) -> codemode.Catalog {
+    let out = codemode.Catalog { groups: a.groups.clone() }
+    for t in a.tools { if t.name != codemode.NAME && t.name != host.REPLY { out.tools.push(known(t)) } }
+    out
+}
+
+priv fn known(t: Tool) -> codemode.Known {
+    codemode.Known { name: t.name.clone(), words: t.words.clone(), takes: std.json.Value.parse(t.takes) ?? std.json.Value.Null, answers: t.answers.clone(), group: if t.plugin.is_empty() { "" } else { roam.tool_group(t.plugin) } }
+}
+
+// ---- The hands
+
+/// One program for calls, and the call it has now.
+struct Hand { program: Vec<codemode.Talk>, call: Option<Open> = Option.None }
+
+struct Hands { words: Vec<str>, all: Vec<Hand> = [] }
+
+fn Hands.busy(h: Hands) -> u64 {
+    let out: u64 = 0
+    for one in h.all { if one.call.is_some() { out += 1 } }
+    out
+}
+
+/// Gives a call to a hand. Answers whether one was free.
+priv fn Hands.take(mut h: Hands, o: Open) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    for one in mut h.all { if one.call.is_none() {
+        // Its program broke down with the call before.
+        if one.program.is_empty() { one.program.push(codemode.talk(h.words, .None)?) }
+        one.call = .Some(o.clone())
+        one.program[0].tell(std.json.encode(o))
+        return true
+    } }
+    if h.all.len() >= HANDS { return false }
+    let program = codemode.talk(h.words, .None)?
+    program.tell(std.json.encode(o))
+    let hand = Hand { program: [], call: .Some(o.clone()) }
+    hand.program.push(program)
+    h.all.push(hand)
+    true
+}
+
+/// The calls that are done, each with what came of it. Waits at most about so long for the first one.
+priv fn Hands.done(mut h: Hands, ms: u64) -> Vec<(Open, Event)> needs { std.sys.Process } {
+    let out: Vec<(Open, Event)> = []
+    // One is waited for as long as it takes. Of several each gets a moment, because there is no waiting for all of them at once.
+    let each = if h.busy() > 1 && ms > 0 { 2 } else { ms }
+    for one in mut h.all {
+        let o = one.call.clone() ?? continue
+        let gone = one.program[0].hear(if out.is_empty() { each } else { 0 })
+        let said = one.program[0].line()
+        if said is .Some(line) {
+            one.call = .None
+            out.push((o, std.json.decode<Event>(line) ?? Event { kind: "result", text: "The tool's answer can't be read.", failed: true }))
+        } else if !gone.is_empty() {
+            one.call = .None
+            if (try one.program.pop()).ok() is .Some(t) { codemode.Talk.close(move t) }
+            out.push((o, Event { kind: "result", text: "The program that ran this broke down ($gone). It may have done some of its work.", failed: true }))
+        }
+    }
+    out
+}
+
+/// Ends all of them, with what they started.
+priv fn Hands.close(move h: Hands) needs { std.sys.Process } {
+    let Hands { all, .. } = move h
+    std.Vec.drain_with(move all) { move one => end_hand(move one) }
+}
+
+priv fn end_hand(move h: Hand) needs { std.sys.Process } {
+    let Hand { program, call } = move h
+    if call.is_some() { for t in program { end_below(t.pid()) } }
+    std.Vec.drain_with(move program) { move t => codemode.Talk.close(move t) }
+}
+
+/// Ends what a program started, and what that started. The program itself goes on.
+priv fn end_below(top: u64) needs { std.sys.Process } {
+    let cmd = std.sys.command("ps")
+    for a in ["-A", "-o", "pid=,ppid="] { std.sys.arg(mut cmd, a) }
+    let all = match (try std.sys.Process.run_status(cmd)) { .Ok(out) => out.stdout.clone(), .Err(_) => return }
+    let found: Vec<u64> = [top]
+    let i: u64 = 0
+    while i < found.len() {
+        for line in all.lines() {
+            let two = std.text.split_whitespace(line)
+            if two.len() == 2 && (std.num.parse_u64(two[1]) ?? 0) == found[i] { found.push(std.num.parse_u64(two[0]) ?? continue) }
+        }
+        i += 1
+    }
+    for pid in found { if pid != top { std.sys.Process.kill(pid, 9) ?? () } }
+}
+
+/// What a hand does until nobody gives it calls any more: `agent hand CONVERSATION_DIR WORK_DIR`. A line is a call, and its answer is an event.
+priv fn be_hand(mut s: Settings) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    s.look()
+    let added = from_plugins(s, false)?
+    let got = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    loop {
+        while seen < got.len() && got.view_of()[seen] != '\n' { seen += 1 }
+        if seen == got.len() {
+            if std.sys.Stdio.read_in(mut got)? == 0 { return }
+            continue
+        }
+        let line = std.text.from_utf8_lossy(got.view_of()[..seen])
+        got.consume(seen + 1)
+        seen = 0
+        // Where it works can change between two calls.
+        s.look()
+        let o = std.json.decode<Open>(line) catch { std.json.Bad { .. } => return }
+        std.sys.Stdio.write_out("${std.json.encode(run_call(s, added, o))}\n")?
+    }
+}
+
+// ---- A script
+
+/// A call as the log keeps it: with short texts in place of long ones, and still JSON.
+priv fn short_input(input: str) -> str {
+    if input.len() <= KEPT_OF_CALL { return input.clone() }
+    let out = std.json.object()
+    if (std.json.Value.parse(input) ?? std.json.Value.Null) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let text = values.get(i).as_str() ?? values.get(i).encode()
+            if text.len() <= 1_000 { out.push(keys.get(i), values.get(i)) } else { out.push(keys.get(i), std.json.Value.Str { value: short(text, 1_000) }) }
+        }
+    }
+    std.json.ObjectBuilder.finish(move out).encode()
+}
+
+priv fn short(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
+
+/// What a script gets for a call, as in Pi. A tool with a shape gives its data, also when that says that something failed, as a command's code does. One without gives
+/// its text. Anything else that failed is an error in the script.
+priv fn answer_for(id: u64, t: Option<Tool>, e: Event) -> codemode.Answer {
+    let shaped = t is .Some(tool) && !tool.answers.is_null()
+    if shaped { if e.data is .Some(data) { return codemode.Answer { id, text: data.encode() } } }
+    if !e.failed { return codemode.Answer { id, text: std.json.encode(e.text) } }
+    codemode.Answer { id, failed: true, text: if e.text.trim().is_empty() { "The tool failed" } else { e.text.clone() } }
+}
+
+/// A script while the agent runs it.
+struct Script {
+    /// The call of `codemode`, and what the script can call.
+    call: Open
+    added: Added
+    catalog: codemode.Catalog
+    run: Vec<codemode.Run>
+    hands: Hands
+    /// Its calls that wait for a free hand, and those that wait for a time, a signal or a message.
+    queue: Vec<Open> = []
+    parked: Vec<Open> = []
+}
+
+/// Runs the script of a call, or goes on with it. Answers how it ended, or that it waits.
+priv fn run_script(s: Settings, o: Open, code: str) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
+    let source = codemode.parse(code) catch { codemode.BadSource { message } => fail ToolFailed { message } }
+    try {
+        // As they are now: a plugin that was just made has its tools here, also in the same step.
+        let added = from_plugins(s, false)?
+        let catalog = callable(added)
+        let me = std.sys.Process.self_path()?
+        let script = codemode.Script { code: source.code.clone(), globals: codemode.lookups(), timeout_ms: source.timeout_ms }
+        for t in catalog.tools { script.tools.push(codemode.Tool { name: t.name.clone(), description: codemode.sample(t) }) }
+        let run = codemode.open(std.path.join(std.path.parent(me) ?? "", "codemode"), scripts_dir(s), o.key, script)?
+        let x = Script { call: o.clone(), added, catalog, run: [], hands: Hands { words: [me.clone(), "hand", s.dir.clone(), s.cwd.clone()] } }
+        x.run.push(run)
+        let end = try x.go_on(s)
+        let began = x.run[0].started()
+        let until = x.run[0].deadline()
+        x.close()
+        let ended = end? ?? return waiting(roam.Wait { text: "for its calls", until })
+        // Nobody waits for these any more.
+        for c in left(s, o)? { append(s.log(), Event { kind: "result", call_id: c.call.id.clone(), tool: c.call.name.clone(), of: o.call.id.clone(), text: "The script ended before this was done.", failed: true })? }
+        // Why a tool isn't there, such as an app that doesn't run.
+        let at = ended.message.find(" does not exist.") ?? 0
+        if ended.kind == "script" && ended.message.starts_with("tools.") && at > 0 {
+            let name = ended.message["tools.".len()..at].clone()
+            ended.stack.push("\n${not_there(s, name.replace(".", "__"))}")
+        }
+        said_by(s, o, ended, clock_now() - began, source.max_output_tokens ?? scripts_in(s).most_tokens)?
+    } catch {
+        ToolFailed { message } => fail ToolFailed { message }
+        std.sys.IoError { kind, path } => fail ToolFailed { message: "the script could not run: $kind: $path" }
+        std.Malformed { .. } | Newer { .. } => fail ToolFailed { message: "the chat's log can't be read" }
+    }
+}
+
+/// The calls of a script that have no result, as the log has them now.
+priv fn left(s: Settings, o: Open) -> Vec<Open> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
+    for one in open_calls(read(s.log())?) { if one.call.id == o.call.id { return one.inner.clone() } }
+    []
+}
+
+/// The script's end as the model reads it, with its pictures and a long output in files.
+priv fn said_by(s: Settings, o: Open, end: codemode.End, ms: i64, most: u64) -> Event needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let images: Vec<str> = []
+    let words: Vec<str> = []
+    let known: Vec<str> = []
+    for i in end.output {
+        if i.kind != "image" || known.contains(i.text) { continue }
+        known.push(i.text.clone())
+        // A picture that can't be kept takes nothing away from what the script did.
+        match (try ai.keep_picture(s.files, "script", ai.Block { kind: "image", mime: i.mime.clone(), text: i.text.clone() })) {
+            .Ok(file) => {
+                words.push("[Picture saved to ${s.files}/images/$file (${i.mime}, ${i.text.len() * 3 / 4} bytes)]")
+                images.push(file.clone())
+            }
+            .Err(ai.CallFailed { message }) => words.push("[Picture (${i.mime}) could not be saved: $message]")
+        }
+    }
+    let r = codemode.report(end, ms, if most > MOST_ASKED { MOST_ASKED } else { most }, { _, n => words[n - 1].clone() })
+    let text = r.text.clone()
+    if !r.all.is_empty() {
+        let file = "${scripts_dir(s)}/${o.key}.txt"
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(r.all))?
+        text = text.replace(codemode.HERE, "$file${if s.on.is_empty() { "" } else { ", with at_roam: true" }}")
+    }
+    Event { kind: "result", text, failed: !end.kind.is_empty(), images }
+}
+
+priv fn Script.close(move x: Script) needs { std.sys.Process } {
+    let Script { run, hands, .. } = move x
+    hands.close()
+    std.Vec.drain_with(move run) { move r => codemode.Run.close(move r) }
+}
+
+/// `go`, with one way to fail.
+priv fn Script.go_on(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    try { x.go(s)? } catch {
+        std.sys.IoError { kind, path } => fail ToolFailed { message: "the script could not go on: $kind: $path" }
+        std.Malformed { .. } | Newer { .. } => fail ToolFailed { message: "the chat's log can't be read" }
+    }
+}
+
+/// Works until the script ends, or until all it waits for waits itself. Then there is no end.
+priv fn Script.go(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Newer } {
+    // Whether the script computes nothing until a call is answered, and when it was looked last whether a call that waits can go on.
+    let idle = false
+    let looked: i64 = 0
+    loop {
+        while !x.queue.is_empty() {
+            if !x.hands.take(x.queue[0])? { break }
+            let _ = try x.queue.remove(0)
+        }
+        for d in x.hands.done(if idle { 1_000 } else { 0 }) { x.answered(s, d.0, d.1.clone())? }
+        match x.run[0].next(if x.hands.busy() == 0 { 1_000 } else { 5 })? {
+            .Call(c) => {
+                idle = false
+                x.called(s, c)?
+            }
+            .Quiet => idle = false
+            .Ended(end) => return .Some(end.clone())
+            .Waiting => {
+                idle = true
+                let still = x.queue.is_empty() && x.hands.busy() == 0
+                if !x.parked.is_empty() && (still || clock_now() - looked >= 1_000) {
+                    looked = clock_now()
+                    x.wake(s)?
+                    if still && x.queue.is_empty() { return .None }
+                }
+            }
+        }
+    }
+}
+
+/// The script calls something.
+priv fn Script.called(mut x: Script, s: Settings, c: codemode.Call) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if c.global {
+        let answer = match (try codemode.lookup(x.catalog, c.name, c.args)) {
+            .Ok(text) => codemode.Answer { id: c.id, text }
+            .Err(codemode.BadLookup { message }) => codemode.Answer { id: c.id, failed: true, text: message.clone() }
+        }
+        x.run[0].answer(answer)?
+        return
+    }
+    let id = "${x.call.call.id}/c${c.id}"
+    let call = ai.Block { kind: "call", id: id.clone(), name: c.name.clone(), input: if c.args.is_empty() { "{}" } else { c.args.clone() } }
+    // One that an earlier agent had already. The log has only a short form of what it got.
+    for old in x.call.inner { if old.call.id == id {
+        let o = old.clone()
+        o.call = call.clone()
+        if !o.running { x.parked.push(o) } else if (x.added.find(c.name).map({ move t => t.safe }) ?? false) { x.queue.push(o) } else {
+            x.answered(s, o, Event { kind: "result", text: CUT_OFF, failed: true })?
+        }
+        return
+    } }
+    append(s.log(), Event { kind: "call", call_id: id, tool: c.name.clone(), of: x.call.call.id.clone(), blocks: [ai.Block { input: short_input(call.input), ..call.clone() }] })?
+    x.queue.push(Open { call, of: x.call.call.id.clone() })
+}
+
+/// A call is done, or it waits.
+priv fn Script.answered(mut x: Script, s: Settings, o: Open, move e: Event) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    e.call_id = o.call.id.clone()
+    e.tool = o.call.name.clone()
+    e.of = x.call.call.id.clone()
+    if e.waits.is_some() {
+        append(s.log(), e)?
+        x.parked.push(o.clone())
+        return
+    }
+    // The journal comes first. If only it has the answer, nothing runs again.
+    let own = x.call.call.id.len() + 2
+    x.run[0].answer(answer_for(std.num.parse_u64(o.call.id[own..o.call.id.len()]) ?? 0, x.added.find(o.call.name), e))?
+    e.text = short(e.text, KEPT_OF_CALL)
+    if e.data is .Some(data) { if data.encode().len() > KEPT_OF_CALL { e.data = .None } }
+    append(s.log(), e)?
+}
+
+/// Lets those of the waiting calls go on that can.
+priv fn Script.wake(mut x: Script, s: Settings) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
+    let events = read(s.log())?
+    let now = left(s, x.call)?
+    let still: Vec<Open> = []
+    for p in x.parked {
+        let why: Option<Open> = Option.None
+        for c in now { if c.call.id == p.call.id { if woken(c, events, clock_now()) is .Some(w) { why = .Some(Open { wake: w.0.clone(), value: w.1.clone(), ..c.clone() }) } } }
+        if why is .Some(o) {
+            append(s.log(), Event { kind: "call", call_id: o.call.id.clone(), tool: o.call.name.clone(), of: x.call.call.id.clone(), wake: o.wake.clone(), text: if o.wake == "signal" { o.value.clone() } else { "" } })?
+            let next = o.clone()
+            next.call = p.call.clone()
+            x.queue.push(next)
+        } else { still.push(p.clone()) }
+    }
+    x.parked = still
+}
+
+test "what a script gets of a call" {
+    let plain = Tool { name: "read", words: "", takes: "{}" }
+    let shaped = Tool { answers: std.json.Value.parse("{\"type\":\"object\"}")?, ..plain.clone() }
+    let failed = Event { kind: "result", text: "no", failed: true, data: .Some(std.json.Value.parse("{\"code\":3}")?) }
+    assert answer_for(1, .Some(shaped.clone()), failed).text == "{\"code\":3}" && !answer_for(1, .Some(shaped.clone()), failed).failed
+    assert answer_for(1, .Some(plain.clone()), failed).failed && answer_for(1, .Some(plain), Event { kind: "result", text: "a\"" }).text == "\"a\\\"\""
+    // A plugin that changed the words took the data away.
+    assert answer_for(1, .Some(shaped), Event { kind: "result", text: "b" }).text == "\"b\""
+}
+
+test "the log keeps a long call short, and it can still be read" {
+    let long = short_input("{\"path\":\"a\",\"content\":${std.json.encode("é".repeat(9_000))},\"n\":[1,2]}")
+    let v = std.json.Value.parse(long)?
+    assert long.len() < 1_100 && v.get("path")?.as_str() == .Some("a") && v.get("n")?.len() == 2 && (v.get("content")?.as_str() ?? "").ends_with("é…")
+}

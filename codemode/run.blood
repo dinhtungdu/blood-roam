@@ -40,11 +40,8 @@ pub struct Run {
     journal: str
     store: str
     start: Start
-    /// One while the script runs, and then none.
-    program: Vec<std.sys.IoChild> = []
-    /// What the program wrote and we haven't read, and up to where it has no end of a line.
-    got: std.bytes.Bytes
-    seen: u64 = 0
+    /// The program that runs it, while it does.
+    program: Vec<Talk> = []
     engine: str = ""
     /// The calls and answers of the runs before this one.
     before: Map<u64, Made>
@@ -90,7 +87,7 @@ priv fn keep(path: str, folder: str, writes: [Kept]) needs { std.sys.Fs } fails 
 pub fn open(program: str, folder: str, name: str, s: Script) -> Run needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     let time = now()
     let r = Run {
-        journal: "$folder/$name.jsonl", store: "$folder/store.json", got: std.bytes.Bytes.new(), before: Map.new(), began: Map.new()
+        journal: "$folder/$name.jsonl", store: "$folder/store.json", before: Map.new(), began: Map.new()
         start: Start { version: VERSION, code: s.code.clone(), tools: s.tools.clone(), globals: s.globals.clone(), pending: s.pending.clone(), store: [], started: time, seed: 0, deadline: if s.timeout_ms == 0 { 0 } else { time + s.timeout_ms.to_i64() } }
     }
     if (try r.begin(program, folder, name)) is .Err(e) {
@@ -142,20 +139,20 @@ priv fn Run.begin(mut r: Run, program: str, folder: str, name: str) needs { std.
             return
         }
     }
-    let cmd = std.sys.command(program)
-    for a in ["$HEAP", "$STACK", "${r.start.seed}", "${r.start.started}"] { std.sys.arg(mut cmd, a) }
     let none: Vec<str> = []
-    cmd.env = .Some(none)
-    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(cmd, how) catch {
+    let t = talk([program.clone(), "$HEAP", "$STACK", "${r.start.seed}", "${r.start.started}"], .Some(none)) catch {
         std.sys.IoError { .. } => {
             r.finish(End { kind: "sandbox", message: "The program that runs scripts could not be started." })?
             return
         }
     }
-    r.program.push(child)
-    r.tell("${std.json.encode(r.start)}\n")
+    r.program.push(t)
+    r.tell(std.json.encode(r.start))
 }
+
+/// When it started, and when it has to be done, 0 for never. Both in milliseconds.
+pub fn Run.started(r: Run) -> i64 { r.start.started }
+pub fn Run.deadline(r: Run) -> i64 { r.start.deadline }
 
 priv fn late(r: Run) -> End { End { kind: "timeout", message: "It ran longer than its ${r.start.deadline - r.start.started} ms." } }
 
@@ -173,19 +170,16 @@ priv fn Run.mark(mut r: Run, a: Answer) {
     }
 }
 
-/// Writes to the program. When it is gone already, reading what it left says why.
-priv fn Run.tell(mut r: Run, line: str) {
-    if !r.program.is_empty() { let _ = try r.program[0].write_all(std.bytes.of_str(line)) }
-}
+priv fn Run.tell(mut r: Run, line: str) { if !r.program.is_empty() { r.program[0].tell(line) } }
 
 /// Lets go of the run. A script that hasn't ended goes on the next time it is opened, which is also how it can wait for days.
 pub fn Run.close(move r: Run) needs { std.sys.Process } {
     let Run { program, .. } = move r
-    std.Vec.drain_with(move program) { move child => std.sys.IoChild.abort(move child) }
+    std.Vec.drain_with(move program) { move t => t.close() }
 }
 
 priv fn Run.stop(mut r: Run) needs { std.sys.Process } {
-    if (try r.program.pop()).ok() is .Some(child) { std.sys.IoChild.abort(move child) }
+    if (try r.program.pop()).ok() is .Some(t) { Talk.close(move t) }
 }
 
 /// Ends the script for good, because a person stopped it.
@@ -223,7 +217,7 @@ pub fn Run.answer(mut r: Run, a: Answer) needs { std.sys.Clock, std.sys.Fs } fai
 priv fn Run.give(mut r: Run, a: Answer) {
     r.waits = false
     r.given += 1
-    r.tell("${std.json.encode(a)}\n")
+    r.tell(std.json.encode(a))
 }
 
 /// Lets the agent run a call. One that is new is written down first.
@@ -292,20 +286,6 @@ priv fn Run.replay(mut r: Run, issued: u64) needs { std.sys.Clock, std.sys.Fs, s
     for c in move held { r.release(move c)? }
 }
 
-/// The next whole line of the program, if there is one.
-priv fn Run.line(mut r: Run) -> Option<str> {
-    while r.seen < r.got.len() {
-        if r.got.view_of()[r.seen] == '\n' {
-            let out = std.text.from_utf8_lossy(r.got.view_of()[..r.seen])
-            r.got.consume(r.seen + 1)
-            r.seen = 0
-            return .Some(out)
-        }
-        r.seen += 1
-    }
-    .None
-}
-
 /// What happens next. It waits at most `wait_ms` for a script that computes.
 pub fn Run.next(mut r: Run, wait_ms: u64) -> Next needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let until = now() + wait_ms.to_i64()
@@ -316,7 +296,7 @@ pub fn Run.next(mut r: Run, wait_ms: u64) -> Next needs { std.sys.Clock, std.sys
             let _ = try r.ready.remove(0)
             return .Call(c)
         }
-        let line = r.line()
+        let line: Option<str> = if r.program.is_empty() { .None } else { r.program[0].line() }
         if line is .Some(text) {
             r.hear(std.json.decode<Said>(text) ?? Said { kind: "crash", text: "It wrote something that can't be read." })?
             continue
@@ -339,11 +319,6 @@ priv fn Run.read(mut r: Run, ms: u64) needs { std.sys.Fs, std.sys.Process } fail
         r.finish(End { kind: "sandbox", message: "The program that runs scripts is gone." })?
         return
     }
-    let n = r.program[0].read_stdout_within(mut r.got, ms * 1_000_000 + 1) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => return
-        std.sys.IoError { .. } => 0
-    }
-    if n > 0 { return }
-    let how = match (try r.program[0].wait_within(1_000_000_000)) { .Ok(.Some(.Signal { number })) => "signal $number", .Ok(.Some(.Code { code })) => "code $code", _ => "no reason given" }
-    r.finish(End { kind: "sandbox", message: "The program that runs scripts broke down ($how)." })?
+    let gone = r.program[0].hear(ms)
+    if !gone.is_empty() { r.finish(End { kind: "sandbox", message: "The program that runs scripts broke down ($gone)." })? }
 }

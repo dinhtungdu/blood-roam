@@ -160,6 +160,8 @@ fn is_calm(kind: str) -> bool { kind == "thinking" || kind == "tool" || kind == 
 
 /// A row in a box of its own, by which the page keeps the reader's place. Two quiet ones stand closer together.
 fn row(r: Row, open: bool) -> str {
+    // At the level where each step stands alone, a script's calls stand under it.
+    let inner = r.kind == "item" && !r.items[0].of.is_empty()
     let calm = r.kind == "run" || r.kind == "work" || r.kind == "line" || r.kind == "updates" || r.kind == "result" && !r.items[0].pictures || r.kind == "item" && is_calm(r.items[0].kind)
     let html = match r.kind {
         "run" => run(r, open)
@@ -170,7 +172,7 @@ fn row(r: Row, open: bool) -> str {
         "ask" => if r.items[0].asks { roam.slot_from("chat.ask", r.key, "item/${r.key}") } else { roam.slot_from("chat.tool.${r.items[0].tool} chat.ask", r.key, "item/${r.key}") }
         _ => slot_of(r.items[0])
     }
-    "<div class=\"turn${if calm { " calm" } else { "" }}\" key=\"${r.kind} ${r.key}\">$html</div>"
+    "<div class=\"turn${if calm { " calm" } else { "" }}${if inner { " of" } else { "" }}\" key=\"${r.kind} ${r.key}\">$html</div>"
 }
 
 /// The sign of a working agent: three by three of Pi's pixels, lit in turn.
@@ -201,7 +203,7 @@ fn inside(r: Row) -> str {
         return roam.slot_from(if i.kind == "tool" { "chat.tool.${i.tool} chat.only" } else { "chat.only" }, i.key, "item/${i.key}")
     }
     let out = "<div class=\"inside\">"
-    for i in r.items { out.push(slot_of(i)) }
+    for i in r.items { out.push(if i.of.is_empty() { slot_of(i) } else { "<div class=\"of\" key=\"${i.key}\">${slot_of(i)}</div>" }) }
     "$out</div>"
 }
 
@@ -284,12 +286,14 @@ fn tool(item: roam.Item, now: Item) -> str {
 
 /// What a call was asked and what came of it. `alone` has no line over it that says what it was about.
 fn step(item: roam.Item, now: Item, alone: bool) -> str {
-    let asked = if item.tool == "bash" { field(item.input, "command") } else if item.tool == "read" { field(item.input, "path") } else { fields(item.input) }
+    let script = item.tool == "codemode"
+    let asked = if script { field(item.input, "code").trim().clone() } else if item.tool == "bash" { field(item.input, "command") } else if item.tool == "read" { field(item.input, "path") } else { fields(item.input) }
     // What fits its line is said there already.
-    if !alone && asked.len() <= 60 && !asked.contains("\n") { asked = "" }
-    let shown = first_of(item.text, item.failed)
-    let answer = if !item.waits.is_empty() { "<p class=\"note\">Waiting ${roam.safe(item.waits)}</p>" } else if item.live { "<p class=\"note\">Running</p>" } else if item.text.trim().is_empty() { "<p class=\"note\">No output</p>" } else {
-        "<pre${if item.failed { " class=\"bad\"" } else { "" }}>${roam.safe(if now.all { item.text.trim() } else { shown.text })}</pre>${if shown.all <= FIRST { "" } else { "<button class=\"quiet more\" on-click=\"all\">${if now.all { "Show less" } else { "Show all ${shown.all} lines" }}</button>" }}"
+    if !alone && !script && asked.len() <= 60 && !asked.contains("\n") { asked = "" }
+    let text = if script { output_of(item.text).trim().clone() } else { item.text.trim().clone() }
+    let shown = first_of(text, item.failed)
+    let answer = if !item.waits.is_empty() { "<p class=\"note\">Waiting ${roam.safe(item.waits)}</p>" } else if item.live { "<p class=\"note\">Running</p>" } else if text.is_empty() { "<p class=\"note\">No output</p>" } else {
+        "<pre${if item.failed { " class=\"bad\"" } else { "" }}>${roam.safe(if now.all { text } else { shown.text })}</pre>${if shown.all <= FIRST { "" } else { "<button class=\"quiet more\" on-click=\"all\">${if now.all { "Show less" } else { "Show all ${shown.all} lines" }}</button>" }}"
     }
     "<div class=\"step\">${if asked.is_empty() { "" } else { "<pre class=\"asked\">${roam.safe(asked)}</pre>" }}$answer${if item.tool == "read" { pictures(item, now) } else { "" }}</div>"
 }

@@ -65,4 +65,18 @@ comes news '{"text":"pie","color":"","sold":false}]}' "and the older plugin goes
 bin/plugin new acme.to-do 2> /dev/null; want "$(put acme.to-do)" "is live" "the starter under such a name"
 ask acme.to-do press > /dev/null; want "$(ask acme.to-do look)" '"count":1' "and it works"
 want "$(bin/plugin new Acme 2>&1 || true)$(bin/plugin new roam 2>&1 || true)" "with dashes and dots" "a name that can't be"
+
+# A plugin that was made with the first version of Roam's libraries still builds with those, and works. They are in the last commit that changed 1.json.
+[ "$(sed -n 's/^pub const VERSION: u64 = //p' roam/contract.blood)" -gt 1 ] || { echo "contract: ok"; exit 0; }
+first=$(git log -1 --format=%H -- roam/contract/1.json 2> /dev/null || true)
+git archive "$first" roam host ai starter > "$work/first.tar" 2> /dev/null || { echo "contract: ok, but a plugin made for version 1 was not tried, because the history isn't here"; exit 0; }
+mkdir -p "$work/data/libraries/1" "$work/data/plugins/old"; tar -xf "$work/first.tar" -C "$work/data/libraries/1"
+mv "$work/data/libraries/1/starter/"* "$work/data/plugins/old/"; rmdir "$work/data/libraries/1/starter"
+for side in page server; do mv "$work/data/plugins/old/$side/starter.blood" "$work/data/plugins/old/$side/old.blood"; done
+for f in "$work/data/plugins/old/"*/*.blood; do change "$f" 's/starter/old/g'; done
+echo 1 > "$work/data/plugins/old/roam"
+said=$(put old); want "$said" "is live" "one made for version 1"; want "$said" "made for version 1 of Roam's libraries" "and built with those"
+want "$(jq -r .roam "$work/data/run/old.sock.about")" 1 "its program says so"; ask old press > /dev/null
+want "$(ask old look)$(page old/press)" '{"count":1}{"count":2} 200' "it works by command and from the page"
+want "$(curl -s -b "roam=$(cat "$work/data/token")" http://127.0.0.1:$port/api/page)" '"name":"old"' "and the page has it"
 echo "contract: ok"

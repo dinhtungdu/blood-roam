@@ -1,0 +1,96 @@
+/// How a script ended, as the model reads it: Pi's `packages/durable/src/codemode/output.ts`. First whether it worked and how long it took, then what it
+/// showed, its `console` lines in one block, what it returned, and for a failure the error with the calls that were made.
+///
+/// What is longer than the script's limit keeps its beginning and its end, and all of it is in a file.
+namespace codemode
+
+/// How many tokens of its output a script gets when it says nothing else.
+pub const MOST_TOKENS: u64 = 10_000
+const LETTERS_A_TOKEN: u64 = 4
+
+/// What the model gets. `images` are the pictures the script showed, each once. When something was cut, `all` is the whole text, and `text` has `HERE` where the
+/// name of its file goes.
+pub struct Report { pub text: str, pub images: Vec<Item> = [], pub all: str = "" }
+
+pub const HERE: str = "\u{1}file\u{1}"
+
+/// `ms` is how long it took, from its start and with all its waiting. `named` says a picture in words, by its number from 1.
+pub fn report(end: End, ms: i64, most_tokens: u64, named: (Item, u64) -> str) -> Report {
+    let out = Report { text: "" }
+    let shown = end.output.clone()
+    // `text()` gives texts as they are and the rest as JSON, and so does the end.
+    if end.kind.is_empty() && !end.value.is_empty() { shown.push(Item { kind: "text", text: std.json.decode<str>(end.value) ?? end.value.clone() }) }
+    let total: u64 = 0
+    for i in shown { if i.kind == "text" { total += 1 } }
+    let texts: Vec<str> = []
+    let console: Vec<str> = []
+    let at: u64 = 0
+    for i in shown {
+        match i.kind {
+            "console" => console.push(i.text.clone())
+            "image" => {
+                let known = false
+                for one in out.images { if one.text == i.text { known = true } }
+                if !known { out.images.push(i.clone()) }
+            }
+            _ => {
+                at += 1
+                texts.push(if total > 1 { "==> text $at/$total <==\n${i.text}" } else { i.text.clone() })
+            }
+        }
+    }
+    if !console.is_empty() { texts.push("<console_output>\n${std.text.join(console, "\n")}\n</console_output>") }
+    if !end.kind.is_empty() { texts.push("Script error:\n${why(end)}") }
+    let text = lines_of(texts)
+    let most = most_tokens * LETTERS_A_TOKEN
+    if text.len() > most {
+        let head = text[0..text.floor_char_boundary(most / 2)].clone()
+        let tail = text[text.floor_char_boundary(text.len() - (most - most / 2))..text.len()].clone()
+        let gone = text.len() - head.len() - tail.len()
+        out.all = text.clone()
+        text = "Warning: truncated output (original token count: ${tokens(text.len())})\nTotal output lines: ${text.lines().len()}\n\n$head…${tokens(gone)} tokens truncated…$tail\n\n[Full output: $HERE]"
+    }
+    let pictures: Vec<str> = []
+    for i in 0..out.images.len() { pictures.push(named(out.images[i], i + 1)) }
+    if !pictures.is_empty() { text = lines_of([text, std.text.join(pictures, "\n")]) }
+    out.text = "${if end.kind.is_empty() { "Script completed" } else { "Script failed" }}\nWall time ${ms / 1000}.${ms % 1000 / 100} seconds\nOutput:\n$text"
+    out
+}
+
+priv fn tokens(letters: u64) -> u64 { (letters + LETTERS_A_TOKEN - 1) / LETTERS_A_TOKEN }
+
+/// Each on lines of its own.
+priv fn lines_of(texts: [str]) -> str {
+    let out = ""
+    for t in texts {
+        if t.is_empty() { continue }
+        if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+        out.push(t)
+    }
+    out
+}
+
+priv fn why(end: End) -> str {
+    let head = match end.kind {
+        "script" => if !end.stack.is_empty() { end.stack.clone() } else { "${if end.name.is_empty() { "Error" } else { end.name.clone() }}: ${end.message}" }
+        "timeout" => "Script timed out: ${end.message}"
+        "aborted" => "Script aborted: ${end.message}"
+        _ => "Script sandbox failed: ${end.message}"
+    }
+    let made: Vec<str> = []
+    for c in end.calls { if !c.global { made.push("${c.name} (${c.status})") } }
+    "$head\n\n${if made.is_empty() { "No tool calls were made." } else { "Tool calls made before the failure (they are not undone): ${std.text.join(made, ", ")}" }}"
+}
+
+test "what the model reads of a script" {
+    let named = Item { kind: "image", text: "QQ==", mime: "image/png" }
+    let end = End { value: "\"four\"", output: [Item { kind: "text", text: "one" }, Item { kind: "console", text: "c" }, named.clone(), Item { kind: "text", text: "two\n" }, named] }
+    let got = report(end, 1290, MOST_TOKENS, { i, n => "[picture $n ${i.mime}]" })
+    assert got.text == "Script completed\nWall time 1.2 seconds\nOutput:\n==> text 1/3 <==\none\n==> text 2/3 <==\ntwo\n==> text 3/3 <==\nfour\n<console_output>\nc\n</console_output>\n[picture 1 image/png]"
+    assert got.images.len() == 1 && got.all.is_empty()
+    let failed = End { kind: "script", stack: "Error: no\n    at x", calls: [Made { id: 1, name: "bash", status: "ok" }, Made { id: 2, name: "api", global: true }, Made { id: 3, name: "read", status: "cancelled" }] }
+    assert report(failed, 0, MOST_TOKENS, { _, _ => "" }).text.ends_with("Script error:\nError: no\n    at x\n\nTool calls made before the failure (they are not undone): bash (ok), read (cancelled)")
+    assert report(End { kind: "timeout", message: "too long." }, 0, MOST_TOKENS, { _, _ => "" }).text.ends_with("Script timed out: too long.\n\nNo tool calls were made.")
+    let long = report(End { value: std.json.encode("é".repeat(100)) }, 0, 10, { _, _ => "" })
+    assert long.text.contains("éé…40 tokens truncated…é") && long.text.ends_with("[Full output: $HERE]") && long.all == "é".repeat(100)
+}

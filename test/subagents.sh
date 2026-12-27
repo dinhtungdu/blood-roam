@@ -20,7 +20,8 @@ tell() { me -X POST -d "$(jq -nc --arg text "$2" '{$text}')" $url/api/sessions/$
 log() { me $url/api/sessions/${1:-$id}/log/0; }
 at_rest() { [ ! -e "$work/data/sessions/$id/$1/working" ]; }
 rest() { soon 90 at_rest ${1:-1}; at_rest ${1:-1} || { echo "FAIL: conversation ${1:-1} still works"; log $id.${1:-1} | tail -3; exit 1; }; }
-results() { log ${1:-$id} | jq -r 'select(.kind=="result").text'; }
+# What the tools answered, also those that a script called for the model.
+results() { log ${1:-$id} | jq -r 'select(.kind=="result" and .tool!="codemode").text'; }
 last() { results ${1:-$id} | tail -1; }
 # run TOOL INPUT is what the stand-in model reads as a call of one of our tools.
 run() { jq -nc --arg name "subagents__$1" --argjson input "$2" '"RUN " + ({$name, $input} | tojson)' | jq -r .; }
@@ -32,10 +33,12 @@ number() { others | jq -r --arg name "$1" 'select(.name==$name and .archived==0)
 # What the model was asked last, in one conversation.
 asked() { cat "$work/data/sessions/$id/$1/request.json"; }
 tools_of() { asked $1 | jq -r '[.tools[]?.name] | join(" ")'; }
+# All that one can call, also from a script.
+callable() { asked $1 > /dev/null; tell $id.$1 'RUN {"name":"codemode","input":{"code":"return ALL_TOOLS.map((t) => t.name).join(\" \")"}}'; rest $1; log $id.$1 | jq -rs '[.[] | select(.kind=="result" and .tool=="codemode")] | last.text'; }
 reports() { log | jq -r 'select(.by.kind=="subagent") | .by.name + ": " + .text'; }
 
 say 'Say hi'; rest
-want "$(tools_of 1)" "subagents__spawn" "the main agent can start some"
+want "$(callable 1)" "subagents__spawn" "the main agent can start some"
 
 # Two at once. Both answer while the main agent is still at its own work.
 say "$(spawn one "$(bash_task 'sleep 1; echo first')")
@@ -48,18 +51,18 @@ want "$(last)" '"name":"two","conversation":"'$id'.3"' "a call answers at once"
 want "$(last)" '"tools":["read","write","edit","bash","wait",' "with the tools it got"
 rest
 want "$(reports)" "one: Done" "the first reports"; want "$(reports)" "two: Done" "and the second"
-want "$(log | jq -r 'select(.kind=="done").kind' | lines)" 2 "both in the middle of one turn"
+want "$(log | jq -r 'select(.kind=="done").kind' | lines)" 3 "both in the middle of one turn"
 want "$(asked 1)" '<sender kind=\"subagent\" conversation=\"'$id'.2\" name=\"one\"/>' "with who it is from"
 want "$(asked 2)" '<sender kind=\"conversation\" conversation=\"'$id'.1\" name=\"main\"/>' "and it knows who gave it the task"
 want "$(asked 2)" "You are the subagent one" "and what it is"
 want "$(others | jq -c 'select(.name=="one") | [.state, .since > 0, .touched > .since, .model]')" '["",true,true,"anthropic/test"]' "what lists show of it"
 
 # A subagent can't start others: not as a tool, and not from its shell.
-want "$(tools_of 2)" "subagents__send" "a subagent can write"
-[[ $(tools_of 2) != *subagents__spawn* && $(tools_of 2) != *subagents__stop* ]] || { echo "FAIL: a subagent got the main agent's tools"; exit 1; }
+can=$(callable 2); want "$can" "subagents__send" "a subagent can write"
+[[ $can != *subagents__spawn* && $can != *subagents__stop* ]] || { echo "FAIL: a subagent got the main agent's tools"; exit 1; }
 tell $id.2 "$(spawn three x)
 $(bash_task "plugin ask subagents spawn '{\"name\":\"three\",\"task\":\"x\"}'")"; rest 2
-want "$(results $id.2)" "there is no tool subagents__spawn" "a subagent that calls it anyway"
+want "$(log $id.2)" "there is no tool subagents__spawn" "a subagent that calls it anyway"
 want "$(results $id.2)" "Only the main agent of a chat can use spawn" "and in its shell"
 want "$(reports | lines)" 2 "what a person says to one is answered to them alone"
 
@@ -87,7 +90,7 @@ $(spawn none "$(bash_task 'echo no')" '{"wait":true,"tools":[]}')
 $(spawn wrong x '{"tools":["reed"]}')
 $(spawn one x)
 $(spawn main x)"; rest
-want "$(tools_of "$(number reader)")" "read subagents__send subagents__answer subagents__list" "one tool, and those to talk with"
+want "$(tools_of "$(number reader)")" "read codemode" "one tool, and scripts"; want "$(callable "$(number reader)")" "read subagents__send subagents__answer subagents__list" "one tool, and those to talk with"
 want "$(asked "$(number none)" | jq -c '.tools // []')" "[]" "none at all"
 want "$(results $id.$(number reader))$(results $id.$(number none))" "there is no tool bashthere is no tool bash" "the others are refused"
 got=$(results | tail -5); want "$got" "There is no tool reed to give" "a tool that isn't there"; want "$got" "There is a one already" "a name that is taken"; want "$got" "main is the main agent's" "and the main agent's name"

@@ -60,10 +60,10 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
             calls = e.blocks.clone()
             add_inputs(events, mut sent, e.seen, mut out)
             out.push(ai.Message { role: "assistant", blocks: e.blocks.clone(), api: e.api.clone(), provider: e.provider.clone(), model: e.model.clone(), stop: e.stop.clone() })
-        } else if e.kind == "result" {
+        } else if e.kind == "result" && e.of.is_empty() {
             let blocks: Vec<ai.Block> = [ai.text_block(e.text)]
-            // The model sees what it asked to read. Pictures it made are only named, because seeing them costs tokens too.
-            if e.tool == "read" { for file in e.images { if (try ai.picture("$dir/images/$file")) is .Ok(.Some(b)) { blocks.push(b.clone()) } } }
+            // The model sees what it asked to read, or what its script showed it. Pictures it made are only named, because seeing them costs tokens too.
+            if e.tool == "read" || e.tool == codemode.NAME { for file in e.images { if (try ai.picture("$dir/images/$file")) is .Ok(.Some(b)) { blocks.push(b.clone()) } } }
             out.push(ai.Message { role: "result", call_id: e.call_id.clone(), tool: e.tool.clone(), failed: e.failed, blocks })
             // One that waited can be done after a later one, but the model wants them in the order of its calls.
             let at = out.len() - 1

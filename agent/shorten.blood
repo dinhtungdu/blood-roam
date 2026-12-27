@@ -34,10 +34,10 @@ priv fn at_most_a_quarter(tokens: u64, window: u64) -> u64 { if window > 0 && wi
 
 /// A rough count, as in `ai.Ask.tokens`.
 priv fn tokens_of(e: Event) -> u64 {
-    if !is_input(e) && e.kind != "given" && e.kind != "assistant" && e.kind != "result" { return 0 }
+    if !e.of.is_empty() || !is_input(e) && e.kind != "given" && e.kind != "assistant" && e.kind != "result" { return 0 }
     let bytes = e.text.len()
     for b in e.blocks { bytes += b.text.len() + b.input.len() + b.name.len() }
-    if e.tool == "read" { bytes += e.images.len() * 4800 }
+    if e.tool == "read" || e.tool == codemode.NAME { bytes += e.images.len() * 4800 }
     bytes / 4
 }
 
