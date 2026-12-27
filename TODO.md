@@ -6,7 +6,7 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Speed and an idle server**, **tools from MCP servers** and **boards**, each on a branch of its own. Versions 1 to 4 of what plugins get are in use and frozen. New additions go in version 5
+- [ ] **Speed and an idle server** and **tools from MCP servers**, each on a branch of its own. Versions 1 to 4 of what plugins get are in use and frozen. New additions go in version 5
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
