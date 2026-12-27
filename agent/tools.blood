@@ -27,7 +27,7 @@ priv fn read_file(at: Spot, path: str) -> str needs { std.sys.Fs, std.sys.Proces
         if at.on is .Some(c) { return std.bytes.to_str(host.read_there(at.root, c, path)?.view_of())?.clone() }
         std.sys.Fs.read_text(path)?
     } catch {
-        std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" }
+        std.sys.IoError { kind, .. } => fail ToolFailed { message: "could not read $path: $kind" }
         std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
         host.Refused { message } => fail ToolFailed { message }
     }
@@ -38,7 +38,7 @@ priv fn write_file(at: Spot, path: str, text: str) needs { std.sys.Fs, std.sys.P
         if at.on is .Some(c) { return host.write_there(at.root, c, path, std.bytes.of_str(text))? }
         std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
     } catch {
-        std.sys.IoError { .. } => fail ToolFailed { message: "could not write $path" }
+        std.sys.IoError { kind, .. } => fail ToolFailed { message: "could not write $path: $kind" }
         host.Refused { message } => fail ToolFailed { message }
     }
 }
@@ -98,6 +98,11 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
         // One that answers with a shape gives data, and the model reads its JSON.
         return Event { kind: "result", text: tail(text), data: if added.typed.contains(name) { (try std.json.Value.parse(text)).ok() } else { .None } }
     }
+    if name.contains("__") {
+        let from = name.split("__").get_cloned(0) ?? ""
+        let why = plugin.why_not(ai.data_dir(), s.home, from)
+        fail ToolFailed { message: "there is no tool $name now: ${if why.is_empty() { "$from has no such method for you, or it isn't running" } else { why }}" }
+    }
     if name == "wait" {
         let a = std.json.decode<WaitArgs>(input) catch { std.json.Bad { .. } => fail ToolFailed { message: "wait needs seconds and a reason" } }
         return wait_tool(a, o)?
@@ -118,7 +123,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
         } catch {
             ai.CallFailed { message } => fail ToolFailed { message: message.replace(std.path.join(s.dir, "fetched"), path) }
             host.Refused { message } => fail ToolFailed { message }
-            std.sys.IoError { .. } => fail ToolFailed { message: "could not read $path" }
+            std.sys.IoError { kind, .. } => fail ToolFailed { message: "could not read $path: $kind" }
             std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
         }
     }

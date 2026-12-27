@@ -1,6 +1,7 @@
 """A stand-in for the Anthropic API and for OpenRouter's image and classifier APIs, for tests without a key.
 
 It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
+A line "THEN" starts the calls of its next answer. Like a real model, it can only call the tools it was given then.
 The first message with BUSY in it gets an "overloaded" error once.
 """
 import base64, json, struct, sys, time, zlib
@@ -49,12 +50,26 @@ class Model(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')
             return
+        last = body["messages"][-1]["content"][-1]
+        text = last.get("text", "")
+        # How often it answered since that message says which of its steps comes now.
+        step = 0
+        for m in reversed(body["messages"]):
+            step += m["role"] == "assistant"
+            if m["role"] == "user" and m["content"][-1]["type"] == "text":
+                steps = m["content"][-1]["text"].split("\nTHEN\n")
+                break
+        now = steps[step] if step < len(steps) else ""
+        calls = [json.loads(l[4:]) for l in now.splitlines() if l.startswith("RUN ")]
+        lacks = [c["name"] for c in calls if step and c["name"] not in [t["name"] for t in body["tools"]]]
+        if lacks:
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(json.dumps({"type": "error", "error": {"message": f"the model was not given {lacks}"}}).encode())
+            return
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        last = body["messages"][-1]["content"][-1]
-        text = last.get("text", "")
-        calls = [json.loads(l[4:]) for l in text.splitlines() if l.startswith("RUN ")]
         if text.startswith("<conversation>"):
             calls = []
         say = f"SUMMARY of {text.count('[User]')} messages, {text.count('[Earlier summary]')} earlier." if text.startswith("<conversation>") else "On it." if calls else ("Done: " + str(last.get("content", text))[-200:])

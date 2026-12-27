@@ -41,7 +41,6 @@ done
 # What a guest of one session must not do, as nothing outside it is there for them.
 for path in /api/keys /api/sign-in /api/sessions /api/broke /api/drawn /api/ask/files/list; do want "$(code kim POST $path '{}')" 404 "a guest at $path"; done
 want "$(code kim GET /api/raw/etc/passwd)$(code kim GET "/api/raw/etc/passwd?at=$one")" 404403 "a guest can't read files"
-want "$(as kim GET /api/plugins)" "[]" "a guest doesn't get the apps' keys"
 want "$(as kim POST /api/people/shared "{\"at\":\"$one\"}")" '"name":"Kim","role":"viewer"' "a guest sees who is here"
 lacks "$(as kim POST /api/people/shared "{\"at\":\"$one\"}")" '#' "but no links"
 

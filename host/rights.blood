@@ -40,9 +40,11 @@ pub fn let_through(root: str, about: roam.About, c: Call) needs { std.sys.Fs } f
     let m = roam.method_for(about, c.method, c.version) ?? return
     let least = if c.by.kind == "person" { m.people.clone() } else { m.agents.clone() }
     let at = place_of(m, c)
+    if at.is_empty() { fail No { code: "fit", message: "the input needs the field `at`: \"roam\", \"project/ID\" or a chat's id" } }
     let has = role_in(root, c.by, at)
-    if has == "none" { fail No { code: "none", message: "There is nothing here that you can see." } }
-    if least.is_empty() { fail No { code: "role", message: if c.by.kind == "agent" { "Agents can't use ${m.name}." } else { "Only agents and plugins use ${m.name}." } } }
+    // An agent has no role outside of its chat until someone gives it one, so it learns what to ask for. All of Roam is no secret.
+    if has == "none" && !(c.by.kind == "agent" && at == people.ROOT && !least.is_empty()) { fail No { code: "none", message: if c.by.kind == "agent" { "There is nothing there that the agents of this chat can see. A person can give them a role there under Share." } else { "There is nothing here that you can see." } } }
+    if least.is_empty() { fail No { code: "role", message: if c.by.kind == "agent" { "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } else { "Only agents and plugins use ${m.name}." } } }
     if roam.may(has, least) { return }
     fail No { code: "role", message: if c.by.kind == "agent" { "The agents of this chat need the role $least ${words_for(at)} for that. A person can give it to them under Share." } else { "Your role ${words_for(at)} doesn't allow that." } }
 }
@@ -60,7 +62,9 @@ fn entry_for(plugin: str, about: roam.About, c: Call) -> Option<roam.Method> fai
         let why = roam.mismatch(about, plugin, c.method, who, c.version, if m is .Some(one) { !one.refuse } else { c.version == about.version })
         if !why.is_empty() { fail No { code: "version", message: why } }
     }
-    let one = m ?? fail No { code: "fit", message: "there is no ${c.method}" }
+    let names: Vec<str> = []
+    for one in about.methods { if one.until == 0 { names.push(one.name.clone()) } }
+    let one = m ?? fail No { code: "fit", message: "there is no ${c.method}. The methods are: ${std.text.join(names, ", ")}" }
     let why = if one.takes.is_null() { "" } else { roam.misfit(one.takes, std.json.Value.parse(c.input) ?? fail No { code: "fit", message: "the input is not JSON" }) }
     if !why.is_empty() { fail No { code: "fit", message: "the input of ${one.name} doesn't fit: $why" } }
     .Some(one)
@@ -99,7 +103,7 @@ test "a method is only for those whose role is high enough where it counts" {
             }
             said.push(match asked { .Ok(_) => "ok", .Err(e) => e.code.clone() })
         }
-        assert std.text.join(said, " ") == "ok none ok none role fit ok none ok none ok ok ok ok fit none fit"
+        assert std.text.join(said, " ") == "ok none ok none role fit ok none ok role ok ok ok ok fit none fit"
         // An agent gets more only where a person gave it that.
         b.set_role("roam", "agent/$s", "admin")?
         b.set_role(s, "agent/$s", "viewer")?

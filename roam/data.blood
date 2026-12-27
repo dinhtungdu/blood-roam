@@ -1,7 +1,7 @@
 /// The page's own data, as parts get it with `data` and `from`.
 namespace roam
 
-/// "place": what the address asks for. `kind` is session, app, view, or empty for the start.
+/// "place": what the address asks for. `kind` is session, view, or empty for the start.
 @derive(std.Json, Shape)
 pub struct Place {
     pub kind: str = ""
@@ -79,10 +79,6 @@ pub struct Item {
     pub person: bool = false
     pub given: str = ""
 }
-
-/// "apps" is a list of these.
-@derive(std.Json, Shape)
-pub struct App { pub name: str, pub key: str, pub live: str }
 
 /// `input` and `output` are dollars per million tokens.
 @derive(std.Json, Shape)

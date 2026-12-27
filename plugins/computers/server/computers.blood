@@ -3,7 +3,7 @@
 namespace computers.server
 
 /// `known` says that a person trusted its host key, `shown` is that key's fingerprint, and `seen` one that waits for a yes.
-/// Someone who doesn't manage all of Roam only gets `id`, `name` and `at`.
+/// Someone who doesn't manage all of Roam only gets `id`, `name` and `at`, and so do agents, as in Pi.
 @derive(std.Json, roam.Shape)
 struct Listed { pub id: str, pub name: str, pub at: str, pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true, pub known: bool = false, pub shown: str = "", pub seen: str = "" }
 
@@ -13,6 +13,12 @@ struct All { pub computers: Vec<Listed> = [], pub key: str = "" }
 
 @derive(std.Json, roam.Shape)
 struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Which { pub id: str }
+
+@derive(std.Json, roam.Shape)
+struct Let { pub id: str, pub on: bool }
 
 const ROOT: str = "../.."
 
@@ -139,7 +145,7 @@ layer Computers: host.Plugin needs { host.Reach, std.sys.Process } fails { std.s
     let all: std.sync.Mutex<Vec<host.Computer>> = open_list()?
 
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, host.may(c, "roam", "admin"))?) }
+        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, c.by.kind != "agent" && host.may(c, "roam", "admin"))?) }
         let d = std.json.decode<Act>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
         if c.method == "test" {
             let one = find(all.with { mut a => a.clone() }, d.id)?
@@ -154,14 +160,19 @@ layer Computers: host.Plugin needs { host.Reach, std.sys.Process } fails { std.s
     fn work() -> Option<i64> { .None }
 }
 
+/// As in Pi, where an address and a sign-in are for people.
+const PERSON: str = "a person connects a computer, under Computers"
+
 fn about() -> roam.About {
     let out = roam.About { version: 1, methods: [
         // Whoever can make a chat picks one of these.
-        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer" }
-        roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam" }
-        roam.Method { name: "test", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam" }
+        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer", agents: "viewer", tool: "The other computers that chats can work on, and the place each is for." }
+        roam.Method { name: "agents", takes: roam.shape<Let>(), people: "admin", agents: "admin", at: "roam", tool: "Let agents work on a computer, or keep them off it.", safe: true }
+        roam.Method { name: "remove", takes: roam.shape<Which>(), people: "admin", agents: "admin", at: "roam", tool: "Take a computer out of Roam. Chats that work on it can't go on then." }
+        roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam", people_only: PERSON }
+        roam.Method { name: "test", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "admin", at: "roam", people_only: PERSON }
     ] }
-    for name in ["look", "trust", "agents", "remove"] { out.methods.push(roam.Method { name: name.clone(), takes: roam.shape<Act>(), people: "admin", at: "roam" }) }
+    for name in ["look", "trust"] { out.methods.push(roam.Method { name: name.clone(), takes: roam.shape<Act>(), people: "admin", at: "roam", people_only: "a person compares the computer's key with the one that the computer itself shows" }) }
     out
 }
 

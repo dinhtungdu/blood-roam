@@ -27,6 +27,13 @@ struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value 
 @derive(std.Json, roam.Shape)
 struct ComputerOf { pub session: str, pub agent: bool }
 
+@derive(std.Json, roam.Shape)
+struct ToWho { pub by: roam.Who }
+
+/// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
+@derive(std.Json, roam.Shape)
+pub struct Choice { pub model: str = "", pub level: str = "" }
+
 /// What the page's part of the contract takes, by name: `roam/say` and so on.
 @derive(std.Json, roam.Shape)
 struct ToStop { pub conversation: str }
@@ -61,6 +68,9 @@ pub fn core() -> roam.About {
         asks("conversations", text.clone(), roam.shape<Vec<Conversation>>())
         asks("conversation", text.clone(), roam.shape<Conversation>())
         asks("conversation-now", text.clone(), roam.shape<ConversationNow>())
+        asks("seen", roam.shape<ToWho>(), roam.shape<Reached>())
+        asks("choice", text.clone(), roam.shape<Choice>())
+        asks("choose", roam.shape<ToChoose>(), none.clone())
         asks("begin", roam.shape<Begin>(), text.clone())
         asks("say", roam.shape<Say>(), none.clone())
         asks("signal", roam.shape<Signal>(), none.clone())
@@ -73,7 +83,6 @@ pub fn core() -> roam.About {
         asks("page/item", text.clone(), roam.shape<roam.Item>())
         asks("page/me", none.clone(), roam.shape<roam.Me>())
         asks("page/access", text.clone(), roam.shape<roam.Access>())
-        asks("page/apps", none.clone(), roam.shape<Vec<roam.App>>())
         asks("page/providers", none.clone(), roam.shape<Vec<roam.Provider>>())
         asks("page/sign-in", none.clone(), roam.shape<roam.SignIn>())
         asks("page/problem", none.clone(), text.clone())
@@ -127,15 +136,26 @@ fn answer_core(root: str, c: Call) -> str needs { Posix, std.sys.Clock, std.sys.
         "conversations" => std.json.encode(conversations_in(root, given<str>(c)?))
         "conversation" => std.json.encode(known(root, given<str>(c)?)?)
         "conversation-now" => std.json.encode(how_in(root, known(root, given<str>(c)?)?.id))
+        "seen" => std.json.encode(reached_in(root, given<ToWho>(c)?.by)?)
+        "choice" => {
+            let (model, level) = choice_in(root, known(root, given<str>(c)?)?.id)
+            std.json.encode(Choice { model: model.clone(), level: level.clone() })
+        }
+        "choose" => {
+            let o = given<ToChoose>(c)?
+            choose_in(root, known(root, o.conversation)?.id, o.model, o.level)?
+            "null"
+        }
         "begin" => {
             let b = given<Begin>(c)?
-            b.from = c.by.clone()
+            // A plugin can pass on what an agent wrote. Otherwise it is the plugin's own.
+            if b.from.kind != "agent" { b.from = c.by.clone() }
             std.json.encode(begin_for(root, b)?)
         }
         "say" => {
             let s = given<Say>(c)?
             let said = s.said.clone()
-            said.by = c.by.clone()
+            if said.by.kind != "agent" { said.by = c.by.clone() }
             // A plugin's entries have its name in front, so no two mean the same one.
             if !said.entry.is_empty() { said.entry = "${c.by.id}/${said.entry}" } else if said.text.trim().is_empty() { fail Refused { message: "the message is empty" } }
             say_in(root, known(root, s.conversation)?.id, said)?
@@ -203,6 +223,14 @@ pub fn computer(c: Call) -> Option<Computer> needs { Reach } fails { Refused } {
 
 /// A session, by its id or that of one of its conversations: its title, folder and project.
 pub fn session(id: str) -> Session needs { Reach } fails { Refused } { asked<Session>("session", std.json.encode(id))? }
+
+/// The places and sessions that who asks has a role in, the newest sessions first.
+pub fn reached(c: Call) -> Reached needs { Reach } fails { Refused } { asked<Reached>("seen", std.json.encode(ToWho { by: c.by.clone() }))? }
+
+pub fn choice(conversation: str) -> Choice needs { Reach } fails { Refused } { asked<Choice>("choice", std.json.encode(conversation))? }
+
+/// Changes a conversation's model, from its agent's next request on.
+pub fn choose(conversation: str, to: Choice) needs { Reach } fails { Refused } { let _ = of_roam("choose", std.json.encode(ToChoose { conversation: conversation.clone(), model: to.model.clone(), level: to.level.clone() }))? }
 
 /// The conversations of a session, the one people write in first.
 pub fn conversations(session: str) -> Vec<Conversation> needs { Reach } fails { Refused } { asked<Vec<Conversation>>("conversations", std.json.encode(session))? }

@@ -10,7 +10,7 @@ pub fn last_choice(data: str) -> Choice needs { std.sys.Env, std.sys.Fs } {
     std.json.decode<Choice>(std.sys.Fs.read_text("$data/choice.json") ?? "") ?? Choice { model: agent.default_model(), level: "low" }
 }
 
-pub fn choose(data: str, log: str, c: Choice) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    agent.append(log, agent.Event { kind: "model", model: c.model.clone(), text: c.level.clone() })?
+pub fn choose(data: str, id: str, c: Choice) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    host.choose_in(data, id, c.model, c.level)?
     std.sys.Fs.write_atomic("$data/choice.json", std.bytes.of_str(std.json.encode(c)))?
 }

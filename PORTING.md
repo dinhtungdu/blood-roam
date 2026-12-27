@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 108 | 37 | 228 | 7 |
+| Pi's 44 plugins | 1 | 24 | 16 | 3 |
+| Their features, with the base | 109 | 40 | 224 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
 Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.
@@ -232,6 +232,38 @@ These get costlier with every plugin, because each plugin would build on what is
 7. Waiting. When `next` says `Waiting` and all open calls wait for a person or a time, `close` the run and end. Opening it again goes on. The agent must wake it at its time limit.
 8. Stop calls `abort`. A place's switch and its length of output come with the sets.
 
+### What a person can do, can the agent?
+
+The rule: yes, by the same methods, within the role of its chat's agents. "People only" needs a reason. In a plugin, the reason is in `people_only` of the method, and `plugin apply` warns when there is none.
+
+A chat's agents are editors of that chat, and nothing elsewhere until a person gives them a role under Share. So "with a role" below means that a person gave one first.
+
+| A person can | The agent | How, or why not | In Pi |
+| --- | --- | --- | --- |
+| Use an app or any plugin | yes | `NAME__METHOD` | tools of the kind |
+| Make, change, apply and undo plugins | yes | the command `plugin` | `pi.control` |
+| Change the core and go back | yes | the command `roam` | edit and `restart` |
+| Start a chat, see chats | with a role | `chats__make`, `chats__list` | `session.make`, `workspaces` |
+| Write to a chat, read its answer, stop it | with a role | `chats__send`, `chats__read`, `chats__stop` | `pi.agent-to-agent`, by networks of places |
+| Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
+| Open a view on the person's page | no | It links to it in its answer. Later, with addresses (D4) and tabs | `open` |
+| Make a project | no | Later, with places (A1) | `pi.coding` |
+| Give roles, invite, make groups, make private | no | Later, with things in places (A2). Pi gives it to an agent that is admin | Share tools |
+| Take a person out of Roam, sign out a browser, make a link for another one | people only | It is about who someone is. Pi keeps it for people too | none |
+| Save a key, or sign in to a provider | people only | An agent never holds a key. Later it can ask for one (A10) | `request` |
+| See the computers | yes | `computers__list`, without addresses | `things` |
+| Let agents work on a computer, remove one | with a role | `computers__agents`, `computers__remove` | roles, `remove` |
+| Add, try and trust a computer | people only | A person signs in there and compares its key | people only |
+| Look at files, change and download them | yes | `read`, `write`, `edit`, `bash` | the same |
+| Use terminals | yes | `terminals__open`, `send`, `read`, `list`, `close` | the same |
+| Look at Git changes | yes | `git` with `bash` | the same |
+| Comment on lines of a change | no | Later. The comments are only in the browser until they are sent | `pi.vcs` |
+| Read what agents are told | yes | `prompt__here` | `config` |
+| Write instructions, turn skills and files off | with a role: admin there | `prompt__write`, `prompt__use` | the same |
+| Copy and paste, open `/safe` | people only | They are about the person's own browser | none |
+
+Two things to know. The page doesn't use `chats` yet: it asks the server itself, and one way for both comes with things in places. And `plugin ask` asks as the owner, for a person at the command line and for trying a plugin, so `people_only` doesn't stop it.
+
 ### To decide (Tung)
 
 1. **Settings in files and an admin's rules (E4).** They are for companies. Advice: leave out the admin's part until someone wants it.
@@ -240,13 +272,13 @@ These get costlier with every plugin, because each plugin would build on what is
 
 In the order of the alphabet. What we have and Pi doesn't is under "More here".
 
-### pi.agent-to-agent · missing
+### pi.agent-to-agent · part
 
-- [ ] The main agent lists, messages, reads and stops the agents of other chats
+- [x] The main agent lists, messages, reads and stops the agents of other chats, where a person gave it a role
 - [ ] A network for each place: only chats in it reach each other
 - [ ] A chat's own inbox: open to all of its network, or only replies
 - [ ] An admin's agent passes both
-- [ ] A message shows under the name of the chat it came from
+- [~] A message shows under the name of the chat it came from. Missing: as data, so it is only a name now
 - [ ] Share says whom a person can reach through the agent
 
 ### pi.auth · part
@@ -427,7 +459,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 
 ### pi.html-widgets · missing
 
-An app is close: a page of its own in a safe frame. But it isn't in a chat, and has no shared state.
+This is what a page with its own JavaScript is for. We had such pages, made with `plugin app`, but nobody could use one except by hand, so they are gone. A widget needs a safe frame, state that everyone and the agent share, and a place in a chat.
 
 - [ ] The agent makes a widget in a chat, with every version kept
 - [ ] State shared live by everyone and the agent
@@ -522,7 +554,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [ ] Headers, addresses and limits for a model
 - [ ] A key from a variable or a command
 - [ ] How long the cache holds, and keeping it warm
-- [ ] The agent lists models and changes a provider
+- [~] The agent lists models. Missing: it changes a provider
 - [ ] A model named with `@`
 
 ### pi.public-address · part
@@ -576,7 +608,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [ ] Messages to the people, which the agent hears later
 - [ ] What the chat cost
 - [ ] Branch a chat
-- [ ] The agent makes chats, names its own and changes its model
+- [~] The agent makes chats and changes its model. Missing: it names its own
 - [x] A plugin reads a chat's answers and speaks under its own name
 
 ### pi.shell-env · missing

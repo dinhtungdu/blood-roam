@@ -1,0 +1,58 @@
+/// What `notes` does on this computer. It is one program that stays up and starts in a data folder of its own.
+/// The page and the agent call it, and `work` runs in the background as long as it is live.
+namespace notes.server
+
+@derive(std.Json, roam.Shape)
+struct Line { pub text: str, pub done: bool = false }
+
+@derive(std.Json, roam.Shape)
+struct Which { pub text: str }
+
+/// What can be asked of the plugin. Each method says what it takes and answers, and the lowest role for people and for agents.
+/// The one with words in `tool` is also a tool of the agent, called `notes__add`.
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "lines", answers: roam.shape<Vec<Line>>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "tick", takes: roam.shape<Which>(), people: "participant" }
+        roam.Method { name: "add", takes: roam.shape<Which>(), people: "participant", agents: "participant", tool: "Add a line to notes, a list the person sees and ticks off." }
+    ] }
+}
+
+fn open_lines() -> std.sync.Mutex<Vec<Line>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("lines", [])? }
+
+fn change(mut all: Vec<Line>, method: str, text: str) needs { std.sys.Fs } fails { host.Refused } {
+    let found = false
+    let i: u64 = 0
+    while i < all.len() {
+        if all[i].text == text {
+            found = true
+            if method == "tick" { all[i].done = !all[i].done }
+        }
+        i += 1
+    }
+    if method != "tick" {
+        if found { fail host.Refused { message: "that line is there already" } }
+        all.push(Line { text: text.clone() })
+    }
+    host.save("lines", all)?
+}
+
+/// What the plugin holds while it is live. `let` opens things in order and `defer` closes them in reverse.
+layer Notes: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines: std.sync.Mutex<Vec<Line>> = open_lines()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "lines" { return lines.with { mut all => std.json.encode(all) } }
+        let which = std.json.decode<Which>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "a line needs a text" } }
+        if which.text.trim().is_empty() { fail host.Refused { message: "the line is empty" } }
+        lines.with { mut all => change(mut all, c.method, which.text)? }
+        "\"done\""
+    }
+
+    /// Nothing to do in the background. To do something every minute, do it here and answer `.Some(60_000)`.
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Notes } { host.serve()? } }? }
+}

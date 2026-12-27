@@ -429,7 +429,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       const out = {}
       for (const { name } of plugins.get(plugin)?.parts ?? []) {
         const copy = boxes().find((box) => box.entry.plugin === plugin && box.entry.name === name)?.cloneNode(true)
-        for (const el of copy?.querySelectorAll("roam-slot, style") ?? []) el.replaceChildren()
+        for (const el of copy?.querySelectorAll("roam-slot, style, svg") ?? []) el.replaceChildren()
         out[name] = copy ? copy.innerHTML.trim() : null
       }
       return out

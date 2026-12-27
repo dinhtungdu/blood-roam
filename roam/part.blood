@@ -59,6 +59,7 @@ pub struct Who { pub kind: str = "", pub id: str = "", pub name: str = "" }
 /// The role counts where the call comes from. With `at: "roam"` it is the one in all of Roam, and with `at: "input"` the one in the place
 /// that the field `at` of the input names.
 /// With words in `tool`, the agent gets it as a tool, and the words tell it what the tool is for. What the method answers is what the agent reads.
+/// What people may ask, agents get as a tool too. When only a person should do it, `people_only` says why, and an agent that asks reads that.
 /// `safe` says it can run twice without harm, so it simply runs again when the agent was cut off in the middle of it.
 /// With `until: 2` it is only for those who were made for version 2 of the plugin or one before it. It has the shapes of then, and the
 /// call has `version: 2`. With `refuse` they are told that it is gone. `roam/contract.blood` has the rules.
@@ -71,6 +72,7 @@ pub struct Method {
     @std.Json(omit_empty: true) pub agents: str = ""
     @std.Json(omit_empty: true) pub at: str = ""
     @std.Json(omit_empty: true) pub tool: str = ""
+    @std.Json(omit_empty: true) pub people_only: str = ""
     pub safe: bool = false
     pub until: u64 = 0
     pub refuse: bool = false

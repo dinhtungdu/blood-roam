@@ -154,10 +154,13 @@ layer Files: host.Plugin needs { host.Reach, std.sys.Process } {
     }
 }
 
+/// Pi's agents get no tools for this either.
+const BASH: str = "agents have `read`, `write`, `edit` and `bash` for files"
+
 fn about() -> roam.About {
     roam.About { version: 1, methods: [
-        roam.Method { name: "list", takes: roam.shape<str>(), answers: roam.shape<Folder>(), people: "editor" }
-        roam.Method { name: "read", takes: roam.shape<str>(), answers: roam.shape<File>(), people: "editor" }
+        roam.Method { name: "list", takes: roam.shape<str>(), answers: roam.shape<Folder>(), people: "editor", people_only: BASH }
+        roam.Method { name: "read", takes: roam.shape<str>(), answers: roam.shape<File>(), people: "editor", people_only: BASH }
     ] }
 }
 

@@ -21,14 +21,14 @@ The agent can run any command as you, so keep the link private, and let only peo
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
 - `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
-- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models. The agent can change or replace
+- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models, and `plugins/chats` those for other chats and the choice of its model. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
 - `codemode/` runs a script that the agent wrote, with tools as its only way out, and goes on with it after a restart. The agent doesn't use it yet.
   `codemode/sandbox` is the program for one script, with [QuickJS-ng](https://github.com/quickjs-ng/quickjs) in it.
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data. `host/core.blood` is what Roam itself gives to plugins.
 - What plugins promise each other has versions, in `contract/` of each plugin and of `roam/`, so a plugin that was made for an older one goes on working. The build checks it.
 - `roam/` is the library plugins use, also for Markdown, icons and the creatures. The look is Studio's, in `plugins/frame/page/style.blood`. `starter/` is what a new plugin begins as.
-- `plugin/` makes, builds and undoes plugins and apps while Roam stays up. A build that crashes gives way to the version before it.
+- `plugin/` makes, builds and undoes plugins while Roam stays up. An app is a plugin too. A build that crashes gives way to the version before it.
 - `server/web/` is what's left in JavaScript: `core.js` swaps the plugins and draws their HTML, and `app.js` gives them data and does what they ask for.
 
 If a change of your own makes the page unusable, open `/safe`: Roam as it was shipped draws it.
@@ -44,8 +44,8 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 23 | 17 | 3 |
-| Their features, with the base | 108 | 37 | 228 | 7 |
+| Pi's 44 plugins | 1 | 24 | 16 | 3 |
+| Their features, with the base | 109 | 40 | 224 | 7 |
 | Studio's features | 7 | 2 | 31 | 0 |
 
 Of 44 design decisions, 17 are the same, 18 differ and 9 are missing here.

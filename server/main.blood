@@ -34,9 +34,6 @@ const LOG: u32 = 6
 const SAY: u32 = 7
 const STOP: u32 = 8
 const CHANGES: u32 = 9
-const PLUGINS: u32 = 10
-const PLUGIN: u32 = 11
-const PLUGIN_POST: u32 = 12
 const MODELS: u32 = 13
 const KEY: u32 = 14
 const SIGN_IN: u32 = 15
@@ -196,11 +193,6 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         }
         return http.Response.json(200, out)
     }
-    if req.route_id == PLUGINS {
-        // The list has the keys that open the apps.
-        let none: Vec<plugin.Listed> = []
-        return http.Response.json(200, if a.role(all) < people.EDITOR { none } else { plugin.list(setup.data)? })
-    }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
         let places = host.path_in(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" })
@@ -238,7 +230,7 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
         return http.Response.no_content()
     }
     if req.route_id == CHOOSE {
-        choose(setup.data, "$dir/log.jsonl", req.json<Choice>()?)?
+        choose(setup.data, id, req.json<Choice>()?)?
         return http.Response.no_content()
     }
     let say = req.json<Say>()?
@@ -322,44 +314,32 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { host.P
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         let data = setup.data.clone()
-        if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
-            let a = try { who(req, data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
-            if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
-            let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
-            // Keys are everybody's. Each method of a plugin has a lowest role of its own, which the plugin's program checks.
-            let lowest = if meta.route_id == ASK { people.VIEWER } else { people.ADMIN }
-            if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
-            if meta.route_id == ASK {
-                let method = req.param(1) ?? ""
-                let session = if host.is_id(places[0]) { places[0].clone() } else { "" }
-                let conversation = if session.is_empty() { "" } else { host.conversation_id(req.header("X-Roam-At") ?? session) }
-                let asked = try {
-                    let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
-                    let got = plugin.ask(data, req.param(0) ?? "", c, 60)?
-                    if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
-                        http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
-                    }
-                } catch {
-                    host.Refused { message } => http.Response.text(400, message.clone())
-                    std.Malformed { .. } => http.Response.text(400, "that is not text")
+        let a = try { who(req, data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+        if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
+        let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
+        // Keys are everybody's. Each method of a plugin has a lowest role of its own, which the plugin's program checks.
+        let lowest = if meta.route_id == ASK { people.VIEWER } else { people.ADMIN }
+        if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
+        if meta.route_id == ASK {
+            let method = req.param(1) ?? ""
+            let session = if host.is_id(places[0]) { places[0].clone() } else { "" }
+            let conversation = if session.is_empty() { "" } else { host.conversation_id(req.header("X-Roam-At") ?? session) }
+            let asked = try {
+                let c = host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), session, conversation, by: roam.Who { kind: "person", id: a.id.clone(), name: a.name.clone() } }
+                let got = plugin.ask(data, setup.home, req.param(0) ?? "", c, 60)?
+                if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
+                    http.Response.text(match got.code { "role" => 403, "none" => 404, "version" => 409, _ => 400 }, got.text.clone())
                 }
-                return .Reply(asked.with_header("Cache-Control", "no-store"))
+            } catch {
+                host.Refused { message } => http.Response.text(400, message.clone())
+                std.Malformed { .. } => http.Response.text(400, "that is not text")
             }
-            let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
-            let out = plugin.call("${setup.home}/bin/keys", data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
-            if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
-            return .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
+            return .Reply(asked.with_header("Cache-Control", "no-store"))
         }
-        let name = req.param(0) ?? ""
-        let key = if plugin.is_name(name) { std.sys.Fs.read_text("$data/plugin-builds/$name/key") ?? "" } else { "" }
-        if key.is_empty() || !same(key, req.param(1) ?? "") { return .Reply(http.Response.status(404)) }
-        let method = if req.method() == http.Method.Post { "POST" } else { "GET" }
-        let answer = try { http.Response.html(200, http.SafeHtml.raw_trusted(plugin.respond(data, name, method, "/${req.param(2) ?? ""}", req.body_bytes())?)) } catch {
-            plugin.Refused { message } => http.Response.text(500, message.clone())
-            _ => http.Response.text(500, "$name could not be started")
-        }
-        // The sandbox gives the plugin's page an origin of its own, so it can't use the person's sign-in.
-        .Reply(answer.with_header("Content-Security-Policy", "sandbox allow-scripts allow-forms").with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer"))
+        let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
+        let out = plugin.call("${setup.home}/bin/keys", data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
+        if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
+        .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
     }
 }
 
@@ -387,7 +367,6 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Post, "/api/sessions/{id}/read", READ)?
         b.add(.Get, "/api/changes", CHANGES)?
-        b.add(.Get, "/api/plugins", PLUGINS)?
         b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
         b.add(.Get, "/signed-in", RETURNED)?
         b.add(.Post, "/api/people/{what}", PEOPLE)?
@@ -398,8 +377,6 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys
         b.add_with_plan(.Post, "/api/keys", KEY, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/api/sign-in", SIGN_IN, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/api/signed-in", SIGNED_IN, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Get, "/p/{name}/{key}/*path", PLUGIN, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Post, "/p/{name}/{key}/*path", PLUGIN_POST, http.BodyPlan.Worker {})?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -453,15 +430,6 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             if other { moved = true }
         } }
         if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "sessions", data: "changed" }) }
-        for p in plugin.list(data) ?? [] {
-            let version = std.num.parse_u64(p.live) ?? 0
-            let changed = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup("plugin ${p.name}") != .Some(version)
-                known.insert("plugin ${p.name}", version)
-                changed
-            })
-            if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "plugin", data: p.name.clone() }) }
-        }
         // Roles, names and sign-ins. The page asks again what it may see.
         let book = (try std.sys.Fs.stat("$data/people.json")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
         let renamed = Shared.with_mutex(sizes, { mut known =>

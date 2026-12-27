@@ -61,7 +61,7 @@ ROAM_DATA="$$try/data" "$$1/bin/server" 0 "$$2" < "$$try/in" 2> "$$try/err" & ex
 for i in $$(seq 100); do [ -s "$$try/data/run/server" ] && break; sleep 0.1; done
 [ -s "$$try/data/run/server" ] || { cat "$$try/err" >&2; echo "its server did not start" >&2; exit 1; }
 port=$$(tail -1 "$$try/data/run/server"); token=$$(cat "$$try/data/token")
-for path in / /app.js /core.js /api/page /api/sessions /api/plugins; do
+for path in / /app.js /core.js /api/page /api/sessions; do
   curl -sf -m 10 -o /dev/null -b "roam=$$token" "http://127.0.0.1:$$port$$path" || { cat "$$try/err" >&2; echo "its server does not answer $$path" >&2; exit 1; }
 done
 sleep 1

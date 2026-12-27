@@ -1,20 +1,21 @@
 # Changing Roam and building on it
 
 Roam is a small core with plugins on it. Everything on the page is drawn by plugins, and a plugin can also run on this computer, keep data,
-work in the background, give the agent tools and change how the agent works. An app is a plugin too. All of it changes while Roam runs.
+work in the background, give the agent tools and change how the agent works. All of it changes while Roam runs.
+An app is a plugin with a server side that keeps its data, methods to use it, and a page. A button on the page calls a method, and you call the same one with your tool `NAME__METHOD`: for you, that is pressing the button.
+What a person can do in an app, you can do too. You have its tools from your next step on, also in the middle of an answer, and open pages show at once what you did.
 The files this guide names, such as `host/news.blood`, are next to it, in the folder it is in. That is the code plugins are built with. `core/source` in Roam's data folder is only a copy to change the core in, and may be old.
 The built-in plugins are in `plugins/`, and their source is the best example of each thing. The last part is about the core.
 
 | Command | What it does |
 | --- | --- |
-| `plugin new NAME` | makes a plugin that works from the start: a list to tick off, with a server side and a tool. NAME is lowercase letters only |
+| `plugin new NAME` | makes a small app that works from the start: a number and a button, on the page and as tools. NAME is lowercase letters only |
 | `plugin edit NAME` | copies a built-in plugin to the person's folder, to change it |
-| `plugin apply NAME` | builds it and puts it live. If that fails, the version before it stays and the output says why |
+| `plugin apply NAME` | builds it and puts it live, and names the tools you have now. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
 | `plugin ask NAME METHOD JSON` | asks the running server side, as the owner's page does, and prints the answer. JSON can be left out |
-| `plugin app NAME` | makes an app: a page of its own in a frame, with its own JavaScript if it wants any |
 
-Before you say that it works, try it with `plugin ask`: do what the person would do, then read back what the page would show. That also goes for what
+Before you say that it works, try it with its tools: do what the person would do, then read back what the page would show. `plugin ask` does the same for a method you have no tool for. That also goes for what
 should happen by itself after something in another plugin. Undo what you only did to try it.
 
 Prefer the smallest change. To add something, make a new plugin with a part in a place. To change one piece, make a new plugin
@@ -26,7 +27,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | messages or replies to look different | a part that replaces `chat/user` or `chat/reply` |
 | something under a reply, next to Send or in the sidebar | a part in that place, from the list of places below |
 | other colors, fonts or spacing | a part in the slot `over` that draws only a `<style>` |
-| a new screen | a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
+| an app, or a new screen | `plugin new`, and change what it made: the methods on the server side, and a part in `view.NAME` and a link to it in `sidebar.list`, as `plugin new` makes them |
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
 | one app to react to another | `follows` or `hears` on the server side |
@@ -93,7 +94,7 @@ A part that is not on the page may only be waiting for its place, such as a view
 The code keeps nothing between two questions. What must stay goes in the state, which outlives new versions of the code and
 a reload of the page. Read it with `roam.from<T>(a.state) ?? T {}`, so an older shape can't break it. Never keep a password in it.
 
-Always put text through `roam.safe` before it goes in HTML, or through `roam.markdown`, which makes it safe too.
+Always put text through `roam.safe` before it goes in HTML, or through `roam.markdown`, which makes it safe too. A link in Markdown can also go to a place in Roam: `[costs](#view/costs)`.
 Scripts and `onclick` don't run on the page. Use these attributes instead:
 
 | Attribute | Meaning |
@@ -124,11 +125,10 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `page` | the whole page | `frame/frame` |
 | `over` | on top of the page | `frame/problem` |
 | `home` | when nothing is picked | `frame/home` |
-| `app` | an app's frame | `frame/app` |
 | `view.NAME` | the main side at the address `#view/NAME` | yours |
 | `sidebar` | the sidebar | `sidebar/sidebar` |
 | `sidebar.header` | its top | `sidebar/new` (order 200) |
-| `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
+| `sidebar.list` | its middle | `sidebar/sessions` (100). Links to your own views go here |
 | `sidebar.foot` | its end | `keys/keys` (40), `computers/link` (50), `people/you` (100) |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session or conversation | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
@@ -170,7 +170,7 @@ Spacing is 2, 4, 6, 8, 12, 16, 24 or 32 pixels. A part can have a `<style>` of i
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
-`minute` (`i64`, the time, once a minute), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`minute` (`i64`, the time, once a minute), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
 
@@ -218,7 +218,7 @@ It is one program that stays up, and starts in `plugin-data/NAME`. `plugin new` 
 - `work()` runs in the background as soon as the plugin is live. It answers after how many milliseconds it wants to run again, or `.None` for never. It never overlaps itself.
 
 What the layer makes with `let` is opened in order before the first call, and what it closes with `defer` is closed in reverse after the last one: a file, a program, a connection.
-A `let` takes one plain function call, so give it a function of its own, as `open_lines()` in the starter.
+A `let` takes one plain function call, so give it a function of its own, as `open_kept()` in the starter.
 
 `main` is always the same: `host.run(about()) { provide { Mine } { host.serve()? } }?`. Every service the layer needs, such as `std.sys.Clock`, is named in its `needs`. A function of your own names what it uses too, as in
 `fn begin(c: host.Call) -> str needs { std.sys.Fs } fails { host.Refused }`, and a call to one that can fail ends in `?`.
@@ -237,9 +237,10 @@ struct Expense {
 
 fn about() -> roam.About {
     roam.About { methods: [
-        roam.Method { name: "list", answers: roam.shape<Vec<Expense>>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "list", answers: roam.shape<Vec<Expense>>(), people: "viewer", agents: "viewer", tool: "What was spent." }
         roam.Method { name: "add", takes: roam.shape<Expense>(), people: "participant", agents: "participant", tool: "Write down what something cost." }
-        roam.Method { name: "limit", takes: roam.shape<i64>(), people: "admin", at: "roam" }
+        roam.Method { name: "limit", takes: roam.shape<i64>(), people: "admin", agents: "admin", at: "roam", tool: "Change how much may be spent." }
+        roam.Method { name: "sign", takes: roam.shape<i64>(), people: "admin", at: "roam", people_only: "a person answers for it with their name" }
     ] }
 }
 ```
@@ -248,6 +249,7 @@ fn about() -> roam.About {
   A field with a default can be left out. For a field that `std.Json` renames, say `@roam.Shape(name: "type")`, and for a text that can only be some words `@roam.Shape(one_of: "a,b")`. Leave a shape out when there is nothing to say.
 - `people` and `agents` are the lowest role: `viewer` for looking, `participant` for writing what everybody writes, `editor` for changing how it works or for reaching files, `admin` for what only someone in charge should do.
   Empty means none of them, and then only other plugins and Roam ask it. For what changes what agents may do or are told, use `editor` for people and `admin` for agents.
+- **Whatever people may ask, give agents too**, with a role in `agents` and words in `tool`, also for reading what the page shows. Leave it out only when a person has to do it, and say why in `people_only`: an agent that tries reads the reason.
 - The role counts in the session the call comes from, or in all of Roam when it comes from no session. `at: "roam"` asks for the role in all of Roam. `at: "input"` asks for the one in the place that
   the field `at` of the input names: "roam", "project/ID" or a session's id. For anything finer, `host.may(c, at, "editor")` says it, with `host.Reach` in the `needs`.
 - With words in `tool`, the method is also a tool of the agent, called `PLUGIN__METHOD`, as `costs__add`. The words, and the `///` above each field, are what the model knows of it. An agent whose role is too low doesn't get it.

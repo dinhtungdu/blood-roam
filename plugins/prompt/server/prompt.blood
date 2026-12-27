@@ -24,7 +24,12 @@ struct Write {
 
 /// Turns something off in a place, or on again.
 @derive(std.Json, roam.Shape)
-struct Use { @roam.Shape(one_of: "agents,skill,template") pub what: str, pub at: str, pub on: bool = false }
+struct Use {
+    @roam.Shape(one_of: "agents,skill,template") pub what: str
+    /// "roam" for all chats, "project/ID", or a chat's id.
+    pub at: str
+    pub on: bool = false
+}
 
 const KINDS: [str; 3] = ["agents", "skill", "template"]
 
@@ -232,9 +237,9 @@ layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.
 
 fn about() -> roam.About {
     roam.About { version: 1, hooks: ["prompt", "message"], methods: [
-        roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer" }
+        roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer", agents: "viewer", tool: "What agents are told in this chat and by which files, why a file isn't used, and what is turned off where.", safe: true }
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "editor", agents: "admin", at: "input", tool: "Write the instructions that agents get in a place, from their next step on: in all chats, a project or one chat.", safe: true }
-        roam.Method { name: "use", takes: roam.shape<Use>(), people: "editor", at: "input" }
+        roam.Method { name: "use", takes: roam.shape<Use>(), people: "editor", agents: "admin", at: "input", tool: "Turn AGENTS.md files, skills or saved prompts off in a place and below, or on again.", safe: true }
     ] }
 }
 

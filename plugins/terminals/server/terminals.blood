@@ -66,18 +66,20 @@ fn tool(name: str, words: str, fields: str, required: str, answers: std.json.Val
     roam.Method { name: name.clone(), takes, answers: answers.clone(), agents: "viewer", tool: words.clone(), safe }
 }
 
+const OWN: str = "agents have the tools open, send, read, list and close, which do the same"
+
 fn about() -> roam.About {
     let told = roam.shape<Told>()
     roam.About { version: 1, methods: [
-        // For the page. An editor of a chat uses its terminals.
-        roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor" }
-        roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor" }
-        roam.Method { name: "screen", takes: roam.shape<str>(), answers: roam.shape<Screen>(), people: "editor" }
-        roam.Method { name: "past", takes: roam.shape<str>(), answers: roam.shape<Past>(), people: "editor" }
-        roam.Method { name: "keys", takes: roam.shape<Keys>(), answers: roam.shape<Screen>(), people: "editor" }
-        roam.Method { name: "size", takes: roam.shape<Keys>(), people: "editor" }
-        roam.Method { name: "job", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "editor" }
-        roam.Method { name: "end", takes: roam.shape<Which>(), people: "editor" }
+        // For the page, which draws the screen and tells single keys. An editor of a chat uses its terminals.
+        roam.Method { name: "windows", takes: roam.shape<str>(), answers: roam.shape<Vec<Window>>(), people: "editor", people_only: OWN }
+        roam.Method { name: "start", takes: roam.shape<Start>(), answers: roam.shape<Started>(), people: "editor", people_only: OWN }
+        roam.Method { name: "screen", takes: roam.shape<str>(), answers: roam.shape<Screen>(), people: "editor", people_only: OWN }
+        roam.Method { name: "past", takes: roam.shape<str>(), answers: roam.shape<Past>(), people: "editor", people_only: OWN }
+        roam.Method { name: "keys", takes: roam.shape<Keys>(), answers: roam.shape<Screen>(), people: "editor", people_only: OWN }
+        roam.Method { name: "size", takes: roam.shape<Keys>(), people: "editor", people_only: OWN }
+        roam.Method { name: "job", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "editor", people_only: OWN }
+        roam.Method { name: "end", takes: roam.shape<Which>(), people: "editor", people_only: OWN }
         // For the agent.
         tool("open", "Open a terminal window next to the chat, where the person sees it and can type too: a shell in your folder, or in `cwd`, with `command` typed into it. For programs that keep running or ask questions, such as a dev server, an editor or a REPL. Plain commands go through bash. The window outlives your answer and restarts of Roam. Answers what was printed. Waits for quiet, 10 seconds at most, unless you say otherwise. You can have 8 running windows.", "\"name\":{\"type\":\"string\",\"description\":\"A short name for the window.\"},\"cwd\":{\"type\":\"string\"},\"command\":{\"type\":\"string\"},$WAITS", "", told.clone(), false)
         tool("send", "Type into a terminal window, then answer what was printed since you last read it. A `keys` item that is a key's name in tmux (Enter, C-c, C-d, Escape, Tab, BSpace, Up, Down, M-x, F1) is that key, and any other is text: [\"ls -la\", \"Enter\"]. Waits for quiet, 5 seconds at most, unless you say otherwise.", "$WINDOW,\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1},$WAITS", "\"window\",\"keys\"", told.clone(), false)

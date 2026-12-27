@@ -58,7 +58,7 @@ pub fn reply_of(run: str, name: str, c: Call, seconds: u64) -> Reply needs { std
         }
         let why = std.sys.Fs.read_text("$run/$name.failed") ?? ""
         if !why.is_empty() { fail Refused { message: "$name is not running: $why" } }
-        if now_ms() > patience { fail Refused { message: "$name is not running. Is Roam's server up?" } }
+        if now_ms() > patience { fail Refused { message: "$name is not running. There is no server side with that name, or Roam's server is down" } }
         std.sys.Clock.sleep(std.time.millis(20))
     }
 }

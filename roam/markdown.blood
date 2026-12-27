@@ -14,11 +14,11 @@ priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' }
 
 /// Whether an address may become a link. Others, such as `javascript:`, stay text.
 priv fn may_link(url: str) -> bool {
-    for start in ["https://", "http://", "mailto:"] { if url.starts_with(start) { return true } }
+    for start in ["https://", "http://", "mailto:", "#"] { if url.starts_with(start) { return true } }
     false
 }
 
-priv fn link(url: str, html: str) -> str { "<a href=\"${safe(url)}\" target=\"_blank\" rel=\"noopener noreferrer\">$html</a>" }
+priv fn link(url: str, html: str) -> str { if url.starts_with("#") { "<a href=\"${safe(url)}\">$html</a>" } else { "<a href=\"${safe(url)}\" target=\"_blank\" rel=\"noopener noreferrer\">$html</a>" } }
 
 /// Where a mark of `n` times `c` closes, at or after `from`. Code between them is skipped.
 priv fn closing(s: str, from: u64, c: u8, n: u64) -> Option<u64> {
@@ -358,7 +358,8 @@ test "marks inside a line" {
 
 priv fn to(url: str, text: str) -> str { "<a href=\"$url\" target=\"_blank\" rel=\"noopener noreferrer\">$text</a>" }
 
-test "only web and mail addresses become links, and HTML stays text" {
+test "only web and mail addresses and places in Roam become links, and HTML stays text" {
+    assert inline("[a](#view/counter)") == "<a href=\"#view/counter\">a</a>"
     assert inline("[a](https://x.y/(z)) see http://q.r.") == "${to("https://x.y/(z)", "a")} see ${to("http://q.r", "http://q.r")}."
     assert inline("[a](javascript:alert(1))") == "[a](javascript:alert(1))"
     assert inline("<img src=x onerror=alert(1)>") == "&lt;img src=x onerror=alert(1)&gt;"

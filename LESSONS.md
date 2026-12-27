@@ -109,6 +109,7 @@ Use what works on both, and don't ask which system it is.
 - **The session's log is the truth.** A tool call is written before it runs, so after a crash the agent knows what was cut off and doesn't run a command twice. The server keeps no session in memory.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
+- **One kind of plugin.** There was a second one, a program that printed a page for each request. The agent that built a counter with it couldn't press its button. Now the page and the agent call the same methods.
 - **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
 - **Every request is checked in the server.** A plugin that hides a button is no protection. What a person may not see answers 404.
 - **Anyone who may write to an agent can do what the owner can** on that computer. There is no sandbox. Pi Roam has the same limit.
@@ -135,6 +136,7 @@ Use what works on both, and don't ask which system it is.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
+- A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.
 

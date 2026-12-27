@@ -235,6 +235,52 @@ fn title_of(text: str) -> str {
     "${line[0..line.floor_char_boundary(60)]}…"
 }
 
+/// A place that someone has a role in: "roam" or "project/ID".
+@derive(std.Json, roam.Shape)
+pub struct Place { pub at: str, pub name: str, pub role: str }
+
+@derive(std.Json, roam.Shape)
+pub struct Seen { pub id: str, pub title: str, pub place: str, pub cwd: str, pub role: str }
+
+@derive(std.Json, roam.Shape)
+pub struct Reached { pub places: Vec<Place> = [], pub chats: Vec<Seen> = [] }
+
+/// The newest ones are enough to find a session by its title.
+const MOST_SEEN: u64 = 50
+
+/// What someone has a role in.
+fn reached_in(root: str, by: roam.Who) -> Reached needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let out = Reached {}
+    let book = people.read_book(root) catch { people.Refused { message } => fail Refused { message: message.clone() } }
+    let all: Vec<Place> = [Place { at: people.ROOT.clone(), name: "all of Roam", role: "" }]
+    for p in book.projects { all.push(Place { at: "project/${p.id}", name: p.name.clone(), role: "" }) }
+    for p in mut all {
+        p.role = role_in(root, by, p.at)
+        if p.role != "none" { out.places.push(p.clone()) }
+    }
+    for s in sessions_in(root)? {
+        if out.chats.len() == MOST_SEEN { break }
+        let role = role_in(root, by, s.id)
+        if role != "none" { out.chats.push(Seen { id: s.id.clone(), title: s.title.clone(), place: if s.project.is_empty() { "roam" } else { "project/${s.project}" }, cwd: s.cwd.clone(), role }) }
+    }
+    out
+}
+
+test "an agent reaches other sessions only where it has a role" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let mine = session_of(begin_in("/r", Begin { text: "mine", cwd: "/" })?.id)
+        let _ = begin_in("/r", Begin { text: "theirs", cwd: "/" })?
+        let by = roam.Who { kind: "agent", id: mine.clone() }
+        let seen = reached_in("/r", by)?
+        assert seen.places.is_empty() && seen.chats.len() == 1 && seen.chats[0].id == mine
+        let b = people.new_book()
+        b.set_role("roam", "agent/$mine", "editor")?
+        people.write_book("/r", b)?
+        assert reached_in("/r", by)?.chats.len() == 2 && reached_in("/r", by)?.places[0].role == "editor"
+    }
+}
+
 /// Makes a conversation, in a session of its own when it has no parent. Its details are written last, so a half-made one is never seen.
 pub fn begin_in(root: str, b: Begin) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
@@ -294,6 +340,16 @@ pub fn say_in(root: str, id: str, m: Said) needs { std.sys.Clock, std.sys.Fs } f
     touch(root, id)?
     wake(root, id)?
 }
+
+/// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
+pub fn choice_in(root: str, id: str) -> (str, str) needs { std.sys.Fs } {
+    let out = ("", "")
+    for l in log_of(root, id) { if l.kind == "model" { out = (l.model.clone(), l.text.clone()) } }
+    out
+}
+
+/// Changes that, from the agent's next request on.
+pub fn choose_in(root: str, id: str, model: str, level: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } { log_line(root, id, Line { kind: "model", model: model.clone(), text: level.clone() })? }
 
 /// Whether no agent has this conversation now.
 pub fn is_idle(root: str, id: str) -> bool needs { std.sys.Fs } {
@@ -422,10 +478,11 @@ fn begin_for(root: str, move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs 
         if b.on.is_empty() && !(std.sys.Fs.exists(b.cwd) ?? false) || b.cwd.is_empty() { fail Refused { message: "a new session needs a folder to work in, as cwd. One in this session needs a parent" } }
     } else {
         let _ = known(root, b.parent)?
-        if b.model.is_empty() { for l in log_of(root, b.parent) { if l.kind == "model" {
-            b.model = l.model.clone()
-            b.level = l.text.clone()
-        } } }
+        if b.model.is_empty() {
+            let (model, level) = choice_in(root, b.parent)
+            b.model = model.clone()
+            b.level = level.clone()
+        }
     }
     begin_in(root, b)?.id.clone()
 }

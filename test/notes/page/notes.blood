@@ -1,0 +1,50 @@
+/// What the page shows of `notes`: a link in the sidebar and a view with a list to tick off.
+/// The list is kept by the server side, in `../server`, so the agent and every open page see the same one.
+namespace notes.page
+
+@derive(std.Json)
+struct Line { pub text: str, pub done: bool = false }
+
+/// What this page remembers by itself: the line being written.
+@derive(std.Json)
+struct Form { pub text: str = "" }
+
+@derive(std.Json)
+struct Which { pub text: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    // The parts, each with the place it is drawn in and the data it is drawn from.
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "link", slot: "sidebar.list", order: 200, reads: ["place"] },
+        roam.Part { name: "view", slot: "view.notes", reads: ["notes/lines"] },
+    ] } }
+    let form = roam.from<Form>(a.state) ?? Form {}
+    if a.what == "happened" { return happened(a.happened, form) }
+    if a.part == "link" {
+        let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+        let now = if place.name == "notes" { " aria-current=\"page\"" } else { "" }
+        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/notes\"$now>notes</a></div>" }
+    }
+    let list = ""
+    for line in roam.data<Vec<Line>>(a, "notes/lines") ?? [] {
+        let text = roam.safe(line.text)
+        list.push("<label class=\"row\"><input type=\"checkbox\" on-change=\"tick\" data-value=\"$text\"${if line.done { " checked" } else { "" }}>$text</label>")
+    }
+    roam.Answer { html: """
+<header><a class="button back" href="#" aria-label="Back">‹</a><strong>notes</strong></header>
+<div class="view">$list
+<form class="line" on-submit="add"><input aria-label="New line" value="${roam.safe(form.text)}" on-input="typed" required><button class="primary">Add</button></form></div>
+""" }
+}
+
+fn happened(h: roam.Happened, form: Form) -> roam.Answer {
+    // `roam.state` keeps something on this page, and a call reaches the server side.
+    if h.name == "typed" { return roam.state(Form { text: h.value.clone() }) }
+    if h.name == "tick" { return roam.Answer { calls: [roam.Call { to: "notes/tick", args: roam.json(Which { text: h.value.clone() }) }] } }
+    let out = roam.state(Form {})
+    out.calls = [roam.Call { to: "notes/add", args: roam.json(Which { text: form.text.clone() }) }]
+    out
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

@@ -6,7 +6,6 @@ plugin new NAME    make a plugin of your own
 plugin edit NAME   copy a built-in plugin, to change it
 plugin apply NAME  build it and put it live
 plugin undo NAME   stop using your version
-plugin app NAME    make an app with a page of its own
 plugin ask NAME METHOD [JSON]   ask its server side, as the page of the owner does
 """
 
@@ -23,7 +22,7 @@ fn starts(root: str, name: str, version: str) needs { std.sys.Clock, std.sys.Fs 
         std.sys.Clock.sleep(std.time.millis(25))
         tries += 1
     }
-    fail Refused { message: "it built, but nothing started its server side. Is Roam's server up?" }
+    fail Refused { message: "it built, but its server side did not start within 10 seconds. Roam's server starts it, so look whether that runs" }
 }
 
 /// An open page tries the new code at once. This waits for what it says: how the parts look, or what broke.
@@ -47,7 +46,7 @@ pub fn main() -> u8 {
         // The folder with the built-in plugins, two above this program.
         let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
         if args.len() > 2 && args[0] == "ask" {
-            let got = ask(root, args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", by: roam.Who { kind: "person", id: "1" } }, 60) catch { host.Refused { message } => host.Reply { ok: false, text: message.clone() } }
+            let got = ask(root, home, args[1], host.Call { method: args[2].clone(), input: args.get_cloned(3) ?? "null", by: roam.Who { kind: "person", id: "1" } }, 60) catch { host.Refused { message } => host.Reply { ok: false, text: message.clone() } }
             if !got.ok {
                 std.sys.Stdio.eprintln(got.text)
                 return 1
@@ -79,24 +78,16 @@ pub fn main() -> u8 {
             let now = std.sys.Clock.wall().ns / 1_000_000
             match args[0] {
                 "new" => "made ${create(root, home, name)?}. It works as it is. Change it, then run: plugin apply $name"
-                "app" => {
-                    create_app(root, name)?
-                    "made $root/plugins/$name/main.blood. Edit it, then run: plugin apply $name"
-                }
                 "edit" => "your copy of $name is in ${edit(root, home, name)?}. Change it, then run: plugin apply $name"
                 "undo" => {
                     undo(root, name)?
                     "your $name is no longer in use. Its source is still in $root/plugins/$name"
                 }
                 "apply" => {
-                    if changes_roam(root, name)? {
-                        apply(root, home, name, now)?
-                        if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, "$now")? }
-                        "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}"
-                    } else {
-                        apply_app(root, name, now)?
-                        "$name is live"
-                    }
+                    apply(root, home, name, now)?
+                    if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, "$now")? }
+                    let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$root/builds/$name/$now.about") ?? "") ?? roam.About {}
+                    "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}${note_methods(name, about)}${note_page(root, name)}"
                 }
                 _ => fail Refused { message: USAGE.trim() }
             }
@@ -107,10 +98,6 @@ pub fn main() -> u8 {
             }
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("$kind: $path")
-                return 1
-            }
-            _ => {
-                std.sys.Stdio.eprintln("something in $root could not be read")
                 return 1
             }
         }

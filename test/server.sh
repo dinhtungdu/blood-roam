@@ -96,39 +96,46 @@ rest
 want "$(log)" '"resumed"' "the server brings back an agent that was cut off"
 want "$(log | tail -1)" done "and it finishes"
 
-# Apps. The agent makes one, then breaks it in two ways.
-app=$work/data/plugins/counter/main.blood
+# An app. The agent makes it and uses it in the same turn, by the methods that the page calls too.
 # Without Blood in PATH, as in a background service.
-say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin app counter && $PWD/bin/plugin apply counter\"}}"
-soon 60 [ -e "$work/data/plugin-builds/counter/live" ]
-key=$(me $url/api/plugins | jq -r '.[0].key')
-page=$url/p/counter/$key/
-want "$(curl -s "$page")" "Clicked 0" "app is live"
-curl -s -X POST "$page" > /dev/null; curl -s -X POST "$page" > /dev/null
-want "$(status "$url/p/counter/wrong/")" 404 "app with a wrong key"
-want "$(curl -si "$page")" "sandbox allow-scripts allow-forms" "app has no access to the sign-in"
-change "$app" 's/Clicked/Pressed/'; bin/plugin apply counter 2> /dev/null
-want "$(curl -s "$page")" "Pressed 2" "new version keeps its data"
-cp "$app" "$work/good"
-change "$app" 's/clicks += 1/clicks += "x"/'
+say "RUN {\"name\":\"bash\",\"input\":{\"command\":\"export PATH=/usr/bin:/bin; $PWD/bin/plugin new counter && $PWD/bin/plugin apply counter\"}}
+THEN
+RUN {\"name\":\"counter__press\",\"input\":{}}"
+rest
+want "$(log)" '"text":"{\"count\":1}"' "the agent uses what it made, from its next step on"
+want "$(me -X POST $url/api/ask/counter/press)" '{"count":2}' "and the person presses the same button"
+say 'RUN {"name":"counter__look","input":{}}'; rest
+want "$(log | tail -40)" '{\"count\":2}' "the agent sees what the person did"
+counter=$work/data/plugins/counter/server/counter.blood
+change "$counter" 's/k.count += 1/k.count += 10/'; bin/plugin apply counter 2> /dev/null
+want "$(me -X POST $url/api/ask/counter/press)" '{"count":12}' "a new version keeps its data"
+change "$counter" 's/k.count += 10/k.count += "x"/'
 want "$(bin/plugin apply counter 2>&1 || true)" "old version stays live" "build error"
-want "$(curl -s "$page")" "Pressed 2" "app after a build error"
-sed 's/let method = .*/&\n        let bad = clicks_of(3) \/ (clicks_of(3) - 3)/' "$work/good" > "$app"; echo 'fn clicks_of(n: u64) -> u64 { n }' >> "$app"
-want "$(bin/plugin apply counter 2>&1 || true)" "crashed on its first page" "crash on the first page"
-# This one draws its first page but crashes once it has three clicks.
-sed 's/clicks += 1/&\n        }\n        if clicks == 3 {\n            clicks = clicks \/ (clicks - 3)\n        }\n        if method == "POST" {/' "$work/good" > "$app"
-bin/plugin apply counter 2> /dev/null || { echo "FAIL: late crash did not build"; bin/plugin apply counter; exit 1; }
-want "$(curl -s -X POST "$page")" "crashed" "crash while saving is reported"
-echo 3 > "$work/data/plugin-data/counter/clicks"
-want "$(curl -s "$page")" "Pressed" "a crash while reading falls back to the previous version"
-want "$(status -b "roam=$token" $url/)" 200 "the server survived every crash"
+want "$(me -X POST $url/api/ask/counter/look)" '{"count":12}' "the app after a build error"
+# What a person can do and the agent can't is named, and so is a reason.
+sed 's/k.count += "x"/k.count += 1/; s/, agents: "participant", tool: "Press[^"]*"//' "$counter" > "$counter.new"; mv "$counter.new" "$counter"
+want "$(bin/plugin apply counter 2>&1)" "- press: it has no role in \`agents\` and no words in \`tool\`" "a method that only people have"
+change "$counter" 's/, people: "participant"/&, people_only: "a person counts"/'
+applied=$(bin/plugin apply counter 2>&1); want "$applied" "you have these tools, which do what the page does: counter__look." "the tools of a new plugin"
+[[ $applied != *WARNING* ]] || { echo "FAIL: a warning in spite of a reason: $applied"; exit 1; }
+want "$(for f in bin/side/*.about; do jq -r --arg f "$f" '.methods[] | select((.people // "") != "" and (.people_only // "") == "" and ((.agents // "") == "" or (.tool // "") == "")) | "\($f) \(.name)"' "$f"; done)." "." "a built-in plugin keeps something from the agent without a reason"
+# Why something can't be asked.
+want "$(bin/plugin ask gone look 2>&1 || true)" "there is no plugin named gone" "a plugin that isn't there"
+bin/plugin new drawn 2> /dev/null; rm -r "$work/data/plugins/drawn/server"
+want "$(bin/plugin ask drawn look 2>&1 || true)" "run: plugin apply drawn" "a plugin that isn't live yet"
+want "$(bin/plugin apply drawn 2>&1)" "WARNING: it has a view and no server side" "an app that the agent can't use"
+want "$(bin/plugin ask drawn look 2>&1 || true)" "drawn has only a page side" "a plugin without a server side, by command"
+want "$(me -X POST $url/api/ask/drawn/look)" "drawn has only a page side" "and from the page"
+say 'RUN {"name":"drawn__look","input":{}}'; rest
+want "$(log)" "there is no tool drawn__look now: drawn has only a page side" "and from the agent"
+bin/plugin undo drawn 2> /dev/null
 
 # Plugins. One that is made, used by the page and the agent, and then breaks.
 want "$(me $url/api/page)" '{"name":"chat","version":"b' "the built-in plugins are listed"
 version=$(me $url/api/page | jq -r '.[] | select(.name=="chat").version')
 want "$(me $url/code/chat/$version | head -c 4 | tail -c 3)" asm "a plugin's page code"
 want "$(status $url/code/chat/$version)$(status -X POST $url/api/ask/notes/lines)" 401401 "plugins without a sign-in"
-bin/plugin new notes 2> /dev/null; bin/plugin apply notes 2> /dev/null || { echo "FAIL: the starter does not work"; bin/plugin apply notes; exit 1; }
+cp -R test/notes "$work/data/plugins/"; bin/plugin apply notes 2> /dev/null || { echo "FAIL: the notes do not work"; bin/plugin apply notes; exit 1; }
 want "$(me $url/api/page)" '{"name":"notes","version":"1' "the new plugin is in use"
 curl -sN -b "roam=$token" $url/api/changes > "$work/changes" & hear=$!
 # The page only hears that it is connected with the first news, so there is some until then. What it heard before doesn't count.
@@ -238,6 +245,27 @@ comes all "[]5ok,cut off" "a job that isn't safe does not run twice"
 job=$(ledger import '{"count":3}'); comes 'ledger jobs' '"phase":"running"' "it runs"; ledger stop "$job" > /dev/null
 comes all "[]5ok,cut off,stopped" "a job stops when asked"
 
+# Other chats: what a person can do with them, the agent can do where it has a role.
+chat='RUN {"name":"chats__make","input":{"at":"roam","text":"Say made","title":"Made by the agent"}}'
+say "$chat"; rest; want "$(results)" "need the role editor in all of Roam for that. A person can give it to them under Share" "a chat's agent has no role outside of it"
+me -X POST -d "{\"at\":\"roam\",\"who\":\"agent/$id\",\"role\":\"editor\"}" $url/api/people/role > /dev/null
+say "$chat"; rest; made=$(results | tail -1 | grep -oE '[0-9]{13}' | head -1)
+want "$(me $url/api/sessions)" "\"id\":\"$made\",\"title\":\"Made by the agent\"" "the agent makes a chat"
+soon 30 [ ! -e "$work/data/sessions/$made/1/working" ]
+say "RUN {\"name\":\"chats__read\",\"input\":{\"at\":\"$made\"}}
+RUN {\"name\":\"chats__send\",\"input\":{\"at\":\"$made\",\"text\":\"RUN {\\\"name\\\":\\\"bash\\\",\\\"input\\\":{\\\"command\\\":\\\"sleep 83\\\"}}\"}}"; rest
+want "$(results)" 'Done: Say made' "reads its answer"
+want "$(me $url/api/sessions/$made/log/0)" "\"by\":{\"kind\":\"agent\",\"id\":\"$id\"" "writes to it under its own name"
+soon 30 pgrep -f '^sleep 83' > /dev/null
+say "RUN {\"name\":\"chats__stop\",\"input\":{\"at\":\"$made\"}}"; rest
+want "$(me $url/api/sessions/$made/log/0 | tail -1)" stopped "and stops it"
+if pgrep -f '^sleep 83'; then echo "FAIL: the agent's stop left a program running"; exit 1; fi
+say 'RUN {"name":"chats__choose","input":{"level":"medium"}}
+THEN
+RUN {"name":"chats__choose","input":{"model":"anthropic/none"}}'; rest
+want "$(log | grep '"kind":"model"' | tail -1)" '"text":"medium"' "the agent chooses how much it thinks"
+want "$(results | tail -1)" "There is no chat model called anthropic/none" "a model that isn't there"
+
 # Its server side is one program that stays up.
 notes=$work/data/plugins/notes/server/notes.blood
 # One more method, which makes another version of what it promises.
@@ -249,7 +277,7 @@ kill -9 "$one"; soon 5 gone "$one"
 want "$(me -X POST $url/api/ask/notes/lines)" "notes is not running" "why a crashed plugin doesn't answer"
 comes 'me -X POST $url/api/ask/notes/lines' "from the page" "a crashed plugin starts again with its data"
 # New code comes in while the old code still answers a call.
-sed 's/if c.method == "lines" {/if c.method == "slow" { std.sys.Clock.sleep(std.time.seconds(4)); return "\\"old code\\"" }\n        &/; s/^layer Starter: host.Plugin needs { /&std.sys.Clock, /' "$work/notes" > "$notes"
+sed 's/if c.method == "lines" {/if c.method == "slow" { std.sys.Clock.sleep(std.time.seconds(4)); return "\\"old code\\"" }\n        &/; s/^layer Notes: host.Plugin needs { /&std.sys.Clock, /' "$work/notes" > "$notes"
 bin/plugin apply notes 2> /dev/null || { echo "FAIL: the slow version"; bin/plugin apply notes; exit 1; }
 sed 's/if c.method == "lines" {/if c.method == "slow" { return "\\"new code\\"" }\n        &/' "$work/notes" > "$notes"
 bin/plugin apply notes 2> "$work/applied" & applying=$!

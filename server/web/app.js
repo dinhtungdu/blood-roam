@@ -6,7 +6,6 @@ const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": 
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
-let apps = []
 let current = null // the session on screen, with the log of one of its conversations as far as it has been read
 let signIn = { step: "", url: "", problem: "" }
 
@@ -181,7 +180,7 @@ const view = () => ({ session: publicPart(current), items: current?.items.map(({
 
 function placeNow() {
   const [kind, name, ...rest] = location.hash.slice(1).split("/").map((one) => decodeURIComponent(one))
-  if (name && ["app", "view"].includes(kind)) return { kind, name }
+  if (name && kind === "view") return { kind, name }
   // "SESSION" is its first conversation, and "SESSION.2" another one.
   const [id, number = "1"] = kind.split(".")
   const known = sessions.find((s) => s.id === id)
@@ -201,7 +200,7 @@ function show() {
     for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
   document.title = known?.others.find((c) => c.id === conversation)?.title ?? known?.title ?? "Roam"
-  page.setData({ place, sessions, apps, ...view() })
+  page.setData({ place, sessions, ...view() })
   page.tidy()
   seen()
   if (current) read(current)
@@ -241,21 +240,29 @@ async function load(name) {
   const [plugin, method, ...rest] = name.split("/")
   if (!method || method.startsWith("..") || plugin === "item") return
   // One question at a time, so an older answer can't come last. A change meanwhile asks once more after it.
-  const again = asking.has(name)
-  asking.set(name, again)
-  if (again) return
+  const now = asking.get(name)
+  if (now) {
+    now.again = true
+    return now.done
+  }
+  const one = { again: false }
+  asking.set(name, one)
+  one.done = fetchData(name, plugin, method, rest, one)
+  return one.done
+}
+async function fetchData(name, plugin, method, rest, one) {
   do {
-    asking.set(name, false)
+    one.again = false
     // What follows the method is its argument, as one text. The plugin's name can have the version it was made for.
     const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
     if (got.answer?.final) finals.add(name)
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
     // Someone whose role is too low simply has no such data.
     page.setData(got.ok || got.refused ? { [name]: got.answer ?? null } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
-  } while (asking.get(name))
+  } while (one.again)
   asking.delete(name)
 }
-const asking = new Map() // data being asked for -> whether to ask again
+const asking = new Map() // data being asked for -> whether to ask again, and when it is there
 const finals = new Set() // data that said it never changes
 
 async function loadProviders() {
@@ -272,7 +279,7 @@ async function loadMe() {
 }
 
 async function refresh() {
-  ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
+  sessions = await get("/api/sessions", sessions)
   show()
 }
 
@@ -373,9 +380,11 @@ async function loadPlugins() {
   const got = next.filter(Boolean)
   for (const { name, version } of got) versions.set(name, version)
   if (got.length || gone.length) await page.swap(got)
-  await Promise.all(got.flatMap(({ name }) => page.names("").filter((one) => one.split(/[@/]/)[0] === name && one.includes("/")).map(load)))
-  // Tells the agent what its change looks like, because it can't see the page.
-  for (const { name, version } of got) if (/^\d/.test(version)) post("/api/drawn", { plugin: name, version, parts: page.drawn(name) }).catch(() => {})
+  for (const { name, version } of got) {
+    const loaded = Promise.all(page.names("").filter((one) => one.split(/[@/]/)[0] === name && one.includes("/")).map(load))
+    // Tells the agent what its change looks like, because it can't see the page. Not before its data is there, which nothing else waits for.
+    if (/^\d/.test(version)) loaded.then(() => post("/api/drawn", { plugin: name, version, parts: page.drawn(name) })).catch(() => {})
+  }
 }
 const pluginsChanged = () => (loading = loading.then(loadPlugins))
 
@@ -414,7 +423,6 @@ changes.addEventListener("people", () => {
   for (const name of [...page.names("me"), ...page.names("access/")]) load(name)
 })
 changes.addEventListener("sessions", refresh)
-changes.addEventListener("plugin", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {
   for (const name of page.names("")) if (name.split(/[@/]/)[0] === event.data && name.includes("/") && !finals.has(name)) load(name)

@@ -3,7 +3,7 @@ namespace modeltools.server
 
 @derive(std.Json, roam.Shape)
 struct ListArgs {
-    @std.Json(rename: "type") @roam.Shape(name: "type", one_of: "image,classifier") pub kind: str
+    @std.Json(rename: "type") @roam.Shape(name: "type", one_of: "chat,image,classifier") pub kind: str
     /// Narrows the list by the starts of words in a provider's or model's name.
     pub query: str = ""
 }
@@ -70,7 +70,7 @@ priv fn matches(asked: [str], text: str) -> bool {
     true
 }
 
-/// The image or classifier models there is a key for.
+/// The models of one type there is a key for.
 priv fn list_models(all: std.Map<str, Vec<ai.Model>>, a: ListArgs) -> Vec<FoundProvider> needs { std.sys.Env, std.sys.Fs } fails { host.Refused } {
     let saved = try { ai.saved_keys()? } catch { _ => fail host.Refused { message: "the saved keys can't be read" } }
     let asked = letters(a.query)
@@ -161,7 +161,7 @@ priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { std.sys.C
 
 fn about() -> roam.About {
     roam.About { version: 1, methods: [
-        roam.Method { name: "models", takes: roam.shape<ListArgs>(), answers: roam.shape<Vec<FoundProvider>>(), agents: "viewer", safe: true, tool: "List the image or classifier models you may use, by provider." }
+        roam.Method { name: "models", takes: roam.shape<ListArgs>(), answers: roam.shape<Vec<FoundProvider>>(), agents: "viewer", safe: true, tool: "List the chat, image or classifier models you may use, by provider." }
         roam.Method { name: "classify", takes: roam.shape<ClassifyArgs>(), answers: roam.shape<std.Map<str, std.json.Value>>(), agents: "viewer", safe: true, tool: "Ask a classifier model questions about `state` and about pictures. One call answers all questions. A bool answers with the probability of true, a choice with its label and all probabilities, and a score with a place on the scale, where the lowest level is 0. To judge several things, make one call for each." }
         roam.Method { name: "generate_images", takes: roam.shape<DrawArgs>(), answers: roam.shape<MadePictures>(), agents: "viewer", tool: "Make pictures with an image model. The person sees them in the chat, and they are saved as files whose paths you get. Read a file to look at it yourself. It costs money and can take minutes." }
     ] }

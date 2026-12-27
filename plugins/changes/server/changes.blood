@@ -195,10 +195,13 @@ layer Changes: host.Plugin needs { host.Reach, std.sys.Process } {
     }
 }
 
+/// Pi's agents get no tools for this either.
+const GIT: str = "agents run `git` with `bash`"
+
 fn about() -> roam.About {
     roam.About { version: 1, methods: [
-        roam.Method { name: "stack", takes: roam.shape<str>(), answers: roam.shape<Stack>(), people: "editor" }
-        roam.Method { name: "diff", takes: roam.shape<str>(), answers: roam.shape<Diff>(), people: "editor" }
+        roam.Method { name: "stack", takes: roam.shape<str>(), answers: roam.shape<Stack>(), people: "editor", people_only: GIT }
+        roam.Method { name: "diff", takes: roam.shape<str>(), answers: roam.shape<Diff>(), people: "editor", people_only: GIT }
     ] }
 }
 
