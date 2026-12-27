@@ -2,7 +2,7 @@
 
 This is [Pi Roam](https://pi.dev/roam) rebuilt in Blood. The aim is everything a person can do in Pi Roam, with native speed, and software that can change itself while it runs.
 
-Read [README.md](README.md) for the parts, [TODO.md](TODO.md) for what is next, [LESSONS.md](LESSONS.md) before writing Blood, and [PLUGINS.md](PLUGINS.md) before touching a plugin.
+Read [README.md](README.md) for the parts, [PORTING.md](PORTING.md) for what is ported and where our design differs, [TODO.md](TODO.md) for what is next, [LESSONS.md](LESSONS.md) before writing Blood, and [PLUGINS.md](PLUGINS.md) before touching a plugin.
 
 ## Keep the to-do list up to date
 
@@ -14,7 +14,9 @@ Read [README.md](README.md) for the parts, [TODO.md](TODO.md) for what is next, 
 - When the owner decides something, write it under "Decided", and change what it contradicts.
 - Before you stop, make "Now" say where you are, so someone on another machine can go on.
 
-Also in the same commit: update the Pi Roam table in `README.md` when a feature changes, `PLUGINS.md` when plugins can do something new, and `LESSONS.md` when something cost you time. Change the old text. Don't add notes about changes.
+Also in the same commit: update `PORTING.md` when a feature or a design decision changes, `PLUGINS.md` when plugins can do something new, and `LESSONS.md` when something cost you time. Change the old text. Don't add notes about changes.
+
+In `PORTING.md`, change the mark of the line, the state after the plugin's name, and the counts at the top. The same counts are in `README.md`. A line gets `[x]` only when you saw it work. When you port a plugin, look at Pi's own README again, because Pi changes too.
 
 ## Rules
 

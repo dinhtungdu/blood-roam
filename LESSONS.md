@@ -13,7 +13,7 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 - Cloning this repo needs Git 2.29 or newer, because it uses SHA-256 commit IDs.
 - `~/.blood/default/share/skill/std.sig` has every signature of the standard library. Search it instead of guessing a name.
 - `/tmp/src/b22/docs/guide` and `pkg/*/README.md` are the best docs. `blood guide TOPIC` prints the guides.
-- To compare, clone [Pi](https://github.com/earendil-works/pi). Roam is in `apps/roam`. The table in `README.md` compares with `cd9c7cd`.
+- To compare, clone [Pi](https://github.com/earendil-works/pi). Roam is in `apps/roam`. `PORTING.md` names the commit it compares with.
 
 ## Blood
 

@@ -2,7 +2,7 @@
 
 [Pi Roam](https://pi.dev/roam), rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.22.
 
-To work on it, start with [AGENTS.md](AGENTS.md). [TODO.md](TODO.md) has what is left, and [LESSONS.md](LESSONS.md) what we learned.
+To work on it, start with [AGENTS.md](AGENTS.md). [PORTING.md](PORTING.md) has what is ported, [TODO.md](TODO.md) what is next, and [LESSONS.md](LESSONS.md) what we learned.
 
     ./build.sh
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
@@ -34,30 +34,17 @@ If a change of your own makes the page unusable, open `/safe`: Roam as it was sh
 The core is what must work for the agent to repair the rest: the server with its sign-in and roles, the sessions' logs, the agent's loop with shortening and waiting, the models' APIs, and the building and running of plugins.
 It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wait`. A plugin's tool with the same name takes their place. Everything else is a plugin, and new things should be too.
 
-## Pi Roam's features
+## What is ported from Pi Roam
 
-Compared with Pi Roam at `cd9c7cd`. "Part" means the main use works and the rest is missing.
+[PORTING.md](PORTING.md) has every feature of Pi Roam, whether it is here, and where our design departs from Pi's.
 
-| Pi Roam plugin | Here |
-| --- | --- |
-| tools, runner | yes |
-| sessions, transcript, coding, harness, control, sign-in, environments | part |
-| providers | part: models on the Anthropic, OpenAI Chat Completions, OpenAI Responses (also on Azure), Gemini, Vertex (with a key), Mistral, Amazon Bedrock and pi-messages (Radius) APIs, with thinking, images, caching and cost. A model and thinking picker, saved keys, sign-in with ChatGPT and OpenRouter, and new tries when a provider is busy. Missing: the other sign-ins, the Codex API, Google AI Ultra (Google must approve each app), classifiers on llama.cpp. Image and classifier models work on every API in pi.dev's list. Only the first two chat APIs have been tried on a real account |
-| prompt | part: instructions for all chats, a project or one chat, AGENTS.md files, skills, which a message can name with `@`, and saved prompts with `/`, from the computer the session works on. Each can be turned off for a chat, a project or everything. Missing: several texts for one place, and a switch for only the home folder's files |
-| files | part: folders, text, Markdown and pictures next to the chat, which follow changes, and downloads. Missing: uploads, `@` mentions, sound, video and PDF |
-| git, vcs | part: what isn't committed, the branch's commits and their diffs, and comments on lines that go to the agent together. Missing: spans of commits, old and new side by side, colored code, comments the agent leaves or answers |
-| terminals | part: terminals next to the chat that outlive restarts and crashes of Roam, which the person and the agent both use, with a row of keys on a phone. Missing: mouse clicks in programs |
-| ssh | part: a session can work on another computer, with its commands, files, Git and terminals there. Host keys are only trusted by a person, and agents can be kept off a computer. Roam signs in with its own key or with your SSH setup. Missing: passwords and pasted keys, moving a session to another computer |
-| ports, shell-env, secrets | no |
-| model-tools | part: the agent lists image and classifier models, asks classifiers and makes pictures, which show in the chat. Missing: the switches that turn these tools off |
-| subagents, agent-to-agent | no plugin of its own, but a plugin can start sessions that belong to another one and wait for them, so the agent can build it |
-| context, mentions, search, mcp, debug, docs | no |
-| things: people, groups, roles, invites | part: roles in all of Roam, a project or a session, with Pi Roam's rules, groups, private sessions, invite links, signed-in browsers and links for another one. Missing: roles for the agents of a session, and roles on single things such as a key |
-| preferences, commands, layout, home, chrome, onboarding, translations | no |
-| plugins (Chord) | part: page parts, server sides that keep running and restart after a crash, background work, kept data, calls, live values and events between plugins, agent tools, instructions and hooks, tables (SQLite), jobs that outlive a crash and new code, places on the server side that other plugins add to, live swaps with a way back. Left out on purpose: plugins from npm, and versions of what one plugin gives another |
-| the agent's work after a crash (Durable) | part: it goes on from the last finished step, and a command that was cut off does not run twice. A tool can wait for a time, a signal or the person for days without a program running, also before it runs, and sessions can belong to a tool call of another one. A conversation that gets too long for the model is summed up by it, and the page keeps all of it. A plugin can write that summary instead, or refuse. Missing: branches of one conversation, and shortening one by hand |
-| canvas, markdown-documents, html-widgets | no |
-| auth, radius, public-address, host-bridge, backup | no |
+| | Ported | Part | Missing | Left out |
+| --- | --- | --- | --- | --- |
+| Pi's 44 plugins | 1 | 23 | 17 | 3 |
+| Their features, with the base | 98 | 39 | 236 | 7 |
+| Studio's features | 0 | 1 | 39 | 0 |
+
+Of 44 design decisions, 9 are the same, 23 differ and 12 are missing here.
 
 ## License
 
