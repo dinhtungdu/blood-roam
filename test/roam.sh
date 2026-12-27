@@ -12,7 +12,7 @@ code=$work/data/core/source/server/main.blood
 ask() { curl -s -b "roam=$(cat "$work/data/token")" http://127.0.0.1:$port/api/sessions; }
 want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }
 
-want "$(cat "$work/err")" "/?token=" "the sign-in link"
+comes 'cat "$work/err"' "/?token=" "the sign-in link"
 want "$(bin/roam apply 2>&1 || true)" "no copy" "apply before edit"
 bin/roam edit 2> /dev/null
 change "$code" 's|if req.route_id == VERSION {|if req.route_id == SESSIONS { return http.Response.text(200, "changed by itself") }\n    &|'

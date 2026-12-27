@@ -28,6 +28,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] `plugin ask` asks as the owner, so an agent can get past `people_only` with it
 - [ ] Building an app from a plain request with a real cheap model, now that the starter is a counter
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
+- [ ] The server that `roam apply` starts to try a new core can stay behind. One did after `test/roam.sh` on a busy Mac, with its stdin still open
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call
 

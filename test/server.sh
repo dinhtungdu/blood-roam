@@ -213,7 +213,7 @@ if pgrep -f "^sleep 81.$port"; then echo "FAIL: Stop left a helper running"; exi
 want "$(log | tail -1)" stopped "nothing wakes a stopped agent"
 say 'RUN {"name":"helper__later","input":{"task":"third"}}'
 comes log '"by":{"kind":"subagent","id":"'$id'.5","name":"third"}' "a helper that nobody waits for reports in a message"; rest
-want "$(cat "$work/data/sessions/$id/1/request.json")" '<sender kind=\"subagent\" conversation=\"'$id'.5\" name=\"third\"/>' "which the agent reads"; want "$(log | tail -1)" done "and answers"
+comes 'cat "$work/data/sessions/$id/1/request.json"' '<sender kind=\"subagent\" conversation=\"'$id'.5\" name=\"third\"/>' "which the agent reads"; comes 'log | tail -1' done "and answers"
 decide() { me -X POST -d "$1" $url/api/ask/helper/decide; }
 say 'RUN {"name":"bash","input":{"command":"echo careful"}}'
 comes 'log | tail -1' '"text":"for a yes"' "a hook lets a tool wait"; want "$(now)" '["needs-you"' "the list says that it needs someone"
