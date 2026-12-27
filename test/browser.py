@@ -416,4 +416,5 @@ try:
     want(not browser.errors, "no errors on the page", browser.errors)
 finally:
     browser.program.kill()
+    browser.program.wait()
 print("browser: ok")
