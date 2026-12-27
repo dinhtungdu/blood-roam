@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Tries what agents are told besides their tools: instructions, AGENTS.md files, skills and saved prompts.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+port=8793
+work=$(mktemp -d)
+sed 's/:1"/:8086"/g' test/models.json > "$work/models.json"
+python3 test/model.py 8086 & model=$!
+export HOME=$work/home ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:8086 ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
+repo="$work/it's a repo"
+mkdir -p "$HOME/.config/pi/prompts" "$HOME/.agents/skills/tidy" "$repo/.git" "$repo/app/.pi/prompts" "$repo/.agents/skills/release" "$work/.agents/skills/outside"
+echo 'HOME-RULES' > "$HOME/.config/pi/AGENTS.md"
+echo 'TOP-RULES é' > "$repo/AGENTS.md"; echo 'not read' > "$repo/CLAUDE.md"; echo 'APP-RULES' > "$repo/app/CLAUDE.md"
+printf -- '---\nname: release\ndescription: Cut a release\n---\nSTEP-ONE\n' > "$repo/.agents/skills/release/SKILL.md"
+printf -- '---\ndescription: OUTSIDE-SKILL\n---\nx\n' > "$work/.agents/skills/outside/SKILL.md"
+printf -- '---\ndescription: Tidy up\ndisable-model-invocation: true\n---\nTIDY-STEPS\n' > "$HOME/.agents/skills/tidy/SKILL.md"
+printf -- '---\ndescription: Review a file\nargument-hint: FILE\n---\nNEAR review of $1.\n' > "$repo/app/.pi/prompts/review.md"
+echo 'far review' > "$HOME/.config/pi/prompts/review.md"
+bin/server $port 2> "$work/err" & server=$!
+trap 'kill $model $server 2>/dev/null; rm -rf "$work"' EXIT
+sleep 1.5
+url=http://127.0.0.1:$port
+token=$(cat "$work/data/token")
+want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; }
+lacks() { [[ $1 != *"$2"* ]] || { echo "FAIL ($3): found $2 in: $1"; exit 1; }; }
+me() { curl -s -b "roam=$token" -H 'X-Roam: 1' "$@"; }
+ask() { me -H "X-Roam-At: ${3:-$id}" -d "$2" $url/api/ask/prompt/$1; }
+id=$(me -d "$(jq -nc --arg cwd "$repo/app" '{$cwd}')" $url/api/sessions | jq -r .id)
+other=$(me -d "$(jq -nc --arg cwd "$HOME" '{$cwd}')" $url/api/sessions | jq -r .id)
+say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/${2:-$id}/say; for _ in $(seq 40); do sleep 0.25; [ -e "$work/data/sessions/${2:-$id}/working" ] || return 0; done; echo "FAIL: no answer"; exit 1; }
+sent() { cat "$work/data/sessions/${1:-$id}/request.json"; }
+system() { sent "${1:-$id}" | jq -r '.system | if type=="array" then map(.text)|join("") else . end'; }
+last() { sent | jq -r '.messages[-1].content | if type=="array" then map(.text // "")|join("") else . end'; }
+
+say hello
+got=$(system)
+want "$(grep -oE 'HOME-RULES|TOP-RULES é|APP-RULES' <<< "$got" | tr '\n' ' ')" "HOME-RULES TOP-RULES é APP-RULES" "AGENTS.md files, the nearest last"
+lacks "$got" "not read" "one file for each folder"
+want "$got" "<description>Cut a release</description>" "a skill"; want "$got" "it's a repo/.agents/skills/release/SKILL.md</location>" "and where it is"
+lacks "$got" "STEP-ONE" "its text is only read when it is needed"; lacks "$got" "Tidy up" "a skill for people isn't offered"; lacks "$got" "OUTSIDE-SKILL" "nothing from above the repository"
+
+say "/review 'a b.txt'"
+want "$(last)" "NEAR review of a b.txt." "the nearest saved prompt, filled in"
+want "$(me $url/api/sessions/$id/log/0)" "\"text\":\"/review 'a b.txt'\"" "the chat keeps what was typed"
+say "/nothing here"; want "$(last)" "/nothing here" "an unknown one stays as it is"
+say "Please @tidy, now."; want "$(last)" "Please @tidy, now." "a message that names a skill"; want "$(last)" "TIDY-STEPS" "comes with it"
+want "$(sent | jq -r '.messages|map(.content[]?.text // "")|join("|")')" "NEAR review" "earlier messages stay as they were given"
+
+# Instructions for everything and for one chat.
+ask write '{"at":"roam","text":"FOR-ALL"}' > /dev/null; ask write "{\"at\":\"$id\",\"text\":\"FOR-ONE\"}" > /dev/null
+say again; want "$(system)" "FOR-ALL" "instructions for all chats"; want "$(system)" "FOR-ONE" "and for this one"
+say hi "$other"; want "$(system "$other")" "FOR-ALL" "another chat has the first"; lacks "$(system "$other")" "FOR-ONE" "but not the second"
+want "$(ask write '{"at":"77","text":"x"}')" "no place 77" "a place that isn't there"
+say $'RUN {"name":"bash","input":{"command":"plugin ask prompt write \'{\\"at\\":\\"roam\\",\\"text\\":\\"FROM-AGENT\\"}\'"}}'
+want "$(system)" "FROM-AGENT" "the agent keeps one, and has it from its next step on"
+
+# Turned off.
+ask use '{"what":"agents","at":"roam"}' > /dev/null; ask use "{\"what\":\"template\",\"at\":\"$id\"}" > /dev/null
+say "/review x"; lacks "$(system)" "TOP-RULES" "AGENTS.md files turned off"; want "$(last)" "/review x" "saved prompts turned off here"
+want "$(ask here null | jq -c .off)" "{\"agents\":\"roam\",\"skill\":\"\",\"template\":\"$id\"}" "the page sees where"
+ask use '{"what":"agents","at":""}' > /dev/null; say x; want "$(system)" "TOP-RULES" "and on again"
+
+# Someone who may only write still gets saved prompts, and an editor of one chat can't change what holds for all.
+ask use '{"what":"template","at":""}' > /dev/null
+link=$(me -d "{\"at\":\"$id\",\"role\":\"participant\",\"uses\":1}" $url/api/people/invite | jq -r .path); both=${link#*#}
+curl -s -c "$work/kim" -H 'X-Roam: 1' -d "{\"id\":\"${both%%.*}\",\"secret\":\"${both#*.}\",\"name\":\"Kim\"}" $url/api/join
+kim() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $id" -d "$2" $url/api/$1; }
+kim sessions/$id/say '{"text":"/review kims.txt"}'; sleep 2.5; want "$(last)" "NEAR review of kims.txt." "for someone who may only write"
+me -d "{\"at\":\"$id\",\"who\":\"person/$(kim people/me '{}' | jq -r .id)\",\"role\":\"editor\"}" $url/api/people/role > /dev/null
+want "$(kim ask/prompt/write '{"at":"roam","text":"KIM"}')" "can't change" "an editor of one chat can't change it for all"
+want "$(kim ask/prompt/write "{\"at\":\"$id\",\"text\":\"KIM\"}")" null "but can there"
+echo "prompt: ok"

@@ -24,7 +24,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "user" => {
             // Nobody needs to read their own name.
             let mine = item.by.is_empty() || item.by == (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).name
-            "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by)}</small>" }}$text</div>"
+            "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by)}</small>" }}$text${if item.given.is_empty() { "" } else { "<details><summary>What the agent read</summary><div class=\"thinking\">${roam.safe(item.given)}</div></details>" }}</div>"
         }
         "reply" => "<div class=\"item reply\">${roam.markdown(item.text)}</div>${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}"
         "thinking" => "<details class=\"item\"><summary>Thinking</summary><div class=\"thinking\">$text</div></details>"

@@ -1,0 +1,171 @@
+/// The Instructions pane next to a chat, and the list that comes up while a message begins with `/` or names a skill with `@`.
+namespace prompt.page
+
+@derive(std.Json)
+struct Doc { pub kind: str, pub from: str, pub path: str, pub name: str = "", pub about: str = "", pub hint: str = "", pub asked_for: bool = false, pub why: str = "" }
+
+@derive(std.Json)
+struct Spot { pub at: str, pub text: str = "", pub may: bool = false }
+
+@derive(std.Json)
+struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = [], pub off: std.Map<str, str> = std.Map.new(), pub problem: str = "" }
+
+@derive(std.Json)
+struct Write { pub at: str, pub text: str }
+
+@derive(std.Json)
+struct Use { pub what: str, pub at: str }
+
+/// What came of the last change, and the place it was in.
+@derive(std.Json)
+struct Look { pub at: str = "", pub said: str = "", pub failed: bool = false }
+
+/// What the composer gives its menu, and what it is told to write.
+@derive(std.Json)
+struct Typed { pub text: str = "" }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str }
+
+const STYLE: str = """
+.told { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 24px; overflow-wrap: anywhere }
+.told form { display: block; padding: 0; margin: 0 0 16px }
+.told .line { align-items: center; margin: 0 0 6px }
+.told label { flex: 1; min-width: 0 }
+.told textarea { min-height: 64px; max-height: 40dvh }
+.told .head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; border-top: 1px solid var(--line); padding-top: 14px }
+.told .head h3 { flex: 1; margin: 0 }
+.told select { width: auto; font-size: 14px; min-height: 40px }
+.told ul { list-style: none; margin: 6px 0 18px; padding: 0 }
+.told li { padding: 7px 0 }
+.told li p { margin: 0 }
+.told li a { color: inherit }
+.told small { color: var(--quiet); font-size: 13px }
+"""
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "tab", slot: "side.tabs", order: 400, reads: ["place"] },
+        roam.Part { name: "pane", slot: "side.prompt", reads: ["session", "me", "prompt/here"] },
+        roam.Part { name: "menu", slot: "composer.menu", reads: ["session", "prompt/here"] },
+    ] } }
+    if a.part == "tab" {
+        let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+        return roam.Answer { html: "<a href=\"#${roam.safe(place.name)}/prompt\"${if place.pane == "prompt" { " aria-current=\"page\"" } else { "" }}>Instructions</a>" }
+    }
+    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    let got = roam.data<Here>(a, "prompt/here")
+    // Right after another chat was opened, this is still about the one before it.
+    if got is .Some(h) { if h.session != s.id { got = .None } }
+    if a.part == "menu" {
+        let typed = roam.from<Typed>(a.given) ?? Typed {}
+        if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: "composer/composer", name: "put", value: a.happened.value.clone() }) }] } }
+        return roam.Answer { html: menu(got ?? return roam.Answer {}, typed.text) }
+    }
+    let look = roam.from<Look>(a.state) ?? Look {}
+    if a.what == "happened" { return happened(a.happened, look) }
+    let name = "this project"
+    for p in (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects { if p.id == s.project { name = p.name.clone() } }
+    roam.Answer { html: "<style>$STYLE</style><div class=\"told\" key=\"${roam.safe(s.id)}\">${pane(got ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, s, name, look)}</div>" }
+}
+
+fn happened(h: roam.Happened, look: Look) -> roam.Answer {
+    if h.name == "changed" { return roam.state(Look { at: look.at.clone(), said: if h.ok { "Saved. The agent reads it from its next step on." } else { h.value.clone() }, failed: !h.ok }) }
+    if h.name == "save" {
+        let out = roam.state(Look { at: h.value.clone() })
+        out.calls = [roam.Call { to: "prompt/write", args: roam.json(Write { at: h.value.clone(), text: h.fields.lookup("text") ?? "" }), then: "changed" }]
+        return out
+    }
+    // One for each kind: "off-skill" with the place as its value.
+    let what = h.name["off-".len()..h.name.len()].clone()
+    let out = roam.state(Look { at: what.clone() })
+    out.calls = [roam.Call { to: "prompt/use", args: roam.json(Use { what, at: h.value.clone() }), then: "changed" }]
+    out
+}
+
+fn said(look: Look, at: str) -> str {
+    if look.at != at || look.said.is_empty() { return "" }
+    "<p class=\"${if look.failed { "error" } else { "note" }}\" role=\"status\">${roam.safe(look.said)}</p>"
+}
+
+fn title(at: str, project: str) -> str { if at == "roam" { "All chats" } else if at.starts_with("project/") { "All chats in ${roam.safe(project)}" } else { "Only this chat" } }
+
+fn pane(h: Here, s: roam.Session, project: str, look: Look) -> str {
+    let out = "<h3>What the agent should always know or do</h3>"
+    for spot in h.spots {
+        let at = roam.safe(spot.at)
+        let name = title(spot.at, project)
+        if !spot.may {
+            if !spot.text.is_empty() { out.push("<label>$name</label><p class=\"item user\">${roam.safe(spot.text)}</p>") }
+            continue
+        }
+        out.push("<form key=\"$at\" on-submit=\"save\" data-value=\"$at\"><div class=\"line\"><label for=\"told-$at\">$name</label><button>Save</button></div><textarea id=\"told-$at\" name=\"text\" value=\"${roam.safe(spot.text)}\" placeholder=\"${if spot.at == "roam" { "For example: answer in short sentences" } else if spot.at == s.id { "For example: only plan, change no files yet" } else { "For example: dates look like 2026-12-27" }}\"></textarea>${said(look, spot.at)}</form>")
+    }
+    if !h.problem.is_empty() { return "$out<p class=\"error\" role=\"alert\">${roam.safe(h.problem)}</p>" }
+    out.push(section(h, s, project, look, "agents", "AGENTS.md files", "Roam looks for <code>AGENTS.md</code> or <code>CLAUDE.md</code> in the chat's folder, the folders above it, and <code>~/.config/pi</code>."))
+    out.push(section(h, s, project, look, "skill", "Skills", "Guides the agent reads when a task needs them. Write <code>@</code> and a name to have it use one. They are in <code>.agents/skills</code> of the chat's folder or your home folder."))
+    out.push(section(h, s, project, look, "template", "Saved prompts", "Write <code>/</code> at the start of a message to use one. They are <code>.md</code> files in <code>.pi/prompts</code> of the chat's folder, or in <code>~/.config/pi/prompts</code>."))
+    out
+}
+
+fn section(h: Here, s: roam.Session, project: str, look: Look, kind: str, name: str, help: str) -> str {
+    let off = h.off.lookup(kind) ?? ""
+    let choices = "<option value=\"\"${if off.is_empty() { " selected" } else { "" }}>Used</option>"
+    let can = false
+    for spot in h.spots {
+        if spot.at == off || spot.may { choices.push("<option value=\"${roam.safe(spot.at)}\"${if spot.at == off { " selected" } else { "" }}>Off: ${std.text.lower(title(spot.at, "")[0..1])}${title(spot.at, project)[1..title(spot.at, project).len()]}</option>") }
+        if spot.may { can = true }
+    }
+    let list = ""
+    let id = roam.safe(s.id)
+    if off.is_empty() { for d in h.docs {
+        if d.kind != kind { continue }
+        let path = roam.safe(d.path)
+        // The Files pane shows only the computer the chat works on.
+        let file = if d.from == "roam" { "<small>$path, on Roam's own computer</small>" } else { "<a href=\"#$id/files/${roam.safe(roam.address(d.path[1..d.path.len()]))}\"><small>$path</small></a>" }
+        let sign = if kind == "template" { "/" } else { "@" }
+        let head = if kind == "agents" { "" } else { "<p><strong>$sign${roam.safe(d.name)}</strong>${if d.hint.is_empty() { "" } else { " <small>${roam.safe(d.hint)}</small>" }}${if d.asked_for { " <small>only when named</small>" } else { "" }}</p>" }
+        let words = if !d.why.is_empty() { "<p class=\"error\">Not used. ${roam.safe(d.why)}</p>" } else if d.about.is_empty() { "" } else { "<p>${roam.safe(d.about)}</p>" }
+        list.push("<li key=\"$path\">$head$words$file</li>")
+    } }
+    let empty = if off.is_empty() && list.is_empty() { "<p class=\"note\">None here.</p>" } else { "" }
+    "<section key=\"$kind\"><div class=\"head\"><h3>$name</h3><select aria-label=\"$name\" on-change=\"off-$kind\"${if can { "" } else { " disabled" }}>$choices</select></div><p class=\"note\">$help</p>${said(look, kind)}$empty<ul>$list</ul></section>"
+}
+
+/// The skills or saved prompts that fit what is being typed. Each button's value is the whole message with that name in it.
+fn menu(h: Here, text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let from = b.len()
+    while from > 0 && !std.bytes.is_space(b[from - 1]) { from -= 1 }
+    let word = text[from..text.len()].clone()
+    let kind = if word.starts_with("/") && from == 0 { "template" } else if word.starts_with("@") { "skill" } else { return "" }
+    if !(h.off.lookup(kind) ?? "").is_empty() { return "" }
+    let typed = std.text.lower(word[1..word.len()])
+    // Names that begin with it come before names that only have it in them.
+    let first: Vec<Doc> = []
+    let second: Vec<Doc> = []
+    for d in h.docs {
+        if d.kind != kind || !d.why.is_empty() || std.text.split_whitespace(d.name).len() != 1 { continue }
+        let name = std.text.lower(d.name)
+        if name.starts_with(typed) { first.push(d.clone()) } else if name.contains(typed) { second.push(d.clone()) }
+    }
+    for d in second { first.push(d.clone()) }
+    if first.is_empty() { return "" }
+    let before = text[0..from].clone()
+    let out = "<div class=\"menu\" role=\"listbox\" aria-label=\"${if kind == "skill" { "Skills" } else { "Saved prompts" }}\" picks>"
+    for d in first {
+        let sign = word[0..1].clone()
+        out.push("<button type=\"button\" role=\"option\" keep-focus on-click=\"pick\" key=\"${roam.safe(d.path)}\" data-value=\"${roam.safe(before)}$sign${roam.safe(d.name)} \"><strong>$sign${roam.safe(d.name)}</strong> <small>${roam.safe(if d.hint.is_empty() { d.about.clone() } else { "${d.hint} · ${d.about}" })}</small></button>")
+    }
+    "$out</div>"
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "the list has what fits the last word" {
+    let h = Here { session: "1", docs: [Doc { kind: "skill", from: "home", path: "/a", name: "prerelease" }, Doc { kind: "skill", from: "home", path: "/b", name: "release" }, Doc { kind: "template", from: "home", path: "/c", name: "review" }] }
+    let at = menu(h, "Then <b> @REL")
+    assert at.contains("data-value=\"Then &lt;b&gt; @release \"") && (at.find("@release") ?? 9999) < (at.find("@prerelease") ?? 0) && !at.contains("review")
+    assert menu(h, "/r").contains("/review ") && menu(h, "a /r").is_empty() && menu(h, "/review x").is_empty() && menu(h, "me@rel").is_empty() && menu(h, "@none").is_empty()
+}

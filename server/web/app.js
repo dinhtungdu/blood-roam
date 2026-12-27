@@ -10,7 +10,7 @@ let apps = []
 let current = null // the session on screen, as far as its log has been read
 let signIn = { step: "", url: "", problem: "" }
 
-const failed = async (res) => ({ ok: false, value: (await res?.text()) || "The server can't be reached" })
+const failed = async (res) => ({ ok: false, refused: res?.status === 403, value: (await res?.text()) || "The server can't be reached" })
 // Sends something and answers how it went. An answer that isn't JSON is only text.
 async function ask(path, body) {
   const res = await post(path, body).catch(() => null)
@@ -75,8 +75,11 @@ function take(s, e, changed) {
     while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
   }
   if (e.kind === "user") {
-    add({ kind: "user", text: e.text, by: e.by ?? "" })
+    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? "" }))
     s.busy = true
+  } else if (e.kind === "given") {
+    const item = s.said.get(e.seen)
+    if (item) changed[`item/${item.key}`] = Object.assign(item, { given: e.text })
   } else if (e.kind === "delta") {
     more("reply")
   } else if (e.kind === "thinking") {
@@ -140,7 +143,10 @@ async function read(s) {
     s.at += end
     const changed = {}
     const before = JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)])
-    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) take(s, JSON.parse(line), changed)
+    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) {
+      take(s, JSON.parse(line), changed)
+      s.lines++
+    }
     if (JSON.stringify([publicPart(s), s.items.map((i) => i.key + i.kind)]) !== before) Object.assign(changed, view())
     page.setData(changed)
   }
@@ -161,7 +167,9 @@ function show() {
   if (current?.id !== known?.id) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
-    current = known ? { ...known, at: 0, next: 1, items: [], calls: new Map(), model: "", level: "", busy: false } : null
+    current = known ? { ...known, at: 0, next: 1, items: [], calls: new Map(), lines: 0, said: new Map(), model: "", level: "", busy: false } : null
+    // A server side can answer something else for another session.
+    for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
   document.title = known?.title ?? "Roam"
   page.setData({ place, sessions, apps, ...view() })
@@ -197,7 +205,8 @@ async function load(name) {
     const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
     if (got.answer?.final) finals.add(name)
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
-    page.setData(got.ok ? { [name]: got.answer } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
+    // Someone whose role is too low simply has no such data.
+    page.setData(got.ok || got.refused ? { [name]: got.answer ?? null } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
   } while (asking.get(name))
   asking.delete(name)
 }
@@ -243,6 +252,7 @@ const ACTIONS = {
     location.hash = made.answer.id
     return made
   },
+  part: ({ part, name, value }) => (page.tell(part, { name, value: value ?? "" }) ? undefined : { ok: false, value: `${part} is not on the page` }),
   go: ({ to }) => void (location.hash = to),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
@@ -273,7 +283,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { people: ["what"], say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 async function call(to, args) {
   const [plugin, name] = to.split("/")

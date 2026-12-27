@@ -23,7 +23,7 @@ priv fn add_from_person(events: [Event], mut sent: u64, end: u64, mut out: Vec<a
     while sent < end && sent < events.len() {
         let e = events[sent]
         // Whoever wrote first needs no name. Anyone else has one, so the agent knows who wants what.
-        if e.kind == "user" { out.push(ai.Message { role: "user", blocks: [ai.text_block(if e.by.is_empty() || e.by == first { e.text.clone() } else { "${e.by} writes:\n${e.text}" })] }) }
+        if e.kind == "user" { out.push(ai.Message { role: "user", blocks: [ai.text_block(if e.by.is_empty() || e.by == first { given(events, sent) } else { "${e.by} writes:\n${given(events, sent)}" })] }) }
         sent += 1
     }
 }
@@ -69,15 +69,16 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
     out
 }
 
-test "a message sent during a reply goes after it, and results are in the order of their calls" {
+test "a message sent during a reply goes after it, as a plugin changed it, and results are in the order of their calls" {
     let log: Vec<Event> = [
         Event { kind: "user", text: "hi", by: "Ann" },
         Event { kind: "user", text: "and?", by: "Kim" },
+        Event { kind: "given", text: "and now?", seen: 1 },
         Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a" }, ai.Block { kind: "call", id: "b" }] },
         Event { kind: "result", call_id: "b", text: "2" },
         Event { kind: "result", call_id: "a", text: "1" },
     ]
     let got: Vec<str> = []
     provide { std.sys.MemFs } { for m in messages(log, "/s") { got.push("${m.role} ${m.blocks[0].text}") } }
-    assert std.text.join(got, ",") == "user hi,assistant ,result 1,result 2,user Kim writes:\nand?"
+    assert std.text.join(got, ",") == "user hi,assistant ,result 1,result 2,user Kim writes:\nand now?"
 }

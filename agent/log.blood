@@ -2,7 +2,8 @@
 /// The server and the page both read a session from this file.
 namespace agent
 
-/// `kind` is start, model, user, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// `kind` is start, model, user, given, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// A given event has the text the agent reads in place of the message at the event `seen`, because a plugin changed it.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
 /// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
@@ -88,6 +89,27 @@ pub fn needs_reply(events: [Event]) -> bool {
     waiting
 }
 
+/// The first event the model hasn't been given. Messages from there on are still unanswered.
+priv fn first_unseen(events: [Event]) -> u64 {
+    let out: u64 = 0
+    let i: u64 = 0
+    for e in events {
+        i += 1
+        if e.kind == "assistant" { out = e.seen } else if e.kind == "stopped" { out = i }
+    }
+    out
+}
+
+/// What the model reads for the message at the event `at`.
+priv fn given(events: [Event], at: u64) -> str {
+    let i = at + 1
+    while i < events.len() {
+        if events[i].kind == "given" && events[i].seen == at { return events[i].text.clone() }
+        i += 1
+    }
+    events[at].text.clone()
+}
+
 /// Whether an agent that ended now would leave something undone.
 priv fn unfinished(events: [Event]) -> bool {
     let out = false
@@ -107,7 +129,7 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
                 again = 0
             }
             "resumed" => again += 1
-            "user" | "model" | "signal" => ()
+            "user" | "given" | "model" | "signal" => ()
             "delta" | "thinking" | "retry" | "shortening" => began = true
             _ => {
                 began = true

@@ -1,0 +1,184 @@
+/// The files that tell an agent something, as Pi has them: AGENTS.md files, skills and saved prompts.
+/// They are read where the session works, on this computer or another one, by one small script.
+namespace prompt.server
+
+/// `kind` is agents, skill or template, and `from` is home, project, or roam for a file of the computer Roam runs on when the session works on another one.
+/// `asked_for` is a skill that is only used when a person names it. `why` says why a file isn't used, empty when it is.
+@derive(std.Json)
+struct Doc { pub kind: str, pub from: str, pub path: str, pub name: str = "", pub about: str = "", pub hint: str = "", pub asked_for: bool = false, pub why: str = "", pub text: str = "" }
+
+/// Prints a kind, a path and a text for each file, with a zero byte after each. `$1` is `home` for only the AGENTS.md of the home folder.
+/// The nearest skills and prompts come first, and the nearest AGENTS.md last.
+const LOOK: str = r#"
+LC_ALL=C; pi=~/.config/pi
+put() { [ -f "$2" ] && [ -r "$2" ] || return 1; local text; text=$(<"$2"); printf '%s\0%s\0%s\0' "$1" "$2" "${text:0:200000}"; } 2>/dev/null
+agents() { local n; for n in AGENTS.override.md AGENTS.md AGENTS.MD CLAUDE.md CLAUDE.MD; do put "agents $1" "${2%/}/$n" && return; done; }
+skills() {
+  local f; [ "$4" -lt 6 ] || return
+  if put "skill $1" "$2/SKILL.md"; then return; fi
+  for f in "$2"/*; do
+    if [ -d "$f" ]; then [ "${f##*/}" = node_modules ] || skills "$1" "$f" "$3" $(($4 + 1))
+    elif [[ $f == *.md ]] && [ "$3" = "$(($4 > 0))" ]; then put "skill $1" "$f"; fi
+  done
+}
+templates() { local f; for f in "$2"/*.md; do put "template $1" "$f"; done; }
+all() {
+  agents home "$pi"
+  [ "$1" = all ] || return
+  local up=() at=$PWD d
+  while :; do up=("$at" "${up[@]}"); [ "$at" = / ] && break; at=${at%/*}; at=${at:-/}; done
+  for d in "${up[@]}"; do [ "$d" -ef "$pi" ] || agents project "$d"; done
+  skills project "$PWD/.pi/skills" 0 0
+  at=$PWD
+  while :; do
+    d=${at%/}/.agents/skills; [ "$d" -ef ~/.agents/skills ] || skills project "$d" 1 0
+    [ -e "${at%/}/.git" ] || [ "$at" = / ] && break
+    at=${at%/*}; at=${at:-/}
+  done
+  skills home "$pi/skills" 0 0; skills home ~/.agents/skills 1 0
+  templates project "$PWD/.pi/prompts"; templates home "$pi/prompts"
+}
+all "$1" | iconv -c -f UTF-8 -t UTF-8; exit 0
+"#
+
+const ROOT: str = "../.."
+
+fn run_look(on: Option<host.Computer>, cwd: str, what: str) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let cmd = host.command(ROOT, on, cwd, ["bash", "-c", LOOK.clone(), "roam", what.clone()])?
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail host.Refused { message: "The folder $cwd can't be opened." } }
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail host.Refused { message: if out.stderr.trim().is_empty() { "The files there could not be read." } else { out.stderr.trim().clone() } } }
+    docs(out.stdout.split("\0"))
+}
+
+/// All files that count for a session.
+fn look(on: Option<host.Computer>, cwd: str) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let out: Vec<Doc> = []
+    if on.is_some() { for d in run_look(.None, "/", "home")? {
+        let one = d.clone()
+        one.from = "roam"
+        out.push(one)
+    } }
+    for d in run_look(on, cwd, "all")? { out.push(d.clone()) }
+    out
+}
+
+/// What the script printed, as files. Of two with the same name the first one counts.
+fn docs(said: [str]) -> Vec<Doc> {
+    let out: Vec<Doc> = []
+    let i: u64 = 0
+    while i + 2 < said.len() {
+        let what = said[i].split(" ")
+        let d = Doc { kind: what[0].clone(), from: what.get_cloned(1) ?? "", path: said[i + 1].clone() }
+        let text = said[i + 2].replace("\r\n", "\n")
+        i += 3
+        if text.starts_with("\u{FEFF}") { text = text["\u{FEFF}".len()..text.len()].clone() }
+        if text.trim().is_empty() { continue }
+        if d.kind == "agents" {
+            d.text = text
+            out.push(d)
+            continue
+        }
+        let (fields, body) = front(text)
+        let file = std.path.file_name(d.path) ?? ""
+        let loose = file != "SKILL.md"
+        d.about = (fields.lookup("description") ?? "").trim().clone()
+        d.text = body
+        if d.kind == "skill" {
+            // A loose file without a description is only some text next to the skills.
+            if d.about.is_empty() && loose { continue }
+            d.name = (fields.lookup("name") ?? "").trim().clone()
+            if d.name.is_empty() { d.name = std.path.file_name(std.path.parent(d.path) ?? "") ?? "" }
+            d.asked_for = std.text.lower(fields.lookup("disable-model-invocation") ?? "") == "true"
+            if d.about.is_empty() { d.why = "It has no description." }
+        } else {
+            d.name = file[0..file.len() - ".md".len()].clone()
+            d.hint = (fields.lookup("argument-hint") ?? "").trim().clone()
+            if d.about.is_empty() { d.about = first_line(d.text) }
+            if d.name.is_empty() || !one_word(d.name) { d.why = "Its name can't be typed after /, because it isn't one word." }
+        }
+        for other in out { if d.why.is_empty() && other.why.is_empty() && other.kind == d.kind && other.name == d.name { d.why = "${other.path} has the same name and comes first." } }
+        out.push(d)
+    }
+    out
+}
+
+fn one_word(name: str) -> bool { std.text.split_whitespace(name).len() == 1 && name.trim() == name }
+
+fn first_line(text: str) -> str {
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        if line.len() <= 60 { return line.clone() }
+        return "${line[0..line.floor_char_boundary(60)]}…"
+    }
+    ""
+}
+
+/// Splits a Markdown file into the fields at its top, between two lines of `---`, and the rest.
+/// It reads the part of YAML these files use: `key: value`, with quotes, or a longer text below it.
+fn front(text: str) -> (std.Map<str, str>, str) {
+    let fields: std.Map<str, str> = std.Map.new()
+    if !text.starts_with("---\n") { return (fields, text.clone()) }
+    let end = text[3..text.len()].find("\n---") ?? return (fields, text.clone())
+    // Nothing between the two lines.
+    if end == 0 { return (fields, text[7..text.len()].trim().clone()) }
+    let lines = text[4..end + 3].lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        i += 1
+        let colon = line.find(":") ?? continue
+        if colon == 0 || !is_key(line[0..colon]) { continue }
+        let below: Vec<str> = []
+        while i < lines.len() && (lines[i].is_empty() || lines[i].starts_with(" ") || lines[i].starts_with("\t")) {
+            below.push(lines[i].clone())
+            i += 1
+        }
+        fields.insert(line[0..colon].clone(), value(line[colon + 1..line.len()].trim(), below))
+    }
+    (fields, text[end + 7..text.len()].trim().clone())
+}
+
+fn is_key(name: str) -> bool {
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_') { return false } }
+    true
+}
+
+fn value(first: str, below: [str]) -> str {
+    if first.starts_with("|") || first.starts_with(">") {
+        let lines: Vec<str> = []
+        for line in below { lines.push(line.trim().clone()) }
+        return std.text.join(lines, if first.starts_with("|") { "\n" } else { " " }).trim().clone()
+    }
+    let all = first.clone()
+    for line in below { if !line.trim().is_empty() { all.push(" ${line.trim()}") } }
+    if all.starts_with("\"") {
+        let bytes = std.bytes.of_str(all)
+        let at: u64 = 1
+        while at < bytes.len() && bytes[at] != '"' { at += if bytes[at] == '\\' { 2 } else { 1 } }
+        if at >= bytes.len() { return all[1..all.len()].clone() }
+        return std.json.decode<str>(all[0..at + 1]) ?? all[1..at].clone()
+    }
+    if all.starts_with("'") {
+        let rest = all[1..all.len()].clone()
+        let inside = rest.replace("''", "\0")
+        let quoted = inside[0..inside.find("'") ?? inside.len()].clone()
+        return quoted.replace("\0", "'")
+    }
+    all[0..all.find(" #") ?? all.len()].trim().clone()
+}
+
+test "the top of a file is read as people write it" {
+    let (f, body) = front("---\nname: 'it''s'\ndescription: \"Cut a \\\"release\\\"\" # now\nlong: >\n  one\n  two\nplain: a: b # no\nnested:\n  name: x\n---\n\nDo it.\n")
+    assert f.lookup("name") == .Some("it's") && f.lookup("description") == .Some("Cut a \"release\"") && f.lookup("long") == .Some("one two") && f.lookup("plain") == .Some("a: b")
+    assert body == "Do it."
+    let (none, whole) = front("--- not one\ntext")
+    assert none.lookup("text").is_none() && whole == "--- not one\ntext"
+}
+
+test "the first of two names counts, and a skill needs a description" {
+    let all = docs("skill project\0/w/.agents/skills/a/SKILL.md\0---\ndescription: near\n---\nx\0skill home\0/h/a/SKILL.md\0---\nname: a\ndescription: far\n---\ny\0skill home\0/h/b/SKILL.md\0text\0template home\0/h/fix.md\0\n# Fix it\0template home\0/h/two words.md\0x\0".split("\0"))
+    assert all.len() == 5
+    assert all[0].name == "a" && all[0].why.is_empty() && all[1].why.contains("/w/.agents") && all[2].why.contains("no description")
+    assert all[3].name == "fix" && all[3].about == "# Fix it" && all[4].why.contains("one word")
+}

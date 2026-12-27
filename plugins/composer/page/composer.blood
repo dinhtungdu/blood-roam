@@ -14,6 +14,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let stop = if s.busy { "<button type=\"button\" on-click=\"stop\">Stop</button>" } else { "" }
     roam.Answer { html: """
 <form class="composer" on-submit="send">
+${roam.slot("composer.menu", "", roam.json(Typed { text: d.text.clone() }).encode())}
 <textarea name="text" rows="1" placeholder="Ask Pi to do something" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" enter-sends></textarea>
 ${roam.slot("composer.controls", "", "null")}$stop<button class="primary">Send</button>
 </form>$problem${roam.slot("composer.below", "", "null")}
@@ -22,6 +23,8 @@ ${roam.slot("composer.controls", "", "null")}$stop<button class="primary">Send</
 
 fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
     if h.name == "typed" { return roam.state(Draft { text: h.value.clone() }) }
+    // Another part, such as a list of names, has a new text for it.
+    if h.name == "put" { return roam.state(Draft { text: h.value.clone() }) }
     if h.name == "stop" { return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { session: s.id.clone() }) }] } }
     if h.name == "sent" {
         // What they wrote comes back when it wasn't sent.
@@ -33,6 +36,10 @@ fn happened(h: roam.Happened, s: roam.Session, d: Draft) -> roam.Answer {
     out.calls = [roam.Call { to: "roam/say", args: roam.json(Say { session: s.id.clone(), text: d.text.clone() }), then: "sent" }]
     out
 }
+
+/// What the parts in `composer.menu` get.
+@derive(std.Json)
+struct Typed { pub text: str }
 
 @derive(std.Json)
 struct Stop { pub session: str }

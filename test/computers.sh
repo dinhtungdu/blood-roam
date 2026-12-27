@@ -68,6 +68,11 @@ window=$(ask terminals/open "$(jq -nc --arg cwd "$repo" --arg session "$id" '{$s
 sleep 2; ask terminals/keys "{\"id\":\"$window\",\"keys\":[{\"text\":\"echo t-\$WHERE; pwd\"},{\"key\":\"Enter\"}],\"cols\":120,\"rows\":20}" "$id" > /dev/null; sleep 1
 want "$(ask terminals/screen "\"$window\"" "$id")" 't-far' "a terminal there"; want "$(ask terminals/screen "\"$window\"" "$id")" "it's a repo" "in the folder"
 
+# What the agent is told is read there too.
+echo THERE-RULES > "$repo/AGENTS.md"; mkdir -p "$repo/.pi/prompts"; echo 'say $1' > "$repo/.pi/prompts/greet.md"
+want "$(ask prompt/here null "$id" | jq -c '[.docs[]|select(.from=="project")|.path[-9:]]')" '["AGENTS.md","/greet.md"]' "AGENTS.md and saved prompts there"
+say "/greet you"; sleep 2; want "$(cat "$work/data/sessions/$id/request.json")" THERE-RULES "the agent gets its AGENTS.md"; want "$(log)" '"kind":"given","text":"say you' "and a saved prompt filled in"
+
 # Who may use it.
 ask computers/agents "{\"id\":\"$box\",\"on\":false}" > /dev/null
 say 'RUN {"name":"bash","input":{"command":"touch forbidden"}}'; sleep 2

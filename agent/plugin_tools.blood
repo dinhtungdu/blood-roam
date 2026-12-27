@@ -1,7 +1,7 @@
 /// What plugins add to the agent: tools, words for its instructions, and hooks into its work.
 namespace agent
 
-struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+struct Added { tools: Vec<ai.Tool>, owners: std.Map<str, str>, safe: Vec<str>, prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
 
 /// Tools that may run twice, because running them changes nothing.
 const SAFE: [str; 2] = ["read", "wait"]
@@ -17,7 +17,7 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
 priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let safe: Vec<str> = []
     for name in SAFE { safe.push(name.clone()) }
-    let out = Added { tools: tools(!s.on.is_empty()), owners: std.Map.new(), safe, prompt: "", before: [], after: [], shorten: [] }
+    let out = Added { tools: tools(!s.on.is_empty()), owners: std.Map.new(), safe, prompt: "", message: [], before: [], after: [], shorten: [] }
     for pair in plugin.additions(ai.data_dir(), s.home)? {
         let (name, about) = pair
         for t in about.tools {
@@ -33,6 +33,7 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
         // A plugin that can't answer now leaves its part out, so it can't stop the agent from repairing it.
         if about.hooks.contains("prompt") { words = ask_plugin(s, name, "prompt", "null", Open { call: ai.Block { kind: "" } }) ?? "" }
         if !words.is_empty() { out.prompt.push("\n\nFrom the plugin $name:\n$words") }
+        if about.hooks.contains("message") { out.message.push(name.clone()) }
         if about.hooks.contains("before_tool") { out.before.push(name.clone()) }
         if about.hooks.contains("before_shorten") { out.shorten.push(name.clone()) }
         if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
@@ -42,6 +43,29 @@ priv fn from_plugins(s: Settings) -> Added needs { std.sys.Clock, std.sys.Env, s
 
 priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall, o: Open) -> roam.Hooked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } {
     std.json.decode<roam.Hooked>(ask_plugin(s, name, method, std.json.encode(about), o)?) ?? roam.Hooked {}
+}
+
+/// Lets plugins change the messages the model hasn't seen yet, and writes down what they became. Answers whether it wrote anything.
+priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
+    let wrote = false
+    let i = first_unseen(events)
+    while i < events.len() {
+        let old = events[i]
+        if old.kind == "user" && given(events, i) == old.text {
+            let text = old.text.clone()
+            for name in added.message {
+                // One that can't answer now leaves the message as it is.
+                let said = std.json.decode<roam.Hooked>(ask_plugin(s, name, "message", std.json.encode(roam.Message { text: text.clone() }), Open { call: ai.Block { kind: "" } }) ?? "{}") ?? roam.Hooked {}
+                if said.text is .Some(t) { text = t.clone() }
+            }
+            if text != old.text {
+                append(log, Event { kind: "given", text, seen: i })?
+                wrote = true
+            }
+        }
+        i += 1
+    }
+    wrote
 }
 
 /// Runs a tool between the hooks of the plugins, or lets it go on after it waited. The answer still lacks the call it belongs to.

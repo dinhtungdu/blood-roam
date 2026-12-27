@@ -196,6 +196,7 @@ export function createPage(root, { call, need, report, saved }) {
       if (open && tabs.shown !== open) open.scrollIntoView({ block: "nearest", inline: "nearest" })
       tabs.shown = open
     }
+    for (const list of root.querySelectorAll("[picks]")) if (!list.querySelector("[aria-selected]")) mark(list, 0)
     for (const el of root.querySelectorAll("[autofocus]")) {
       if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
       el.greeted = true
@@ -260,6 +261,32 @@ export function createPage(root, { call, need, report, saved }) {
   }
   // A dialog tells only itself that it closed, so that is caught on the way down.
   for (const kind of ["click", "input", "change", "submit", "close"]) root.addEventListener(kind, (event) => heard(event, kind), kind === "close")
+  // A list with `picks` in a form is used from the form's text field: the arrows go through its buttons, Enter and Tab press the marked one,
+  // and Escape hides it until the list is drawn again.
+  function mark(list, at) {
+    for (const [i, el] of list.querySelectorAll("button").entries()) {
+      if (i === at) el.setAttribute("aria-selected", "true")
+      else el.removeAttribute("aria-selected")
+      if (i === at) el.scrollIntoView({ block: "nearest" })
+    }
+  }
+  root.addEventListener("mousemove", ({ target }) => {
+    const el = target.closest("[picks] button")
+    if (el && !el.hasAttribute("aria-selected")) mark(el.closest("[picks]"), [...el.closest("[picks]").querySelectorAll("button")].indexOf(el))
+  })
+  root.addEventListener("keydown", (event) => {
+    const list = event.target.form?.querySelector("[picks]:not([hidden])")
+    const all = [...(list?.querySelectorAll("button") ?? [])]
+    if (!all.length || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+    const at = all.findIndex((el) => el.hasAttribute("aria-selected"))
+    if (event.key === "ArrowDown") mark(list, (at + 1) % all.length)
+    else if (event.key === "ArrowUp") mark(list, (at || all.length) - 1)
+    else if (event.key === "Enter" || event.key === "Tab") all[at].click()
+    else if (event.key === "Escape") list.hidden = true
+    else return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  })
   root.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends")) return
     event.preventDefault()
@@ -355,6 +382,12 @@ export function createPage(root, { call, need, report, saved }) {
     },
     remove(name) {
       plugins.delete(name)
+    },
+    // Lets one part tell another something, as if it happened there. A part that replaces the named one hears it in its place.
+    tell(part, what) {
+      const box = boxes().find((box) => box.entry.full === part || box.entry.replaces === part)
+      if (box) happened(box, what)
+      return Boolean(box)
     },
     // What each part of a plugin looks like on the page now, without what others drew in it: { "part": html or null }.
     drawn(plugin) {

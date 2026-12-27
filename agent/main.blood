@@ -38,6 +38,7 @@ priv fn turn(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         }
         // Plugins too, so the agent can use a tool right after it made it.
         let added = from_plugins(s)?
+        if give(s, log, added, events)? { continue }
         let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.dir), tools: added.tools.clone(), level: level.clone(), session: s.session() }
         let window = model.context_window
         if window > 0 && size_of(events, ask) > window - at_most_a_quarter(FREE, window) {

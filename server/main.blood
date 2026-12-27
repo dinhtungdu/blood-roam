@@ -302,7 +302,7 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { std.sy
             if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
-                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)), role_in_all: role_name(a.role([people.ROOT.clone()])), session: if host.is_id(places[0]) { places[0].clone() } else { "" } }, 60)?)).with_content_type("application/json") } catch {
+                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)), role_in_all: role_name(a.role([people.ROOT.clone()])), role_in_project: if places.len() == 3 { role_name(a.role(places[1..3])) } else { "" }, session: if host.is_id(places[0]) { places[0].clone() } else { "" } }, 60)?)).with_content_type("application/json") } catch {
                     host.Refused { message } => http.Response.text(400, message.clone())
                     std.Malformed { .. } => http.Response.text(400, "that is not text")
                 }

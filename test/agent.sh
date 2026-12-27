@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 port=8098
 data=$(mktemp -d); work=$data/sessions/1
 mkdir -p "$work" "$data/run"
+echo "there is no server here" > "$data/run/prompt.failed" # so the agent does not wait for it
 python3 test/model.py $port & model=$!
 trap 'kill $model; rm -rf "$data"' EXIT
 sleep 1

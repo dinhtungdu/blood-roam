@@ -55,8 +55,9 @@ pub struct Item {
     /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
-    /// For a message: the name of the person who wrote it.
+    /// For a message: the name of the person who wrote it, and what the agent read when a plugin changed it.
     pub by: str = ""
+    pub given: str = ""
 }
 
 /// "apps" is a list of these.

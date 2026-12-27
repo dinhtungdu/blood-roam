@@ -36,7 +36,9 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
 | helpers that work next to you, or an app that has an agent do something | a session started by the server side |
+| you to know something, or to work in some way, in every chat | nothing: write it down with `plugin ask prompt write`, as your instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
 | you to always or never do something, whatever you are told | a hook on the server side |
+| something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
 
 ## A plugin's folder
@@ -101,6 +103,7 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `enter-sends` | on a textarea: Enter sends its form |
 | `keep-end` | on something that scrolls: stays at the end while it grows |
 | `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
+| `picks` | on a list of buttons in a form: the arrow keys go through them while the person types in the form's field, Enter or Tab presses the marked one, and Escape hides the list until it is drawn again |
 | `on-size` | how many letters fit in the element, as `80x24`. Told when it comes on the page and when that changes |
 | `keep-focus` | on a button: pressing it leaves the focus, and a phone's keyboard, where it is |
 | `autofocus` | on a field: gets the focus when it comes on the page, except on a phone |
@@ -127,8 +130,8 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `sidebar.header` | its top | `keys/keys`, `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
 | `sidebar.foot` | its end | `computers/link` (50), `people/you` (100) |
-| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300) |
-| `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane` |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
+| `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | the end of the chat's header | `models/model` (100), `people/share` (150), `frame/toggle` (200) |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
@@ -138,6 +141,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | |
 | `composer` | the box to write in | `composer/composer` |
+| `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
 | `composer.controls` | next to Send | |
 | `composer.below` | under the box | |
 
@@ -154,7 +158,8 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 
 A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the computer that session works on. `roam.address(path)` makes a path fit for an address.
 
-`NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes.
+`NAME/METHOD` is what the server side of the plugin NAME answers to METHOD. It is asked again when a file in that plugin's data folder changes, and when another session comes on screen.
+It knows that session from `c.session`, so let the answer name it when it depends on it. Someone who may not use server sides gets no such data.
 
 ### Calls
 
@@ -169,6 +174,7 @@ A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the 
 | `roam/new` | `cwd`, `project`, `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `session`, `model` ("provider/model"), `level` |
+| `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box |
 | `roam/go` | `to`: what comes after `#` in the address |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
@@ -180,7 +186,7 @@ Several people can use one Roam. Each has a role in all of Roam, in a project or
 and `admin` also decides who gets in. `session.role` says what the person may do in the session on screen, and `me.role` in all of Roam. Leave out what they can't use: `roam.may(s.role, "editor")`.
 The server checks every request, so forgetting it only shows a button that gets refused.
 
-A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id, `c.role` their role there and `c.role_in_all` the one in all of Roam, for what isn't about one session. They are empty when an agent, another plugin or a command asks.
+A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id, `c.role` their role there `c.role_in_project` the one in the session's project, and `c.role_in_all` the one in all of Roam, for what isn't about one session. They are empty when an agent, another plugin or a command asks.
 Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.person`.
 
 ## The server side
@@ -295,6 +301,7 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 - `prompt`: words for the agent's instructions, always the same.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall` and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+  `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
 

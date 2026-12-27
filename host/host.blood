@@ -30,6 +30,8 @@ pub struct Call {
     pub role: str = ""
     /// Their role in all of Roam, which can be another one. It is none for someone who was let into less.
     pub role_in_all: str = ""
+    /// Their role in the project of the session, which can be lower than the one in the session. Empty without a project.
+    pub role_in_project: str = ""
 }
 
 @derive(std.Json)
