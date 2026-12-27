@@ -6,7 +6,6 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Linux again.** Everything in `test/` passes on the Mac. Since then nothing ran on Linux: agents start in another way there now, and SSH uses other options
 - [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`. The table, kinds, steps, what comes down and the settings of a place are there. Left: `prompt`, `computers` and the keys moved over. After that `roam/contract/1.json` is frozen: a change then needs a new version and an answer for older plugins
 - [ ] **Code mode** is being wired into the agent. `PORTING.md` lists what that needs
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
@@ -30,7 +29,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] The bars, the list, the sheets and Back on a real iPhone. Only Chrome was tried. The lifted card under the app and the row in use needs Safari 26 to glide, and stands still before
 - [ ] The sidebar's width by dragging, the list on a phone by a swipe, and a project's own menu
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
-- [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call
 
 ## Later: an iPhone app
 
@@ -52,7 +50,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 - Studio is the default look, not an extra.
 - Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
 - A plugin keeps working when another plugin or the core changes. So contracts have versions as in Pi: an older reader is served through a mapping that the provider keeps, or refused with a clear reason, never broken without a word.
-- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one.
+- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. Nothing is tested on Linux for now, by the owner's choice. Code stays written for both. Before someone runs Roam there, all of `test/` has to pass, above all `codemode.sh`, because the seccomp list in `codemode/sandbox/doors.c` never ran.
 - Not wanted: plugins from npm, Radius, and sign-ins that use another program's app ID.
 - Left out until someone wants them: Mac and Windows apps, and other languages.
 - Sharing and other computers follow Pi Roam's design.
