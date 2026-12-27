@@ -377,8 +377,7 @@ def desk():
     browser.run("document.querySelector('.hides').click()")
 
     # Home: what a chat is at, by itself, and one creature that goes from its row to the bar.
-    key = "dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true }))"
-    browser.run(key)
+    key("j", "KeyJ", cmd=True)
     until(f"{AT} === ''", "Home by a key")
     say(long_one, 'RUN {"name":"bash","input":{"command":"sleep 4"}}')
     until(f"document.querySelector('[key=\"{long_one}\"] .at')?.textContent === 'Running sleep 4'", "a line of what it is at")
@@ -396,9 +395,9 @@ def desk():
     browser.run(f"document.querySelector('[key=\"{long_one}\"] a').click()")
     want(browser.run("!!document.querySelector('body > .tile')"), "its creature is on its way to the bar")
     until("!document.querySelector('body > .tile') && !!document.querySelector('.bar .tile')", "and there")
-    browser.run(key)
-    until(f"{AT} === ''", "Home again")
-    browser.run(key)
+    key("j", "KeyJ", cmd=True)
+    until(f"{AT} === '' && document.querySelector('[runs=home]').hash === '#{long_one}'", "Home again")
+    key("j", "KeyJ", cmd=True)
     until(f"{AT} === '{long_one}'", "and back where it was")
     want(not browser.run(SIDEWAYS), "nothing scrolls sideways")
     # A deleted one leads to where chats begin.
@@ -544,6 +543,79 @@ def subagents():
     until(f"{AT} === '{session}' && {SHUT}", "the chat after Back")
 
 
+def key(name, code, cmd=False, shift=False, text=""):
+    """A key on a keyboard. Cmd is Ctrl for a browser that isn't on a Mac."""
+    held = (0 if not cmd else 4 if sys.platform == "darwin" else 2) + (8 if shift else 0)
+    number = {"Enter": 13, "Escape": 27}.get(name) or ord(name.upper())
+    for kind in ("keyDown" if text else "rawKeyDown", "keyUp"):
+        browser.send("Input.dispatchKeyEvent", type=kind, key=name, code=code, modifiers=held, windowsVirtualKeyCode=number, **({"text": text} if text and kind == "keyDown" else {}))
+
+
+MENU = "document.querySelector('dialog.command-menu[open]')"
+
+
+def found(what):
+    until(f"[...{MENU}?.querySelectorAll('[picks] .name') ?? []][0]?.textContent === {json.dumps(what)}", f"{what} first in the menu")
+
+
+def commands():
+    """The command menu, by keys alone, and a key of one's own."""
+    browser.screen(1280, 800)
+    go(session)
+    until("!!document.querySelector('[runs=rename]')", "commands on the page")
+    key("k", "KeyK", cmd=True)
+    until(f"!!{MENU} && document.activeElement.id === 'command-find'", "the menu, with the cursor in it")
+    found("New chat")
+    browser.write("open fi")
+    found("Open files")
+    key("Enter", "Enter", text="\r")
+    until(f"{AT} === '{session}/-/files' && !{MENU}", "a command does what its button does")
+    key("k", "KeyK", cmd=True)
+    until(f"!!{MENU}", "the menu again")
+    key("k", "KeyK", cmd=True)
+    until(f"!{MENU}", "the same key closes it")
+    time.sleep(0.4)
+    key("k", "KeyK", cmd=True)
+    until(f"!!{MENU}", "the menu")
+    browser.write("keyboard")
+    found("Keyboard shortcuts")
+    key("Enter", "Enter", text="\r")
+    until(f"{AT} === '-/shortcuts' && !{MENU}", "places are in it too")
+    browser.run("document.querySelector('[on-click=add][data-value=\"chats/new\"]').click()")
+    until("document.activeElement.matches('[on-chord]')", "a field for the keys")
+    key("m", "KeyM", cmd=True)
+    key("n", "KeyN", text="n")
+    until("document.querySelector('[on-chord]').value === 'mod+m n'", "it writes down what is pressed")
+    key("Enter", "Enter", text="\r")
+    until("document.querySelectorAll('li[key=\"chats/new\"] .key-of').length === 1 && !document.querySelector('[on-chord]')", "the new key")
+    key("m", "KeyM", cmd=True)
+    key("n", "KeyN", text="n")
+    until(f"{AT} === '-/new'", "both keys, one after the other, do it")
+    key("j", "KeyJ", cmd=True)
+    until(f"{AT} === ''", "a key that came with a command")
+    go("-/shortcuts")
+    until("!!document.querySelector('[on-click=reset]')", "a way back")
+    browser.run("document.querySelector('[on-click=reset]').click()")
+    until("!document.querySelector('li[key=\"chats/new\"] .key-of')", "it is as it came")
+
+
+def inbox():
+    """A question in the inbox on a phone, answered there, and the same card in its chat."""
+    browser.screen(390, 844)
+    count = "document.querySelector('.dock .inbox-count')?.textContent"
+    say(session, 'RUN {"name":"chat__ask","input":{"question":"Which color?","about":"' + "It is for the shop. " * 12 + '","answers":[{"label":"Red"},{"label":"Blue"}]}}')
+    until(f"{count} === '1'", "the phone's bar says that one waits")
+    go("-/inbox")
+    until("[...document.querySelectorAll('.inbox-list .ask button')].map((b) => b.textContent).join() === 'Red,Blue,Decline'", "the same card as in the chat")
+    want(not browser.run("document.documentElement.scrollWidth > innerWidth"), "the inbox fits a phone")
+    browser.press(".inbox-list .ask button:nth-of-type(2)")
+    until(f"!!document.querySelector('.inbox-none') && !{count}", "nothing waits any more")
+    go(session)
+    until("[...document.querySelectorAll('.log .how')].at(-1)?.textContent === 'Blue'", "the chat has the answer")
+    go("-/inbox/history")
+    until("document.querySelector('.inbox-list.past li p')?.textContent === 'Which color? · You answered: Blue'", "and so has the history")
+
+
 browser = Browser(tempfile.mkdtemp(prefix="roam-browser"))
 try:
     phone()
@@ -554,6 +626,8 @@ try:
     subagents()
     desk()
     projects()
+    commands()
+    inbox()
     want(not browser.errors, "no errors on the page", browser.errors)
 finally:
     browser.program.kill()

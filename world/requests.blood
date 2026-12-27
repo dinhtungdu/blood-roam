@@ -143,7 +143,10 @@ pub fn settle_made_in(root: str, id: str) -> bool needs { World, std.sys.Clock, 
         if r.state != "open" || !(r.ask.clone().map({ move q => q.made.is_some() }) ?? false) { continue }
         let got = look({ t => t.made_by(r) }) ?? .None
         let (thing, by) = got ?? continue
-        host.answer_in(root, id, r.call, thing_value(thing), by) catch { _ => continue }
+        host.answer_in(root, id, r.call, thing_value(thing), by) catch {
+            // Someone answered it just now, or it is tried again in a second.
+            host.Refused { .. } | std.sys.IoError { .. } => continue
+        }
         out = true
     }
     out

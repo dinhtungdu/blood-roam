@@ -32,6 +32,9 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "side", slot: "side", reads: ["place"] },
         roam.Part { name: "problem", slot: "over", reads: ["problem"] },
         roam.Part { name: "done", slot: "over", reads: ["done"] },
+    ], commands: [
+        roam.Command { name: "home", title: "Home, and back", icon: roam.icons.HOME, keys: ["mod+j"] },
+        roam.Command { name: "next-waiting", title: "Next chat that needs you", icon: roam.icons.BOLT, keys: ["mod+shift+j"] },
     ] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let apps = roam.data<Vec<roam.App>>(a, "apps") ?? []
@@ -126,7 +129,9 @@ fn beside(place: roam.Place, s: roam.Session, open: bool) -> str {
     if place.kind != "session" { return "" }
     let add = if !place.view.is_empty() || !roam.may(s.role, "editor") { "" } else { "<button class=\"quiet sign wide-only\" on-click=\"open\" aria-label=\"Open next to the chat\" aria-haspopup=\"menu\">${roam.icon(roam.icons.ADD)}</button>" }
     let menu = if open && !add.is_empty() { "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"Open next to the chat\"><div class=\"list tabs-as-rows\">${roam.slot("side.tabs", "", "null")}</div></dialog>" } else { "" }
-    "$add$menu${roam.slot("chat.header", s.id, "null")}"
+    // The links to what can be opened are commands too, also while the menu with them is closed.
+    let ways = if menu.is_empty() && !add.is_empty() { "<div hidden>${roam.slot("side.tabs", "hidden", "null")}</div>" } else { "" }
+    "$add$menu$ways${roam.slot("chat.header", s.id, "null")}"
 }
 
 /// Who needs the person, but for the chat they look at. A press goes to the one that has waited longest. Home and the inbox list them all.
@@ -143,7 +148,7 @@ fn waiting(place: roam.Place, all: [roam.Session]) -> str {
     let s = first ?? return ""
     let words = if count == 1 { "Needs you" } else { "$count need you" }
     let name = roam.safe(s.title)
-    "<a class=\"waits\" href=\"${roam.link(roam.Place { at: s.id.clone() })}\" shortcut=\"mod+shift+j\" title=\"$name\" aria-label=\"$words: $name\">${roam.creature(s.id, roam.mood(s), 16)}<span>$words</span></a>"
+    "<a class=\"waits\" href=\"${roam.link(roam.Place { at: s.id.clone() })}\" runs=\"next-waiting\" title=\"$name\" aria-label=\"$words: $name\">${roam.creature(s.id, roam.mood(s), 16)}<span>$words</span></a>"
 }
 
 fn is_now(place: roam.Place, app: str) -> bool {
@@ -179,7 +184,7 @@ fn apps_bar(place: roam.Place, all: [roam.App]) -> str {
         let name = roam.safe(named(app))
         list.push("<a href=\"#${roam.safe(if app.name == "home" { "" } else { app.at })}\" key=\"${roam.safe(app.name)}\" title=\"$name\"${if now { " aria-current=\"page\"" } else { "" }}>${sign_of(app)}<span>$name</span></a>")
     }
-    "<nav class=\"apps wide-only${if count > NAMED { " crowded" } else { "" }}\" aria-label=\"Apps\"><span class=\"lifted\"></span>$list</nav><a hidden href=\"#${roam.safe(back)}\" shortcut=\"mod+j\"></a>"
+    "<nav class=\"apps wide-only${if count > NAMED { " crowded" } else { "" }}\" aria-label=\"Apps\"><span class=\"lifted\"></span>$list</nav><a hidden href=\"#${roam.safe(back)}\" runs=\"home\"></a>"
 }
 
 /// The person, with everything that is seldom needed behind their name.

@@ -1,0 +1,291 @@
+/// The command menu, which finds commands and places by their names, and the page with the keys of every command.
+/// The core of the page runs commands and reads keys. This only finds one, and says which keys the person changed.
+namespace commands.page
+
+/// `find` is what is typed while the menu is open.
+@derive(std.Json)
+struct Menu { pub open: bool = false, pub find: str = "" }
+
+/// The command that gets a key, and what was pressed for it so far.
+@derive(std.Json)
+struct Look { pub adding: str = "", pub key: str = "", pub find: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Change { pub add: Vec<str> = [], pub remove: Vec<str> = [] }
+
+@derive(std.Json)
+struct Keys { pub all: std.Map<str, Change> = std.Map.new(), pub own: std.Map<str, Change> = std.Map.new(), pub problem: str = "" }
+
+@derive(std.Json)
+struct Set { pub command: str, pub add: Vec<str> = [], pub remove: Vec<str> = [] }
+
+@derive(std.Json)
+struct Known { pub id: str, pub title: str, pub keys: Vec<str> = [] }
+
+@derive(std.Json)
+struct Run { pub command: str }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+/// A place that another plugin offers in the menu, from its part in the slot `menu.places`. `to` is from `roam.link`, and `line` one quiet fact.
+@derive(std.Json)
+struct Way { pub name: str, pub line: str = "", pub icon: str = "", pub to: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "menu", slot: "over", reads: ["commands", "sessions", "me", "apps", "minute", "parts/menu.places"] },
+        roam.Part { name: "given", slot: "keys", reads: ["commands/keys"] },
+        roam.Part { name: "search", slot: "sidebar.header", order: 100, reads: ["commands"] },
+        roam.Part { name: "person", slot: "person.menu", order: 50 },
+        roam.Part { name: "view", slot: "view.shortcuts", title: "Keyboard shortcuts", icon: roam.icons.KEYBOARD_COMMAND_KEY, settings: "hidden", reads: ["commands", "commands/keys"] },
+        roam.Part { name: "way", slot: "preferences", order: 200 },
+    ], commands: [roam.Command { name: "open", title: "Command menu", icon: roam.icons.SEARCH, keys: ["mod+k", "mod+shift+k"], terms: ["Search"] }] } }
+    let known = roam.data<Vec<roam.KnownCommand>>(a, "commands") ?? []
+    let open = roam.Answer { calls: [roam.Call { to: "roam/run", args: roam.json(Run { command: "commands/open" }) }] }
+    match a.part {
+        "given" => given(roam.data<Keys>(a, "commands/keys") ?? Keys {})
+        "search" => if a.what == "happened" { open } else { roam.Answer { html: "<div class=\"list\"><button class=\"plain\" on-click=\"open\" focuses=\"command-find\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.SEARCH)}<span class=\"name\">Search</span>${first_key(known, "commands/open")}</button></div>" } }
+        "person" => if a.what == "happened" { open } else { roam.Answer { html: "<button on-click=\"open\" focuses=\"command-find\">${roam.icon(roam.icons.SEARCH)}<span class=\"name\">Search</span></button>" } }
+        "way" => roam.Answer { html: "<h3>Keyboard</h3><ul class=\"rows\"><li><a class=\"to-shortcuts\" href=\"${roam.link(roam.Place { view: "shortcuts" })}\">Keyboard shortcuts${roam.icon(roam.icons.CHEVRON_RIGHT)}</a></li></ul>" }
+        "view" => {
+            let look = roam.from<Look>(a.state) ?? Look {}
+            let keys = roam.data<Keys>(a, "commands/keys") ?? return roam.Answer {}
+            if a.what == "happened" { return change(a.happened, look, known, keys) }
+            roam.Answer { html: view(known, keys, look) }
+        }
+        _ => {
+            let m = roam.from<Menu>(a.state) ?? Menu {}
+            if a.what == "happened" { return in_menu(a.happened, m, known) }
+            let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
+            let found = if !m.open { Vec.new<Hit>() } else { hits(m.find, known, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], me, roam.data<Vec<roam.App>>(a, "apps") ?? [], roam.data<Vec<Way>>(a, "parts/menu.places") ?? [], roam.data<i64>(a, "minute") ?? 0) }
+            roam.Answer { html: menu(m, found) }
+        }
+    }
+}
+
+// ---- The menu
+
+/// One thing that was found. `value` is what a press on it does: a command's id after "run ", or an address after "go ".
+struct Hit { score: u64, first: i64, value: str, html: str }
+
+const MOST: u64 = 20
+
+/// What fits what was typed, the best first. With nothing typed it is every command that can be done here. Of two that fit as well, a command comes before a place.
+fn hits(find: str, known: [roam.KnownCommand], sessions: [roam.Session], me: roam.Me, apps: [roam.App], ways: [Way], now: i64) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let typed = find.trim()
+    for c in known {
+        if !c.here || c.id == "commands/open" { continue }
+        let score = roam.fit(typed, c.title)
+        for t in c.terms { if roam.fit(typed, t) > score { score = roam.fit(typed, t) } }
+        if score > 0 { out.push(Hit { score, first: 1_000 + c.first, value: "run ${c.id}", html: row(roam.icon(if c.icon.is_empty() { roam.icons.KEYBOARD_COMMAND_KEY } else { c.icon }), c.title, caps(c.keys)) }) }
+    }
+    if typed.is_empty() {
+        out.sort_by({ a, b => b.first.cmp(a.first) })
+        return out
+    }
+    let places: Vec<Hit> = []
+    for app in apps {
+        if !app.settings.is_empty() && app.settings != "hidden" && !roam.may(me.role, app.settings) { continue }
+        let title = if app.title.is_empty() { roam.title_of(app.name) } else { app.title.clone() }
+        places.push(Hit { score: roam.fit(typed, title), first: 3, value: "go #${if app.name == "home" { "" } else { app.at }}", html: row(roam.icon(if app.name == "home" { roam.icons.HOME } else if app.name == "chats" { roam.icons.FORUM } else if app.icon.is_empty() { roam.icons.APPS } else { app.icon }), title, "") })
+    }
+    for p in me.projects { places.push(Hit { score: roam.fit(typed, p.name), first: 2, value: "go ${roam.link(roam.Place { at: p.id.clone() })}", html: row(roam.icon(roam.icons.FOLDER), p.name, "") }) }
+    let recent = sessions.to_vec()
+    recent.sort_by({ a, b => b.touched.cmp(a.touched) })
+    for s in recent {
+        let around = ""
+        for p in me.projects { if p.id == s.at { around = "${p.name} · " } }
+        places.push(Hit { score: roam.fit(typed, s.title), first: 1, value: "go ${roam.link(roam.Place { at: s.id.clone() })}", html: row(roam.creature(s.id, roam.mood(s), 16), s.title, "<span class=\"time\">${roam.safe(around)}${roam.ago(s.touched, now)}</span>") })
+    }
+    for w in ways { places.push(Hit { score: roam.fit(typed, w.name), first: 0, value: "go ${w.to}", html: row(roam.icon(if w.icon.is_empty() { roam.icons.APPS } else { w.icon }), w.name, "<span class=\"time\">${roam.safe(w.line)}</span>") }) }
+    // Letters that only come in that order are enough for a command, but would find half of all chats.
+    for p in places { if p.score >= 50 { out.push(Hit { score: p.score, first: p.first, value: p.value.clone(), html: p.html.clone() }) } }
+    out.sort_by({ a, b => if a.score == b.score { b.first.cmp(a.first) } else { b.score.cmp(a.score) } })
+    if out.len() > MOST { out.truncate(MOST) }
+    out
+}
+
+fn row(sign: str, name: str, end: str) -> str { "$sign<span class=\"name\">${roam.safe(name)}</span>$end" }
+
+fn cap_row(k: roam.Key) -> str {
+    let out = ""
+    for step in k.caps { out.push("<span class=\"step-of-key\">${std.text.join(step.map { c => "<kbd>${roam.safe(c)}</kbd>" }, "")}</span>") }
+    out
+}
+
+/// The first key of a command. The page with all of them has the rest.
+fn caps(keys: [roam.Key]) -> str { if keys.is_empty() { "" } else { "<span class=\"caps\">${cap_row(keys[0])}</span>" } }
+
+fn first_key(known: [roam.KnownCommand], id: str) -> str {
+    for c in known { if c.id == id { return caps(c.keys).replace("class=\"caps\"", "class=\"caps wide-only\"") } }
+    ""
+}
+
+fn menu(m: Menu, found: [Hit]) -> str {
+    if !m.open { return "<style>$STYLE</style><button hidden runs=\"open\" on-click=\"open\"></button>" }
+    let rows = ""
+    for h in found { rows.push("<button type=\"button\" on-click=\"pick\" data-value=\"${roam.safe(h.value)}\" key=\"${roam.safe(h.value)}\">${h.html}</button>") }
+    let list = if rows.is_empty() { "<p class=\"note\">Nothing found</p>" } else { "${if m.find.trim().is_empty() { "<h2>Commands</h2>" } else { "" }}<div class=\"list\" picks key=\"found ${roam.safe(m.find)}\">$rows</div>" }
+    "<style>$STYLE</style><dialog class=\"command-menu\" on-close=\"close\" aria-label=\"Search commands and places\"><button hidden runs=\"open\" on-click=\"close\"></button><form on-submit=\"none\"><div class=\"command-field\">${roam.icon(roam.icons.SEARCH)}<input id=\"command-find\" name=\"find\" value=\"${roam.safe(m.find)}\" placeholder=\"Search commands and chats\" aria-label=\"Search commands and places\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" on-input=\"find\" on-escape=\"close\" autofocus><button type=\"button\" class=\"quiet sign\" on-click=\"close\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</button></div><div class=\"command-found\">$list</div></form></dialog>"
+}
+
+fn in_menu(h: roam.Happened, m: Menu, known: [roam.KnownCommand]) -> roam.Answer {
+    match h.name {
+        "open" => {
+            let out = roam.state(Menu { open: true })
+            // An agent can only change a key of a command that it knows.
+            let all: Vec<Known> = []
+            for c in known { all.push(Known { id: c.id.clone(), title: c.title.clone(), keys: c.keys.map { k => k.key.clone() } }) }
+            out.calls = [roam.Call { to: "commands/known", args: roam.json(all), then: "told" }]
+            out
+        }
+        "find" => roam.state(Menu { open: true, find: h.value.clone() })
+        "pick" => {
+            let out = roam.state(Menu {})
+            out.calls = [if h.value.starts_with("run ") { roam.Call { to: "roam/run", args: roam.json(Run { command: h.value[4..h.value.len()].clone() }) } } else { roam.Call { to: "roam/go", args: roam.json(Go { to: h.value[3..h.value.len()].clone() }) } }]
+            out
+        }
+        "told" | "none" => roam.Answer {}
+        _ => if m.open { roam.state(Menu {}) } else { roam.Answer {} }
+    }
+}
+
+// ---- The keys
+
+/// The changes in their order: the file for everybody, then the person's own.
+fn given(k: Keys) -> roam.Answer {
+    let out: Vec<roam.KeyChange> = []
+    for id in k.all.keys() { if k.all.lookup(id) is .Some(c) { out.push(roam.KeyChange { command: id.clone(), add: c.add.clone(), remove: c.remove.clone(), by: "all" }) } }
+    for id in k.own.keys() { if k.own.lookup(id) is .Some(c) { out.push(roam.KeyChange { command: id.clone(), add: c.add.clone(), remove: c.remove.clone(), by: "own" }) } }
+    roam.Answer { gives: .Some(roam.json(out)) }
+}
+
+fn save(look: Look, id: str, c: Change) -> roam.Answer {
+    let out = roam.state(Look { find: look.find.clone() })
+    out.calls = [roam.Call { to: "commands/set", args: roam.json(Set { command: id.clone(), add: c.add.clone(), remove: c.remove.clone() }), then: "saved" }]
+    out
+}
+
+/// The value of a key's button is "ID KEY", and a key can have a space.
+fn change(h: roam.Happened, look: Look, known: [roam.KnownCommand], keys: Keys) -> roam.Answer {
+    match h.name {
+        "find" => roam.state(Look { find: h.value.clone() })
+        "add" => roam.state(Look { adding: h.value.clone(), find: look.find.clone() })
+        "pressed" | "typed" => roam.state(Look { adding: look.adding.clone(), key: h.value.clone(), find: look.find.clone() })
+        "keep" => {
+            let key = (h.fields.lookup("key") ?? "").trim().clone()
+            if key.is_empty() { return roam.Answer {} }
+            let c = keys.own.lookup(look.adding) ?? Change {}
+            c.remove.retain { k => k != key }
+            if !c.add.contains(key) { c.add.push(key) }
+            let out = save(look, look.adding, c)
+            out.state = .Some(roam.json(Look { adding: look.adding.clone(), key: look.key.clone(), find: look.find.clone() }))
+            out
+        }
+        "drop" => {
+            let cut = h.value.find(" ") ?? return roam.Answer {}
+            let id = h.value[0..cut].clone()
+            let key = h.value[cut + 1..h.value.len()].clone()
+            let c = keys.own.lookup(id) ?? Change {}
+            // One of their own goes, and one that the command came with is taken away.
+            if c.add.contains(key) { c.add.retain { k => k != key } } else if !c.remove.contains(key) { c.remove.push(key) }
+            save(look, id, c)
+        }
+        "reset" => save(look, h.value, Change {})
+        "saved" => roam.state(if h.ok { Look { find: look.find.clone() } } else { Look { adding: look.adding.clone(), key: look.key.clone(), find: look.find.clone(), problem: h.value.clone() } })
+        _ => roam.state(Look { find: look.find.clone() })
+    }
+}
+
+fn view(known: [roam.KnownCommand], keys: Keys, look: Look) -> str {
+    let plugins: Vec<str> = []
+    for c in known {
+        let name = c.id.split("/")[0].clone()
+        if !plugins.contains(name) { plugins.push(name) }
+    }
+    plugins.sort()
+    let out = ""
+    for p in plugins {
+        let rows = ""
+        for c in known { if c.id.starts_with("$p/") && roam.fit(look.find, c.title) > 0 { rows.push(command_row(c, known, keys, look)) } }
+        if !rows.is_empty() { out.push("<section key=\"$p\"><h3>${roam.safe(roam.title_of(p))}</h3><ul class=\"rows\">$rows</ul></section>") }
+    }
+    if out.is_empty() { out = "<p class=\"note\">No command has that name</p>" }
+    let problem = if keys.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(keys.problem)}</p>" }
+    roam.page("Keyboard shortcuts", "<style>$STYLE</style><div class=\"shortcuts\"><input type=\"search\" aria-label=\"Find a command\" placeholder=\"Find a command\" value=\"${roam.safe(look.find)}\" on-input=\"find\" autocomplete=\"off\">$problem$out</div>")
+}
+
+/// Whether two keys get into each other's way: they are the same, or one begins the other.
+fn clash(a: str, b: str) -> bool { a == b || a.starts_with("$b ") || b.starts_with("$a ") }
+
+fn command_row(c: roam.KnownCommand, known: [roam.KnownCommand], keys: Keys, look: Look) -> str {
+    let id = roam.safe(c.id)
+    let title = roam.safe(c.title)
+    if look.adding == c.id {
+        let also: Vec<str> = []
+        for o in known { if o.id != c.id { for k in o.keys { if clash(k.key, look.key) { also.push(o.title.clone()) } } } }
+        let hint = if !look.problem.is_empty() { "<p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p>" } else if !also.is_empty() { "<p class=\"note\">Also on: ${roam.safe(std.text.join(also, ", "))}</p>" } else { "" }
+        return "<li key=\"$id\" class=\"adding\"><span class=\"who\">$title</span><form class=\"line\" on-submit=\"keep\"><input name=\"key\" value=\"${roam.safe(look.key)}\" placeholder=\"Press keys\" aria-label=\"New key for $title\" autocomplete=\"off\" autocapitalize=\"none\" on-input=\"typed\" on-chord=\"pressed\" on-escape=\"stop\" autofocus><button class=\"adds\">Add</button><button type=\"button\" class=\"quiet\" on-click=\"stop\">Cancel</button></form>$hint</li>"
+    }
+    let own = ""
+    for k in c.keys { own.push("<button class=\"quiet key-of\" on-click=\"drop\" data-value=\"$id ${roam.safe(k.key)}\" key=\"${roam.safe(k.key)}\" aria-label=\"Remove ${roam.safe(k.key)} from $title\" title=\"${if k.by == "own" { "Yours. " } else if k.by == "all" { "From keybindings.json. " } else { "" }}Press to remove\"><span class=\"caps\">${cap_row(k)}</span></button>") }
+    let reset = if keys.own.lookup(c.id).is_some() { "<button class=\"quiet\" on-click=\"reset\" data-value=\"$id\" aria-label=\"Reset the keys of $title\">Reset</button>" } else { "" }
+    "<li key=\"$id\"><span class=\"who\">$title</span><span class=\"keys-of\">$own$reset<button class=\"quiet sign\" on-click=\"add\" data-value=\"$id\" aria-label=\"Add a key to $title\" title=\"Add a key\">${roam.icon(roam.icons.ADD)}</button></span></li>"
+}
+
+const STYLE: str = """
+kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 4px; background: var(--semantic-color-background-fill-secondary); color: var(--semantic-color-text-secondary); font: 500 11px/20px var(--semantic-font-family-ui) }
+.caps { flex: none; display: inline-flex; gap: 8px }
+.step-of-key { display: inline-flex; gap: 2px }
+dialog.command-menu { width: min(640px, calc(100vw - 32px)); max-height: min(520px, calc(100dvh - 96px)); margin: 48px auto auto; padding: 0; overflow: hidden }
+.command-menu[open] { display: flex; flex-direction: column }
+.command-menu form { display: flex; flex-direction: column; min-height: 0; margin: 0 }
+.command-field { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--studio-hair) }
+.command-field > .icon { flex: none; width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.command-field > input { flex: 1; min-width: 0; min-height: 36px; padding: 0; border: 0; background: none; box-shadow: none; font-size: var(--studio-work); outline: none }
+.command-found { min-height: 0; padding: 8px; overflow: auto }
+.command-found > h2 { margin: 4px 8px; color: var(--semantic-color-text-secondary); font: 500 var(--studio-small)/20px var(--semantic-font-family-ui) }
+.command-found .list > button { min-height: 36px; margin: 0; padding: 0 8px; color: var(--studio-ink); font: 400 var(--studio-work)/22px var(--semantic-font-family-ui) }
+.command-found .list > button[aria-selected] { background: var(--semantic-color-background-fill-secondary) }
+.command-found .list > button > .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.command-found .name { flex: 1; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap }
+.command-found .time { flex: none; max-width: 45%; overflow: hidden; color: var(--semantic-color-text-secondary); font-size: var(--studio-small); text-overflow: ellipsis; white-space: nowrap }
+.command-found .note { margin: 12px 8px; padding: 0 }
+.to-shortcuts { flex: 1; display: flex; align-items: center; justify-content: space-between; color: inherit; text-decoration: none }
+.to-shortcuts > .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.shortcuts li > .who { flex: 1 1 auto }
+.keys-of { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px }
+.shortcuts .key-of { padding: 0 4px }
+.shortcuts .key-of:hover kbd { color: var(--studio-failed) }
+.shortcuts .adding { flex-wrap: wrap }
+.rows .adds:not(.quiet) { background: var(--semantic-color-background-fill-primary); color: var(--semantic-color-text-on-primary-fill); box-shadow: none }
+.shortcuts .adding > form { flex: 1 0 min(100%, 320px); margin: 0 }
+.shortcuts .adding > :is(.note, .error) { flex-basis: 100%; margin: 0; padding: 0 }
+@media (width < 48rem) {
+  dialog.command-menu { width: 100%; height: calc(100dvh - 32px); max-height: none; margin: auto 0 0 }
+  .command-field > input { min-height: 44px; font-size: 1rem }
+  .command-found .list > button { min-height: 48px }
+  .command-found .caps { display: none }
+}
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "the best match comes first, and a command before a place" {
+    let known = [roam.KnownCommand { id: "chats/new", title: "New chat", here: true }, roam.KnownCommand { id: "chats/archive", title: "Archive chat", terms: ["Put away"], here: true }, roam.KnownCommand { id: "x/y", title: "New board" }]
+    let sessions = [roam.Session { id: "1", title: "New chat", touched: 5 }, roam.Session { id: "2", title: "Paint" }]
+    let me = roam.Me { id: "1", name: "A", role: "viewer" }
+    let apps = [roam.App { name: "home", title: "Home" }, roam.App { name: "keys", title: "New keys", settings: "admin", at: "-/keys" }]
+    assert values(hits("", known, sessions, me, apps, [], 0)) == "run chats/new, run chats/archive"
+    assert values(hits("new", known, sessions, me, apps, [], 0)) == "run chats/new, go #1" && values(hits("away", known, sessions, me, apps, [], 0)) == "run chats/archive"
+    assert values(hits("hom", known, sessions, me, apps, [], 0)) == "go #" && values(hits("pnt", known, sessions, me, apps, [], 0)).is_empty() && values(hits("arcv", known, sessions, me, apps, [], 0)) == "run chats/archive"
+}
+
+fn values(all: [Hit]) -> str {
+    let out: Vec<str> = []
+    for h in all { out.push(h.value.clone()) }
+    std.text.join(out, ", ")
+}

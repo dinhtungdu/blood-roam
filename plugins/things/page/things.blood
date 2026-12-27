@@ -57,12 +57,12 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "missing", slot: "thing-missing" },
         roam.Part { name: "menu", slot: "over" },
         roam.Part { name: "acts", slot: "things.acts", reads: ["me", "place"] },
-    ] } }
+    ], commands: [roam.Command { name: "settings", title: "Settings of this chat or project", icon: roam.icons.SETTINGS }] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let me = roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }
     match a.part {
-        "way" => roam.Answer { html: if place.kind == "project" { "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\" aria-label=\"Settings of this project\" title=\"Settings of this project\"${roam.current(place.view == "place")}>${roam.icon(roam.icons.SETTINGS)}</a>" } else { "" } }
-        "tab" => roam.Answer { html: if place.kind == "session" { "<a href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\"${roam.current(place.view == "place")}>Settings</a>" } else { "" } }
+        "way" => roam.Answer { html: if place.kind == "project" { "<a class=\"button quiet sign\" href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\" aria-label=\"Settings of this project\" title=\"Settings of this project\"${roam.current(place.view == "place")} runs=\"settings\">${roam.icon(roam.icons.SETTINGS)}</a>" } else { "" } }
+        "tab" => roam.Answer { html: if place.kind == "session" { "<a href=\"${roam.link(roam.Place { at: place.at.clone(), view: "place" })}\"${roam.current(place.view == "place")} runs=\"settings\">Settings</a>" } else { "" } }
         "beside" => roam.Answer { html: roam.slot_from("things.place", place.at, "things@1/place/${of(place.at)}") }
         "all" => roam.Answer { html: roam.slot_from("things.place", "roam", "things@1/place/roam") }
         "place" => {

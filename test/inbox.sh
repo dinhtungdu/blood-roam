@@ -91,6 +91,16 @@ comes "results $other" "Owner made it" "the question ends when the key is there"
 say $other 'RUN {"name":"things__request","input":{"kind":"keys/kay","why":"x"}}'; comes "results $other" "There are: " "a kind that isn't there"
 say $other 'RUN {"name":"inbox__list","input":{"past":true}}'; comes "results $other" "Add a key for all of Roam?" "the agent reads what was asked"
 
+# What the agent is told it can also read, and a person's keys are changed for them.
+told=$(ask "$shop" prompt/here | jq -r '.told[0].thing'); say $chat 'RUN {"name":"prompt__text","input":{"thing":"'$told'"}}'; comes "results $chat" '"text":"Always say please."' "an instruction from above by its id"
+say $other 'RUN {"name":"commands__set","input":{"command":"chats/archive","add":["mod+e"],"person":"1"}}
+THEN
+RUN {"name":"commands__set","input":{"command":"chats/archive","add":["cmd+e"],"person":"1"}}'
+comes "ask roam commands/keys" '"own":{"chats/archive":{"add":["mod+e"]' "the agent gives a command a key"; comes "results $other" "is none of mod, ctrl" "and not one that nobody can press"
+want "$(kim -d null $url/api/ask/commands/keys -H "X-Roam-At: $chat" | jq -c .own)" "{}" "it is only that person's"
+echo '{"chats/new":{"add":["mod+shift+n"]},"chats/pin":{"add":["mod+"]}}' > "$work/data/keybindings.json"
+want "$(ask roam commands/keys | jq -c '[.all,.problem]')" '[{"chats/new":{"add":["mod+shift+n"],"remove":[]}},"keybindings.json, chats/pin:' "keys for everybody are in a file"
+
 # A plugin asks on its own.
 mkdir -p "$work/data/plugins/tills/server"
 sed 's/starter/tills/g' starter/server/package.blood > "$work/data/plugins/tills/server/package.blood"; cp test/tills.blood "$work/data/plugins/tills/server/"

@@ -18,7 +18,7 @@ fn best(me: roam.Me) -> str {
 }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "choice", "providers", "me"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "choice", "providers", "me"] }], commands: [roam.Command { name: "model", title: "Change model…", icon: roam.icons.NEUROLOGY, terms: ["Thinking"] }] } }
     // Where a chat begins there is none yet. Then it is what the next one starts with.
     let next = roam.data<Next>(a, "choice") ?? Next {}
     let s = roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "", model: next.model.clone(), level: next.level.clone(), role: best(roam.data<roam.Me>(a, "me") ?? return roam.Answer {}) }
@@ -29,7 +29,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let name = if found(all, s.model) is .Some(m) { m.name.clone() } else { s.model.clone() }
     let level = if s.level == "off" { "" } else { " · ${s.level}" }
     if !roam.may(s.role, "editor") { return roam.Answer { html: "<span class=\"note\">${roam.safe("$name$level")}</span>" } }
-    roam.Answer { html: "<button class=\"quiet\" on-click=\"open\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
+    roam.Answer { html: "<button class=\"quiet\" on-click=\"open\" runs=\"model\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
 }
 
 fn found(all: [roam.Provider], full: str) -> Option<roam.Model> {

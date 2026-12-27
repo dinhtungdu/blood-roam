@@ -33,7 +33,14 @@ struct Done { pub said: str, pub undo: Option<roam.Call> = Option.None }
 struct Go { pub to: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "menu", slot: "over", reads: ["sessions", "archived", "me", "place", "narrow"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "menu", slot: "over", reads: ["sessions", "archived", "me", "place", "narrow"] }], commands: [
+        roam.Command { name: "new", title: "New chat", icon: roam.icons.ADD, first: 1, terms: ["New session"] },
+        roam.Command { name: "archive", title: "Archive chat", icon: roam.icons.ARCHIVE, terms: ["Put away"] },
+        roam.Command { name: "rename", title: "Rename chat", icon: roam.icons.EDIT },
+        roam.Command { name: "pin", title: "Pin or unpin chat", icon: roam.icons.KEEP },
+        roam.Command { name: "move", title: "Move chat…", icon: roam.icons.MOVE_UP },
+        roam.Command { name: "share", title: "Share chat…", icon: roam.icons.PERSON_ADD, terms: ["Invite", "Access"] },
+    ] } }
     let m = roam.from<Menu>(a.state) ?? Menu {}
     let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
     let narrow = roam.data<bool>(a, "narrow") ?? false
@@ -42,7 +49,20 @@ fn answer(a: roam.Asked) -> roam.Answer {
     for s in roam.data<Vec<roam.Session>>(a, "archived") ?? [] { all.push(s.clone()) }
     if a.what == "happened" { return happened(a.happened, m, all, place, narrow) }
     for s in all { if s.id == m.id { return roam.Answer { html: dialog(m, s, me, narrow) } } }
-    roam.Answer {}
+    roam.Answer { html: commands(all, me, place) }
+}
+
+/// What can be done by name or key: a new chat, and what the menu of the chat on screen has.
+fn commands(all: [roam.Session], me: roam.Me, place: roam.Place) -> str {
+    let out = ""
+    let to = if roam.may(me.role, "editor") { roam.link(roam.Place { view: "new" }) } else { "" }
+    for p in me.projects { if to.is_empty() && roam.may(p.role, "editor") { to = roam.link(roam.Place { at: p.id.clone() }) } }
+    if !to.is_empty() { out.push("<a hidden href=\"$to\" runs=\"new\"></a>") }
+    if place.kind != "session" { return out }
+    for s in all { if place.at.split(".").contains(s.id) && s.archived == 0 {
+        for one in acts(s, me) { if one.name != "delete" { out.push("<button hidden on-click=\"${if one.name == "move" { "by move" } else if one.name == "rename" { "by rename" } else { one.name }}\" data-value=\"${roam.safe(s.id)} title\" runs=\"${one.name}\"></button>") } }
+    } }
+    out
 }
 
 fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: if to == "pin" { "chats/pin" } else { "things@1/$to" }, args, then: then.clone() } }
@@ -70,6 +90,9 @@ fn happened(h: roam.Happened, m: Menu, all: [roam.Session], place: roam.Place, n
         "open" => roam.state(Menu { id: given[0].clone(), from: given.get_cloned(1) ?? "" })
         "share" => end([tell("people/share", "open", s.id)])
         "rename" => if narrow { step(m, "rename") } else { end([tell(if m.from == "title" { "frame/title" } else { "sidebar/sessions" }, "rename", s.id)]) }
+        // By its command, without the menu.
+        "by move" => roam.state(Menu { id: s.id.clone(), step: "move" })
+        "by rename" => if narrow { roam.state(Menu { id: s.id.clone(), step: "rename" }) } else { roam.Answer { calls: [tell("frame/title", "rename", s.id)] } }
         "more" | "move" | "delete" => step(m, h.name)
         "pin" => end([call("pin", roam.json(Pin { at: s.id.clone(), on: !s.pinned }), "")])
         "named" => end([call("rename", roam.json(Rename { thing: s.id.clone(), name: h.fields.lookup("name") ?? "" }), "")])

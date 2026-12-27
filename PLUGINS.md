@@ -122,7 +122,8 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `on-escape` | on a field: Escape was pressed in it |
 | `at-press` | on a `<dialog class="pop">`: a menu at what was pressed, with `at-press="end"` ending there. On a phone it is a sheet |
 | `on-back` | on something that lies over the page and isn't a dialog: the browser's Back tells this name instead of leaving the page. A dialog closes by itself |
-| `shortcut` | on a link or button: `mod+j` or `mod+shift+j` presses it, with Cmd on a Mac and Ctrl elsewhere |
+| `runs` | on a link or button, also a `hidden` one: the name of a command that presses it. See "Commands and keys" |
+| `on-chord` | on a field: tells the keys pressed in it as text, as `mod+shift+e`, two within a second as `mod+k s`. Plain letters are typed |
 | `keep-still` | on a list whose rows have a `key`: while a person points at it or scrolls, rows stay in their places, and what changed is drawn a moment later |
 | `flies` | on an element that stands for one thing on two pages, with that thing's id: it moves from where it was to where it is |
 | `autofocus` | on a field: gets the focus when it comes on the page, except on a phone |
@@ -148,7 +149,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `bar.end` | its end | `frame/waiting` (100), `frame/apps` (200), `inbox/sign` (300), `frame/person` (900) |
 | `dock` | a phone's bar at the foot | `frame/dock` |
 | `dock.end` | the end of that bar, for what is on every page | `inbox/dock` |
-| `person.menu` | the end of the menu under the person's name | |
+| `person.menu` | the end of the menu under the person's name | `commands/person` (50) |
 | `home` | Home, at the empty address | `home/home` |
 | `home.rows` | rows for Home, given and not drawn | |
 | `start` | where a chat begins, on Home, at `#-/new`, and at a project's address | `home/start` |
@@ -159,7 +160,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
 | `chat.menu` | the end of a chat's menu. `a.given` has the `session` | |
 | `sidebar` | the sidebar, which only the chats have | `sidebar/sidebar` |
-| `sidebar.header` | its top | `sidebar/new` (order 200) |
+| `sidebar.header` | its top | `commands/search` (order 100), `sidebar/new` (200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100) |
 | `sidebar.foot` | its end | |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `subagents/tab` (50), `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
@@ -175,7 +176,9 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.result` | under the steps: what a call made for everybody to see, such as pictures | `chat/result` |
 | `chat.ask` | a call that asks a person something, or did | `chat/ask` |
 | `chat.working`, `chat.clock`, `chat.only` | the pieces of a line of steps: what goes on now, for how long, and what the only step holds | `chat/working`, … |
-| `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` |
+| `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` (100), `commands/way` (200) |
+| `menu.places` | places for the command menu, given and not drawn | `subagents/places` |
+| `keys` | changes to the keys of commands, given and not drawn, as `roam.KeyChange` | `commands/given` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | `subagents/bar` (50) |
 | `composer` | the box to write in. With `{"start":{"at":"roam","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
@@ -198,6 +201,24 @@ struct Row { pub id: str, pub name: str, pub line: str = "", pub when: str = "la
 ```
 
 `when` is `now` for something at work, `next` for what comes up today, or `last`. `at` is the time it was touched, or comes, in milliseconds. `line` is one quiet line, and `to` its address, from `roam.link`. Give `[]` when there is nothing. Home decides the order, the look and how many fit.
+
+### Commands and keys
+
+What a person can do on a page can also be a command: Cmd+K, or Ctrl+K, finds it by its name, and it can have a key. Name it next to the parts, and put its name in `runs` on what does it:
+
+```blood
+return roam.Answer { parts: [...], commands: [
+    roam.Command { name: "add", title: "Add an expense", icon: roam.icons.ADD, keys: ["mod+shift+e"], terms: ["Cost"] },
+] }
+// and where it is drawn
+"<button on-click=\"open\" runs=\"add\">Add</button>"
+```
+
+A command can be done while such an element is on the page, and doing it presses that element. For one that has no button of its own there, draw a `hidden` one in the slot `over`. With several, the one nearest to the cursor counts, and while a dialog is open only what is in it.
+A title is a verb and what it is about, and ends with "…" when it asks for more first. `keys` are ctrl, alt, shift, super or `mod` (Cmd on a Mac and Ctrl elsewhere) with one more key, or two steps with a space between. Give few, because the browser needs its own. People change them for themselves under Preferences, and `keybindings.json` in Roam's data folder changes them for everyone.
+Another plugin's command is "PLUGIN/NAME": `roam/run` does it. The data `commands` has all of them, with their keys, and `here` for those that can be done now.
+
+Chats, projects and apps are in the menu too. To add places of your own, make a part in the slot `menu.places` that answers `gives` with a list of `{ name, line, icon, to }`, where `to` is from `roam.link`.
 
 ### The look
 
@@ -236,7 +257,7 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
-`archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
+`archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `commands` (`Vec<KnownCommand>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
 `requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
@@ -263,6 +284,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
 | `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
 | `roam/go` | `to`: an address from `roam.link` |
+| `roam/run` | `command`: does a command, by its full name such as `commands/open` |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
 | `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |

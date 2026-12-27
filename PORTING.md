@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 149 | 52 | 173 | 7 |
+| Pi's 44 plugins | 1 | 28 | 12 | 3 |
+| Their features, with the base | 154 | 53 | 167 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
 Of 44 design decisions, 24 are the same, 17 differ and 3 are missing here.
@@ -84,7 +84,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - Each chat has a small file with it, the list carries it, and what each person has seen is kept for them. `host/sessions.blood` (`Facts`, `read_by`), `roam.mood`.
 - Left: marks for other things and other marks such as pinned, once there are things (1).
 
-**Can wait, but costs more later:** finer live data and long lists (D3), commands, preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
+**Can wait, but costs more later:** finer live data and long lists (D3), preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
 
 ### Every decision
 
@@ -182,7 +182,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | D2 | How a plugin changes the page | differs | follow in part |
 | D3 | Live data | differs | follow, later |
 | D4 | Addresses and Back | differs | follow |
-| D5 | Commands, preferences, settings | differs | follow |
+| D5 | Commands, preferences, settings | differs | follow the rest |
 | D6 | Texts in other languages | differs | keep, decided |
 | D7 | Look by named values | same | keep, with Studio |
 
@@ -190,7 +190,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **D2.** Pi: replace a part, which gets a *model* of what it draws and the finished pieces; add at a place; or say in place what shows elsewhere. `docs/ui-extension-points.md`. We: the first two, and a part that gives data to whoever draws the place, as rows for Home. A chat's menu has a place for more. The sidebar draws every row itself, so nobody can add to a row. `roam/part.blood` (`gives`), `plugins/sidebar`.
 - **D3.** Pi: the server sends each changed value to who holds it, and long lists by page. `chord/docs/design.md` sections 11 and 22. We: the page hears "something in this plugin changed" and asks for all of it again, on every open page. A chat's log is read from the start. `server/main.blood` (`Watch`), `server/web/app.js`.
 - **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: the same order after a `#`, without an app. Back closes a sheet first, too. `roam/address.blood`, `server/web/app.js` (`placeNow`).
-- **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: a slot for rows on the page Preferences, and each plugin keeps its own by the person's id. `plugins/chat/server`.
+- **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: commands the same, but a plugin's code keeps no functions here, so a command presses the element that has its name in `runs`. Pi has pages in the menu, and we open what the button opens. For the rest a slot for rows on the page Preferences, and each plugin keeps its own by the person's id. `server/web/core.js`, `plugins/commands`, `plugins/chat/server`.
 - **D6.** Pi: texts in catalogs. We: English in the code.
 - **D7.** Pi: every part draws with Elanor's names for colors, type and room. We: the same, with Studio's values and names, as far as Studio's CSS asks for them. `plugins/frame/page/style.blood`.
 
@@ -326,6 +326,8 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Write to a chat, read its answer, stop it | with a role | `chats__send`, `chats__read`, `chats__stop` | `pi.agent-to-agent`, by networks of places |
 | See subagents, write to one, stop it, put it away and bring it back | yes, the chat's main agent | `subagents__list`, `send`, `answer`, `stop`. Starting and changing them is the agent's alone, as in Pi: a person asks for it | `pi.subagents` |
 | Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
+| Run a command on the page | people only | It is the person's own browser. The agent calls the methods behind it | none |
+| Change their own shortcuts | yes, for the person who asks | `commands__set`, `commands__list` | their settings |
 | Open a view on the person's page | no | It links to it in its answer. Later, with addresses (D4) and tabs | `open` |
 | Make a project | with a role | `chats__make_project` | `pi.coding` |
 | Give roles, invite, make groups, make private | with a role: admin there | `things__share`, `things__invite`, `things__private`, `things__group` and others | Share tools |
@@ -426,13 +428,14 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] The agent makes a project
 - [~] Places for plugins: sidebar sections, a chat's menu, what is next to it, the bar. Missing: a row of the sidebar, more in a project's menu
 
-### pi.commands · missing
+### pi.commands · part
 
-- [ ] Cmd+K: commands and places in one list, the best match first
-- [ ] A command knows where the focus is
-- [ ] Keys for commands, also in two steps
-- [ ] Your own keys, recorded or typed, with import and export
-- [ ] Keys for everyone in a file
+- [x] Cmd+K: commands and places in one list, the best match first
+- [x] A command knows where the focus is. The element nearest to it is pressed, and an open dialog keeps the page's own out
+- [x] Keys for commands, also in two steps
+- [~] Your own keys, recorded or typed. Missing: import and export, a key that hands the command a value, and Change keys from the menu
+- [x] Keys for everyone in a file, `keybindings.json` in the data folder. A wrong entry is left out, and the page says why
+- More here: the agent changes someone's keys for them
 
 ### pi.context · missing
 
@@ -737,7 +740,7 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] A bar over the message box: how many work, how many failed
 - [x] The list: Failed, Running, Done, Archived
 - [~] A tab with its chat and a message box. Missing: more than one at a time, which needs the tabs of `pi.layout`
-- [ ] Open one from the command menu
+- [x] Open one from the command menu
 - [ ] A switch
 - Differs: a tool that isn't there is refused by name, where Pi leaves it out without a word. On a phone the list is a sheet
 - More here: the bar says when one waits for the person
@@ -974,7 +977,7 @@ These touch the same few files, so one worker does them one after another: `host
 1. Subagents, and tools at the same time (B5, B10)
 2. Requests and the inbox (A10)
 3. Studio's Home, the sidebar and the foot of the phone
-4. Commands, preferences and settings (D5)
+4. Preferences and settings (D5)
 5. Attach files, `@`, Copy, Quote, send later, Stop gives back
 6. Search and the context tools
 7. The page of plugins, with on and off

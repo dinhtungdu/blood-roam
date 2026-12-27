@@ -25,6 +25,24 @@ pub struct Part {
     pub kept: bool = false
 }
 
+/// Something the person can do by its name in the command menu, or by a key. A plugin names its commands with its parts, in `Answer.commands`.
+/// It can be done while an element with `runs="NAME"` is on the page, and doing it presses that element. With several, the nearest to where the cursor is counts.
+/// `keys` are as in "mod+shift+e", or two one after the other as in "mod+; right". `mod` is Cmd on a Mac and Ctrl elsewhere. The others are ctrl, alt, shift and super.
+/// The menu also finds it by its `terms`. Of two that match as well, the one with the higher `first` comes first.
+@derive(std.Json, Shape)
+pub struct Command {
+    pub name: str
+    pub title: str
+    @std.Json(omit_empty: true) pub icon: str = ""
+    @std.Json(omit_empty: true) pub keys: Vec<str> = []
+    @std.Json(omit_empty: true) pub terms: Vec<str> = []
+    pub first: i64 = 0
+}
+
+/// What a part in the slot `keys` gives: a change to the keys of a command, "PLUGIN/NAME". They count in their order. `by` says whose it is.
+@derive(std.Json, Shape)
+pub struct KeyChange { pub command: str, pub add: Vec<str> = [], pub remove: Vec<str> = [], pub by: str = "" }
+
 /// Something the person did. `name` is what the element's `on-click`, `on-input` or `on-submit` says.
 @derive(std.Json, Shape)
 pub struct Happened {
@@ -225,6 +243,8 @@ pub struct Hooked {
 @derive(std.Json, Shape)
 pub struct Answer {
     @std.Json(omit_empty: true) pub parts: Vec<Part> = []
+    /// With the parts: what the person can do by name or key.
+    @std.Json(omit_empty: true) pub commands: Vec<Command> = []
     @std.Json(omit_empty: true) pub html: str = ""
     /// The new state. None keeps the old one.
     @std.Json(omit_empty: true) pub state: Option<std.json.Value> = Option.None

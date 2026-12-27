@@ -44,3 +44,57 @@ test "a time in a list is its largest whole unit" {
     assert ago(now - 59_999, now) == "now" && ago(now + 5000, now) == "now" && ago(now - 60_000, now) == "1m"
     assert ago(now - 3_600_000, now) == "1h" && ago(now - 90_000_000, now) == "1d" && ago(0, now) == ""
 }
+
+/// How well a name fits what someone types to find it, as in Pi: 100 for the same, 80 when it begins so, 60 when words in it do, 50 when it is somewhere inside,
+/// 1 to 20 when only the letters come in that order ("snnt" for Sonnet), and 0 for not at all. Everything fits nothing.
+pub fn fit(typed: str, name: str) -> u64 {
+    let want = std.text.lower(typed.trim())
+    let own = std.text.lower(name)
+    if want.is_empty() { return 1 }
+    if own == want { return 100 }
+    if own.starts_with(want) { return 80 }
+    let words = words_in(own)
+    let all = true
+    for w in words_in(want) {
+        let any = false
+        for o in words { if o.starts_with(w) { any = true } }
+        if !any { all = false }
+    }
+    if all && !words_in(want).is_empty() { return 60 }
+    if own.contains(want) { return 50 }
+    let letters = std.bytes.of_str(own)
+    let at: u64 = 0
+    let first: u64 = 0
+    let n: u64 = 0
+    for b in std.bytes.of_str(want) {
+        while at < letters.len() && letters[at] != b { at += 1 }
+        if at == letters.len() { return 0 }
+        if n == 0 { first = at }
+        n += 1
+        at += 1
+    }
+    let near = 20 * n / (at - first)
+    if near == 0 { 1 } else { near }
+}
+
+/// The words of a lowercase text, without the signs between them.
+fn words_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let bytes = std.bytes.of_str(text)
+    while i <= bytes.len() {
+        let inside = i < bytes.len() && (bytes[i] >= 'a' && bytes[i] <= 'z' || bytes[i] >= '0' && bytes[i] <= '9' || bytes[i] > 127)
+        if !inside {
+            if i > from { out.push(text[from..i].clone()) }
+            from = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+test "a name is found by how it begins, by its words, or by some of its letters" {
+    assert fit("new chat", "New chat") == 100 && fit("ne", "New chat") == 80 && fit("ch ne", "New chat") == 60 && fit("hat", "New chat") == 50
+    assert fit("snnt", "Sonnet") > 0 && fit("snnt", "Sonnet") <= 20 && fit("xyz", "New chat") == 0 && fit("", "x") == 1 && fit("Ö", "Grüße Ö") == 60
+}

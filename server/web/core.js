@@ -105,6 +105,39 @@ function morph(old, next) {
   }
 }
 
+// ---- Keys, written as in "mod+shift+e", or two steps as in "mod+; right". `mod` is Cmd on a Mac and Ctrl elsewhere.
+const APPLE = /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform)
+const HELD = ["mod", "ctrl", "alt", "shift", "super"]
+const NAMED_KEYS = { Escape: "escape", Enter: "enter", Tab: "tab", " ": "space", Backspace: "backspace", Delete: "delete", Insert: "insert", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }
+const SIGNS = { Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", NumpadAdd: "=", NumpadSubtract: "-" }
+const ONLY_HELD = ["Meta", "Control", "Alt", "AltGraph", "Shift", "CapsLock", "Fn", "OS", "Super", "Hyper"]
+// One press as a step. A letter is what the keyboard says it is, and where it says something else, as with Option on a Mac, it goes by its place.
+function stepOf({ key, code, metaKey, ctrlKey, altKey, shiftKey }) {
+  const letter = key.toLowerCase()
+  const name = /^[a-z0-9]$/.test(letter) ? letter : (NAMED_KEYS[key] ?? (/^F\d+$/.test(key) ? letter : (SIGNS[code] ?? /^(?:Key|Digit)(.)$/.exec(code)?.[1].toLowerCase())))
+  if (!name) return ""
+  const held = { mod: APPLE ? metaKey : ctrlKey, ctrl: APPLE && ctrlKey, alt: altKey, shift: shiftKey, super: !APPLE && metaKey }
+  return [...HELD.filter((one) => held[one]), name].join("+")
+}
+// The same for a key that someone wrote, so both can be compared.
+function keyText(text) {
+  return String(text).trim().toLowerCase().split(/\s+/).map((step) => {
+    const parts = step === "+" ? ["+"] : step.split("+")
+    const name = parts.pop()
+    const held = parts.map((one) => (!APPLE && one === "ctrl" ? "mod" : APPLE && one === "super" ? "mod" : one))
+    return [...HELD.filter((one) => held.includes(one)), name].join("+")
+  }).join(" ")
+}
+const isPlain = (step) => !/(mod|ctrl|alt|super)\+/.test(step) && !/^(shift\+)?f\d+$/.test(step)
+const CAPS = APPLE ? { ctrl: "⌃", alt: "⌥", shift: "⇧", mod: "⌘", super: "⌘" } : { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", super: "Win" }
+const CAP_ORDER = APPLE ? ["ctrl", "alt", "shift", "mod"] : HELD
+const KEY_CAPS = { escape: "Esc", enter: "Enter", tab: "Tab", space: "Space", backspace: "Backspace", delete: "Del", pageup: "Page up", pagedown: "Page down", up: "↑", down: "↓", left: "←", right: "→" }
+const capsOf = (key) => key.split(" ").map((step) => {
+  const held = step.split("+")
+  const name = held.pop()
+  return [...CAP_ORDER.filter((one) => held.includes(one)).map((one) => CAPS[one]), KEY_CAPS[name] ?? name.toUpperCase()]
+})
+
 const DEEPEST = 60 // boxes inside each other. More than this means a part draws itself.
 
 // `call(to, args)` does what a part asks for outside it and answers { ok, answer } or { ok: false, value }.
@@ -120,6 +153,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   let slots = new Map() // name of a slot -> its parts in order
   let byName = new Map() // "plugin/part" -> the part
   let views = [] // what the parts in the slots "view.NAME" say of themselves
+  let commands = [] // what the person can do by name or key: { id, title, icon, keys, terms, first }
 
   // Leaves out the parts another plugin replaces. A replacement stands where the replaced part did.
   function arrange() {
@@ -132,7 +166,88 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     // So a part can tell whether anything draws a slot it would make.
     data.slots = [...slots.keys()].sort()
     views = kept.filter((p) => place(p).slot.startsWith("view.")).map((p) => ({ name: place(p).slot.slice(5), title: p.title ?? "", icon: p.icon ?? "", settings: p.settings ?? "" }))
+    commands = [...plugins].flatMap(([plugin, p]) => (p.commands ?? []).map((one) => ({ id: `${plugin}/${one.name}`, title: one.title, icon: one.icon ?? "", keys: one.keys ?? [], terms: one.terms ?? [], first: one.first ?? 0 })))
+    asked.add("parts/keys")
   }
+
+  // ---- Commands. One can be done while an element with `runs`, its name, is on the page, and doing it presses that element.
+  // The slot `keys` gives changes to their keys, which count in their order.
+  function keysFor(id, own) {
+    let keys = own.map((key) => ({ key: keyText(key), by: "" }))
+    for (const one of data["parts/keys"] ?? []) {
+      if (one.command !== id) continue
+      const gone = (one.remove ?? []).map(keyText)
+      const more = (one.add ?? []).map(keyText).filter((key) => !keys.some((k) => k.key === key))
+      keys = [...keys.filter((k) => !gone.includes(k.key)), ...more.map((key) => ({ key, by: one.by }))]
+    }
+    return keys
+  }
+  const runsWhat = (el) => {
+    const name = el.getAttribute("runs")
+    return name.includes("/") ? name : `${el.closest("roam-part").entry.plugin}/${name}`
+  }
+  // What can be pressed for a command now. While a dialog is open only what is in it counts.
+  function pressable() {
+    const dialog = [...root.querySelectorAll("dialog[open]")].at(-1)
+    return [...(dialog ?? root).querySelectorAll("[runs]")].filter((el) => !el.disabled)
+  }
+  // The nearest to where the cursor is.
+  function elementFor(ids) {
+    const all = pressable().filter((el) => ids.includes(runsWhat(el)))
+    for (let at = document.activeElement; at && all.length > 1; at = at.parentElement) {
+      const near = all.find((el) => at.contains(el))
+      if (near) return near
+    }
+    return all[0]
+  }
+  let known = ""
+  function tellCommands() {
+    if (!asked.has("commands")) return
+    // Under an open dialog it is still what the page can do.
+    const here = new Set([...root.querySelectorAll("[runs]")].filter((el) => !el.disabled && !el.closest("dialog")).map(runsWhat))
+    const now = commands.map((one) => ({ ...one, keys: keysFor(one.id, one.keys).map((k) => ({ ...k, caps: capsOf(k.key) })), here: here.has(one.id) }))
+    const text = JSON.stringify(now)
+    if (text === known) return
+    known = text
+    setData({ commands: now })
+  }
+  let step1 = "" // the first of two steps, until the next press
+  addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing || ONLY_HELD.includes(event.key)) return
+    const step = stepOf(event)
+    const first = step1
+    step1 = ""
+    if (!step) return
+    if (first && step === "escape") return event.preventDefault()
+    const { target } = event
+    // What is typed is for the field.
+    if (!first && isPlain(step) && target.closest?.("input:not([type=checkbox], [type=radio]), textarea, select, [contenteditable]")) return
+    const key = first ? `${first} ${step}` : step
+    const all = commands.flatMap((one) => keysFor(one.id, one.keys).map((k) => ({ id: one.id, key: k.key })))
+    // A key that begins one of two steps waits for the second, also when it is a key by itself.
+    if (!first && elementFor(all.filter((k) => k.key.startsWith(`${step} `)).map((k) => k.id))) {
+      event.preventDefault()
+      step1 = step
+      return
+    }
+    const el = elementFor(all.filter((k) => k.key === key).map((k) => k.id))
+    if (!el) return
+    event.preventDefault()
+    if (!event.repeat) el.click()
+  })
+  for (const kind of ["pointerdown", "focusin"]) addEventListener(kind, () => (step1 = ""), true)
+  // A field with `on-chord` is told what is pressed in it, as a key. A second press within a second makes two steps. Plain letters are typed as usual.
+  root.addEventListener("keydown", (event) => {
+    const el = event.target.closest?.("[on-chord]")
+    if (!el || event.isComposing || ONLY_HELD.includes(event.key)) return
+    const step = stepOf(event)
+    const before = el.chord && performance.now() - el.chord.at < 1000 ? el.chord.step : ""
+    if (!step || (!before && isPlain(step))) return
+    event.preventDefault()
+    event.stopPropagation()
+    el.chord = before ? null : { step, at: performance.now() }
+    happened(el.closest("roam-part"), { name: el.getAttribute("on-chord"), value: before ? `${before} ${step}` : step })
+  }, true)
 
   // "parts/SLOT" is what the parts in a place give, which nobody draws there: a list with the `gives` of each, in their order.
   // It is worked out again when something they read changes.
@@ -356,7 +471,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) target.close()
     }
     const link = target.closest("a[href^='#']")
-    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || !steps) return
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || (!steps && !leaving)) return
     event.preventDefault()
     go(link.getAttribute("href").slice(1))
   }, true)
@@ -385,9 +500,9 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     happened(el.closest("roam-part"), { name: el.getAttribute("on-escape") })
   })
 
-  // ---- A letter with Cmd or Ctrl presses the element with it as its `shortcut`: "mod+j", "mod+shift+j".
+  // ---- What plugins had before there were commands: a letter with Cmd or Ctrl presses the element with it as its `shortcut`.
   addEventListener("keydown", (event) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
+    if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) return
     const el = root.querySelector(`[shortcut="mod+${event.shiftKey ? "shift+" : ""}${CSS.escape(event.key.toLowerCase())}"]`)
     if (!el) return
     event.preventDefault()
@@ -451,6 +566,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (dialog.open && dialog.hasAttribute("at-press") && !phone.matches) toPress(dialog)
     }
     countLayers()
+    tellCommands()
     for (const el of root.querySelectorAll("[keep-end]")) {
       if (!el.kept) {
         el.kept = new ResizeObserver(() => hold(el))
@@ -821,6 +937,12 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       return [...states].filter(([place]) => !over.has(place))
     },
     views: () => views,
+    // Does what a command does. Answers false when that can't be done here.
+    run(id) {
+      const el = elementFor([id])
+      el?.click()
+      return Boolean(el)
+    },
     go,
     // The states of parts that keep theirs for good.
     kept: () => [...states].filter(([place]) => byName.get(place.split("/").slice(-2).join("/"))?.kept),
@@ -844,14 +966,14 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       for (const { name, version, bytes } of list) {
         try {
           const ask = await load(bytes)
-          const { parts = [], roam: knows } = ask({ what: "parts" })
+          const { parts = [], commands = [], roam: knows } = ask({ what: "parts" })
           if (knows > today()) throw new Error(`${name} was built with version ${knows} of Roam's libraries, but this Roam has version ${today()}`)
           for (const part of parts) Object.assign(part, { plugin: name, knows })
           for (const box of boxes()) {
             const part = box.entry.plugin === name && parts.find((p) => p.name === box.entry.name)
             if (part) ask(question(part, box, { what: "draw" }))
           }
-          plugins.set(name, { ask, version, parts, knows })
+          plugins.set(name, { ask, version, parts, commands, knows })
         } catch (error) {
           report(name, error)
         }

@@ -99,7 +99,7 @@ test "a question ends in one of five ways, and is told from the log alone" {
         std.sys.Fs.make_dir_all("/r/sessions")?
         let id = begin_in("/r", Begin { text: "a", cwd: "/" }, "")?.id
         let q = roam.Question { question: "Send?", answers: [roam.Reply { label: "Send" }], decline: true }
-        let ask = Line { kind: "waiting", waits: .Some(roam.Wait { person: true, ask: .Some(q.clone()), until: 50 }) }
+        let ask = Line { kind: "waiting", waits: .Some(roam.Wait { person: true, ask: .Some(q), until: 50 }) }
         for call in ["a", "b", "c", "d", "e/c1", "f"] { log_line("/r", id, Line { call_id: call.clone(), ..ask.clone() })? }
         assert asks_in("/r", id).len() == 6 && asks_in("/r", id)[0].until == 50
         let kim = roam.Who { kind: "person", id: "5", name: "Kim" }

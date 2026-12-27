@@ -66,10 +66,10 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "agents", slot: "thing.prompt/agents-files" },
         roam.Part { name: "skill", slot: "thing.prompt/skills" },
         roam.Part { name: "template", slot: "thing.prompt/templates" },
-    ] } }
+    ], commands: [roam.Command { name: "open", title: "Open instructions", icon: roam.icons.DESCRIPTION, terms: ["Skills", "Saved prompts", "AGENTS.md"] }] } }
     if a.part == "tab" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        return roam.Answer { html: "<a href=\"${roam.link(place.with("prompt", ""))}\"${roam.current(place.view == "prompt")}>Instructions</a>" }
+        return roam.Answer { html: "<a href=\"${roam.link(place.with("prompt", ""))}\"${roam.current(place.view == "prompt")} runs=\"open\">Instructions</a>" }
     }
     match a.part {
         "one" => {

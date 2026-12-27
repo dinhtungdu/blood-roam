@@ -39,12 +39,12 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "pane", slot: "side.files", reads: ["place", "session"] },
         roam.Part { name: "folder", slot: "files.folder", reads: ["place"] },
         roam.Part { name: "file", slot: "files.file", reads: ["place"] },
-    ] } }
+    ], commands: [roam.Command { name: "open", title: "Open files", icon: roam.icons.FOLDER }] } }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a, look) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
-        "tab" => "<a href=\"${roam.link(place.with("files", ""))}\"${roam.current(place.view == "files")}>Files</a>"
+        "tab" => "<a href=\"${roam.link(place.with("files", ""))}\"${roam.current(place.view == "files")} runs=\"open\">Files</a>"
         "folder" => folder(roam.from<Folder>(a.given), place, look)
         "file" => file(roam.from<File>(a.given), place.at, look)
         _ => pane(place, roam.data<roam.Session>(a, "session") ?? return roam.Answer {})

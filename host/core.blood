@@ -96,6 +96,10 @@ struct ToPart { pub part: str, pub name: str, pub value: str = "" }
 @derive(std.Json, roam.Shape)
 struct Typed { pub text: str }
 
+/// A command by its full name, "PLUGIN/NAME".
+@derive(std.Json, roam.Shape)
+struct ToRun { pub command: str }
+
 fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Method { roam.Method { name: name.clone(), takes: takes.clone(), answers: answers.clone() } }
 
 /// Everything Roam gives to plugins. The names that start with `page/` are data and calls of the page, `given/` is what a slot gives,
@@ -145,6 +149,7 @@ pub fn core() -> roam.About {
         asks("page/archived", none.clone(), roam.shape<Vec<roam.Session>>())
         asks("page/doing", text.clone(), text.clone())
         asks("page/apps", none.clone(), roam.shape<Vec<roam.App>>())
+        asks("page/commands", none.clone(), roam.shape<Vec<roam.KnownCommand>>())
         asks("page/narrow", none.clone(), roam.shape<bool>())
         asks("page/choice", none.clone(), roam.shape<Choice>())
         asks("page/offset", none.clone(), roam.shape<i64>())
@@ -164,12 +169,14 @@ pub fn core() -> roam.About {
         asks("page/roam/new", roam.shape<ToMake>(), none.clone())
         asks("page/roam/choose", roam.shape<ToChoose>(), none.clone())
         asks("page/roam/done", roam.shape<ToTell>(), none.clone())
+        asks("page/roam/run", roam.shape<ToRun>(), none.clone())
         asks("page/roam/undo", none.clone(), none.clone())
         asks("page/roam/part", roam.shape<ToPart>(), none.clone())
         asks("page/roam/go", std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"}},\"required\":[\"to\"]}") ?? none.clone(), none.clone())
         asks("page/roam/copy", roam.shape<Typed>(), none.clone())
         asks("page/roam/paste", none.clone(), text.clone())
         asks("given/chat", none.clone(), roam.shape<roam.Item>())
+        asks("given/keys", none.clone(), roam.shape<Vec<roam.KeyChange>>())
         asks("given/people.access", none.clone(), roam.shape<roam.Access>())
         asks("given/composer.menu", none.clone(), roam.shape<Typed>())
         asks("page/ask", roam.shape<roam.Asked>(), roam.shape<roam.Answer>())

@@ -21,7 +21,7 @@ The agent can run any command as you, so keep the link private, and let only peo
   It also keeps the keys people save, in `keys.json`, which only the owner can read. A key is for a place, the nearest one counts, and it wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
 - `keys/` lists the models there are keys for. The server runs it as a program of its own. The plugin `keys` saves keys and sign-ins.
-- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models, and `plugins/chats` those for other chats and the choice of its model. `plugins/subagents` lets it start helpers in its own chat. The agent can change or replace
+- `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models, and `plugins/chats` those for other chats and the choice of its model. `plugins/subagents` lets it start helpers in its own chat. `plugins/inbox` shows what waits for a person, and `plugins/commands` has the command menu and the keys. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
 - `codemode/` runs a script that the agent wrote, with tools as its only way out, and goes on with it after a restart. That is how the agent uses all that plugins give it, so each request to the model has one line for a plugin and not all of its tools.
   `codemode/sandbox` is the program for one script, with [QuickJS-ng](https://github.com/quickjs-ng/quickjs) in it.
@@ -44,8 +44,8 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 149 | 52 | 173 | 7 |
+| Pi's 44 plugins | 1 | 28 | 12 | 3 |
+| Their features, with the base | 154 | 53 | 167 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
 Of 44 design decisions, 24 are the same, 17 differ and 3 are missing here.

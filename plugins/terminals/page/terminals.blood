@@ -84,12 +84,12 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "screen", slot: "terminals.screen" },
         roam.Part { name: "past", slot: "terminals.past" },
         roam.Part { name: "opened", slot: "chat.tool.terminals__open" },
-    ] } }
+    ], commands: [roam.Command { name: "open", title: "Open terminals", icon: roam.icons.TERMINAL, keys: ["mod+shift+t"], terms: ["Shell"] }] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     if a.part == "screen" { return screen(a) }
     if a.part == "windows" { return windows(a, place) }
     let html = match a.part {
-        "tab" => "<a href=\"${roam.link(place.with("terminals", ""))}\"${roam.current(place.view == "terminals")}>Terminals</a>"
+        "tab" => "<a href=\"${roam.link(place.with("terminals", ""))}\"${roam.current(place.view == "terminals")} runs=\"open\">Terminals</a>"
         "past" => lines((roam.from<Past>(a.given) ?? Past {}).lines)
         "opened" => {
             // The usual card, with a way to the window it opened.

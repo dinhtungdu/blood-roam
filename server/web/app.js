@@ -350,6 +350,7 @@ async function load(name) {
   if (name === "done") return
   if (name.startsWith("doing/")) return loadDoing(name)
   if (name === "providers") return loadProviders()
+  if (name === "commands") return // the core has them
   if (name === "requests" || name === "requests/past") return loadRequests()
   if (name === "me") return loadMe()
   if (name.startsWith("access/")) {
@@ -501,6 +502,7 @@ const ACTIONS = {
     return made
   },
   part: ({ part, name, value }, scope) => (page.tell(part, { name, value: value ?? "" }, scope) ? undefined : { ok: false, value: `${part} is not on the page` }),
+  run: ({ command }) => (page.run(command) ? undefined : { ok: false, value: "That can't be done here" }),
   go: ({ to }) => page.go(to.replace(/^#/, "")),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
@@ -530,7 +532,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
 async function call(to, args, scope) {

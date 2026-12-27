@@ -26,6 +26,9 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "sidebar", slot: "sidebar", kept: true },
         roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "place"] },
         roam.Part { name: "sessions", slot: "sidebar.list", kept: true, reads: ["sessions", "archived", "place", "me", "minute"] },
+    ], commands: [
+        roam.Command { name: "hide", title: "Hide or show the sidebar", icon: roam.icons.DOCK_TO_RIGHT },
+        roam.Command { name: "new-project", title: "New project…", icon: roam.icons.FOLDER, first: 1 },
     ] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let me = roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }
@@ -85,7 +88,7 @@ fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
 
 fn sidebar(hidden: bool) -> str {
     let words = if hidden { "Show sidebar" } else { "Hide sidebar" }
-    "<div class=\"side-list${if hidden { " slim" } else { "" }}\"><div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}<button class=\"quiet sign wide-only hides\" on-click=\"${if hidden { "show" } else { "hide" }}\" aria-label=\"$words\" title=\"$words\" aria-expanded=\"${!hidden}\">${roam.icon(roam.icons.DOCK_TO_RIGHT)}</button></div></div>"
+    "<div class=\"side-list${if hidden { " slim" } else { "" }}\"><div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}<button class=\"quiet sign wide-only hides\" on-click=\"${if hidden { "show" } else { "hide" }}\" runs=\"hide\" aria-label=\"$words\" title=\"$words\" aria-expanded=\"${!hidden}\">${roam.icon(roam.icons.DOCK_TO_RIGHT)}</button></div></div>"
 }
 
 const PLUS: str = "<span class=\"tile empty\"><svg viewBox=\"0 0 5 5\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path d=\"M2 0h1v2h2v1H3v2H2V3H0V2h2z\"/></svg></span>"
@@ -99,7 +102,7 @@ fn new(m: Making, me: roam.Me, place: roam.Place) -> str {
         to = roam.Place { at: p.id.clone() }
     } } }
     if !any { return "" }
-    let more = if roam.may(me.role, "editor") { "<button class=\"quiet sign dots\" on-click=\"open\" aria-label=\"New project\" title=\"New project\">${roam.icon(roam.icons.MORE_HORIZ)}</button>" } else { "" }
+    let more = if roam.may(me.role, "editor") { "<button class=\"quiet sign dots\" on-click=\"open\" runs=\"new-project\" aria-label=\"New project\" title=\"New project\">${roam.icon(roam.icons.MORE_HORIZ)}</button>" } else { "" }
     let dialog = if !m.open { "" } else {
         """
 <dialog class="pop" at-press="end" on-close="close" aria-label="New project"><header>New project</header><form on-submit="create">

@@ -112,6 +112,7 @@ Use what works on both, and don't ask which system it is.
 - **Roam rebuilds itself from a copy** in `core/source`. The shipped code stays untouched, for `roam undo` and `/safe`. One measured swap was 0.12 seconds.
 - **The session's log is the truth.** A tool call is written before it runs, so after a crash the agent knows what was cut off and doesn't run a command twice. The server keeps no session in memory.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
+- **What a chat asks is only in its log.** The inbox reads it from there and keeps how far it read. A second list would have to be kept the same as the log across every crash and Stop.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
 - **One kind of plugin.** There was a second one, a program that printed a page for each request. The agent that built a counter with it couldn't press its button. Now the page and the agent call the same methods.
 - **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
@@ -160,6 +161,9 @@ Use what works on both, and don't ask which system it is.
 - **A list that is held at its end or at a row** has to know whether the person scrolled. The browser tells of a scroll only with the next frame, so the page compares before it draws. After it drew, a shorter list has moved by itself, and that looks the same.
 - A `ResizeObserver` looks at the content's box. For one that also has padding which changes, ask for `border-box`.
 - What came and what went can have the same height. No observer tells of that, so the place is also checked after each draw.
+- **After a dialog closed, the page itself goes one step back.** A link that is pressed in the same moment is lost, because the step back comes after it. So `go` in `core.js` waits for that, also for links.
+- A key press that a test sends comes before the page was drawn again. Wait for what the key will press, not only for the address.
+- On a Mac `mod` is Cmd alone, as in Pi. Ctrl+J does nothing there, and a test needs the modifier of its system.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
 ## Subagents

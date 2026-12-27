@@ -23,7 +23,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "composer", slot: "composer", reads: ["session", "chat@1/settings"] },
         roam.Part { name: "style", slot: "over" },
-    ] } }
+    ], commands: [roam.Command { name: "stop", title: "Stop the agent", icon: roam.icons.STOP }] } }
     if a.part == "style" { return roam.Answer { html: "<style>$STYLE</style>" } }
     let d = roam.from<Draft>(a.state) ?? Draft {}
     let start = (roam.from<Given>(a.given) ?? Given {}).start
@@ -37,7 +37,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
     let empty = d.text.trim().is_empty()
     let rests = start.is_none() && empty && !d.open
-    let stop = if s.busy { "<button type=\"button\" class=\"quiet sign stop\" on-click=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP)}</button>" } else { "" }
+    let stop = if s.busy { "<button type=\"button\" class=\"quiet sign stop\" on-click=\"stop\" runs=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP)}</button>" } else { "" }
     let write = if rests { "<button type=\"button\" class=\"quiet sign write\" on-click=\"write\" focuses=\"message\" aria-label=\"Write a message\">${roam.icon(roam.icons.KEYBOARD)}</button>" } else { "" }
     // A helper is called by its name.
     let to = "Message Pi…"

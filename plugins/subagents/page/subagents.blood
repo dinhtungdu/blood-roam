@@ -18,9 +18,11 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tab", slot: "side.tabs", order: 50, reads: ["session", "place"] },
         roam.Part { name: "pane", slot: "side.subagents", reads: ["session", "place"] },
         roam.Part { name: "style", slot: "over" },
+        roam.Part { name: "places", slot: "menu.places", reads: ["session"] },
     ] } }
     if a.part == "style" { return roam.Answer { html: "<style>$STYLE</style>" } }
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if a.part == "places" { return roam.Answer { gives: .Some(roam.json(ways(s))) } }
     if a.part == "bar" {
         // A subagent has none of its own.
         if s.conversation != "${s.id}.1" { return roam.Answer {} }
@@ -33,6 +35,16 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let c = shown(s, place) ?? return if a.part == "pane" { roam.Answer { html: "<p class=\"note center\">There is no such subagent</p>" } } else { roam.Answer {} }
     if a.part == "tab" { return roam.Answer { html: "<a class=\"agent-tab\" href=\"${way(s, c)}\" aria-current=\"page\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span>${roam.safe(c.title)}</span></a>" } }
     roam.Answer { html: roam.chat(c.id) }
+}
+
+/// What the command menu finds: each one of the chat on screen, by its name.
+@derive(std.Json)
+struct Way { pub name: str, pub line: str = "", pub icon: str = "", pub to: str }
+
+fn ways(s: roam.Session) -> Vec<Way> {
+    let out: Vec<Way> = []
+    for c in s.others { if !c.name.is_empty() && c.archived == 0 { out.push(Way { name: c.title.clone(), line: "Subagent", icon: roam.icons.SMART_TOY.clone(), to: way(s, c) }) } }
+    out
 }
 
 fn shown(s: roam.Session, place: roam.Place) -> Option<roam.Conversation> {

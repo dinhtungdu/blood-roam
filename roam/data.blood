@@ -38,6 +38,14 @@ pub struct Session {
 @derive(std.Json, Shape)
 pub struct App { pub name: str, pub title: str, pub icon: str = "", pub settings: str = "", pub at: str = "" }
 
+/// "commands" is a list of these: every command there is, by its full name "PLUGIN/NAME", with the keys it has now. `here` says that it can be done now.
+@derive(std.Json, Shape)
+pub struct KnownCommand { pub id: str, pub title: str, pub icon: str = "", pub keys: Vec<Key> = [], pub terms: Vec<str> = [], pub first: i64 = 0, pub here: bool = false }
+
+/// A key as it is written, and as the person's keyboard shows it: the caps of each step. `by` is empty when it came with the command, and else says who gave it, as in `KeyChange`.
+@derive(std.Json, Shape)
+pub struct Key { pub key: str, pub caps: Vec<Vec<str>> = [], pub by: str = "" }
+
 /// "done": what a press just did, for some seconds, and whether it can be taken back with `roam/undo`. `roam/done` says it.
 @derive(std.Json, Shape)
 pub struct Done { pub said: str = "", pub undo: bool = false }

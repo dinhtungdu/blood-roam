@@ -55,11 +55,11 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "pane", slot: "side.changes", reads: ["place", "session"] },
         roam.Part { name: "stack", slot: "changes.stack", reads: ["place"] },
         roam.Part { name: "diff", slot: "changes.diff", reads: ["place"] },
-    ] } }
+    ], commands: [roam.Command { name: "open", title: "Open changes", icon: roam.icons.CALL_SPLIT, terms: ["Git", "Diff"] }] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     if a.what == "happened" { return happened(a.happened, place.at, roam.from<Review>(a.state) ?? Review {}) }
     let html = match a.part {
-        "tab" => "<a href=\"${roam.link(place.with("changes", ""))}\"${roam.current(place.view == "changes")}>Changes</a>"
+        "tab" => "<a href=\"${roam.link(place.with("changes", ""))}\"${roam.current(place.view == "changes")} runs=\"open\">Changes</a>"
         "stack" => stack(roam.from<Stack>(a.given), place)
         "diff" => diff(roam.from<Diff>(a.given), place, roam.from<Review>(a.state) ?? Review {})
         _ => {

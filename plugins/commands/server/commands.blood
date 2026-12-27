@@ -1,0 +1,158 @@
+/// The keys of commands: what each person changed for themself, and the file `keybindings.json` in Roam's data folder, which counts for everybody and is only read here.
+/// A change says for a command which keys it gets more and which it loses. The page puts them on top of the keys that commands come with, the file first.
+namespace commands.server
+
+@derive(std.Json, roam.Shape)
+struct Change { pub add: Vec<str> = [], pub remove: Vec<str> = [] }
+
+/// `problem` says why the file isn't used.
+@derive(std.Json, roam.Shape)
+struct Keys { pub all: std.Map<str, Change> = std.Map.new(), pub own: std.Map<str, Change> = std.Map.new(), pub problem: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Set {
+    /// The command's full name, "PLUGIN/NAME", as `list` says it.
+    pub command: str
+    /// Keys that it gets, as "mod+shift+e", or two steps as "mod+k s". `mod` is Cmd on a Mac and Ctrl elsewhere.
+    pub add: Vec<str> = []
+    /// Keys that it came with and loses. Without both it is as it came.
+    pub remove: Vec<str> = []
+    /// Whose they are: the id in the <sender> of the person who asked for it. A person changes only their own.
+    pub person: str = ""
+}
+
+/// What the page tells of a command, so that an agent knows which there are.
+@derive(std.Json, roam.Shape)
+struct Known { pub id: str, pub title: str, pub keys: Vec<str> = [] }
+
+const FILE: str = "../../keybindings.json"
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+/// What is wrong with a key, or nothing.
+fn wrong_key(text: str) -> str {
+    let steps = std.text.split_whitespace(text)
+    if steps.is_empty() || steps.len() > 2 { return "\"$text\" is not one or two steps" }
+    for step in steps {
+        let parts = std.text.lower(step).split("+")
+        let name = parts[parts.len() - 1].clone()
+        let i: u64 = 0
+        while i + 1 < parts.len() {
+            if !["mod", "ctrl", "alt", "shift", "super"].to_vec().contains(parts[i]) { return "\"${parts[i]}\" in \"$step\" is none of mod, ctrl, alt, shift and super" }
+            i += 1
+        }
+        let long = ["escape", "enter", "tab", "space", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"].to_vec()
+        if !(name.len() == 1 && name != " ") && !long.contains(name) { return "\"$name\" in \"$step\" is no key" }
+    }
+    ""
+}
+
+fn check(c: Change) -> str {
+    for key in c.add { if !wrong_key(key).is_empty() { return wrong_key(key) } }
+    ""
+}
+
+/// The file, or why it can't be used. One entry that is wrong is left out, and the others count.
+fn read_file() -> Keys needs { std.sys.Fs } {
+    let out = Keys {}
+    let text = std.sys.Fs.read_text(FILE) ?? return out
+    let all = std.json.decode<std.Map<str, Change>>(text) catch { std.json.Bad { .. } => {
+        out.problem = "keybindings.json isn't JSON like {\"PLUGIN/NAME\": {\"add\": [\"mod+e\"]}}"
+        return out
+    } }
+    for id in all.keys() {
+        let one = all.lookup(id) ?? continue
+        let why = check(one)
+        if why.is_empty() { out.all.insert(id.clone(), one) } else if out.problem.is_empty() { out.problem = "keybindings.json, $id: $why" }
+    }
+    out
+}
+
+fn open_all() -> std.sync.Mutex<std.Map<str, std.Map<str, Change>>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("keys", std.Map.new<str, std.Map<str, Change>>())? }
+
+fn open_known() -> std.sync.Mutex<Vec<Known>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("known", Vec.new<Known>())? }
+
+fn open_mark() -> std.sync.Mutex<str> { std.sync.Mutex.new("") }
+
+/// Changes it for one person, and answers theirs.
+fn set(mut all: std.Map<str, std.Map<str, Change>>, id: str, s: Set) needs { std.sys.Fs } fails { host.Refused } {
+    let new = Change { add: s.add.clone(), remove: s.remove.clone() }
+    let why = check(new)
+    if !why.is_empty() { fail no("Not a key: $why") }
+    let own = all.lookup(id) ?? std.Map.new<str, Change>()
+    if new.add.is_empty() && new.remove.is_empty() { let _ = own.remove(s.command) } else { own.insert(s.command.clone(), new) }
+    all.insert(id.clone(), own)
+    host.save("keys", all)?
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, tools: "The commands of the page that a person runs by name or by a key, and their own shortcuts for them.", methods: [
+        roam.Method { name: "keys", answers: roam.shape<Keys>(), people: "viewer", people_only: "it is what the page reads, and commands__list says the same" }
+        roam.Method { name: "set", takes: roam.shape<Set>(), people: "viewer", agents: "participant", safe: true, tool: "Change the keys of a command for the person who asked for it. Keys that aren't named stay." }
+        roam.Method { name: "known", takes: roam.shape<Vec<Known>>(), people: "viewer", people_only: "the page tells it" }
+        roam.Method { name: "list", answers: roam.shape<Vec<Known>>(), people: "viewer", agents: "viewer", safe: true, tool: "The commands there are, with the keys that the person who looked last has for them. It is empty until someone opened the command menu once, with Cmd+K or Ctrl+K." }
+    ] }
+}
+
+layer Commands: host.Plugin needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: std.sync.Mutex<std.Map<str, std.Map<str, Change>>> = open_all()?
+    let known: std.sync.Mutex<Vec<Known>> = open_known()?
+    let mark: std.sync.Mutex<str> = open_mark()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        match c.method {
+            "keys" => {
+                let out = read_file()
+                out.own = all.with { mut now => now.lookup(c.by.id) ?? std.Map.new<str, Change>() }
+                std.json.encode(out)
+            }
+            "known" => {
+                let new = std.json.decode<Vec<Known>>(c.input) ?? fail no("that does not fit")
+                known.with { mut now => if std.json.encode(now) != std.json.encode(new) {
+                    now = new.clone()
+                    host.save("known", now)?
+                } }
+                "null"
+            }
+            "list" => known.with { mut now => std.json.encode(now) }
+            _ => {
+                let s = std.json.decode<Set>(c.input) ?? fail no("that does not fit")
+                let id = if c.by.kind == "person" { c.by.id.clone() } else { s.person.clone() }
+                if id.is_empty() { fail no("say whose it is: `person` is the id in their <sender>") }
+                all.with { mut now => set(mut now, id, s)? }
+                "null"
+            }
+        }
+    }
+
+    /// Someone changes the file in an editor, and open pages hear of it.
+    fn work() -> Option<i64> {
+        let now = std.sys.Fs.read_text(FILE) ?? ""
+        let changed = mark.with { mut old =>
+            let other = old != now
+            old = now.clone()
+            other
+        }
+        if changed { host.tell() }
+        .Some(2_000)
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Commands } { host.serve()? } }? }
+}
+
+test "a key is one or two steps of held keys and one more" {
+    assert wrong_key("mod+shift+E").is_empty() && wrong_key("mod+; right").is_empty() && wrong_key("escape").is_empty()
+    assert !wrong_key("").is_empty() && !wrong_key("cmd+e").is_empty() && !wrong_key("mod+foo").is_empty() && !wrong_key("a b c").is_empty()
+}
+
+test "keys are each person's own, and going back leaves nothing" {
+    provide { std.sys.MemFs } {
+        let all: std.Map<str, std.Map<str, Change>> = std.Map.new()
+        set(mut all, "5", Set { command: "chats/archive", add: ["mod+e"] })?
+        assert all.lookup("6").is_none() && (try set(mut all, "6", Set { command: "x/y", add: ["cmd+e"] })).is_err()
+        set(mut all, "5", Set { command: "chats/archive" })?
+        assert (all.lookup("5") ?? std.Map.new<str, Change>()).len() == 0
+    }
+}
