@@ -1,0 +1,285 @@
+/// Signing in to a server, as its protocol says it: who signs people in for it, a name for this Roam there, a page where the person says yes, and a code for that which is traded for a token.
+/// It follows Pi's `packages/mcp/src/oauth/`. Pi can also show a document of its own on pi.dev in place of signing up. That is another program's name, so a server that needs it can't be used here.
+namespace mcp.server
+
+/// What a server said with its "sign in first": where it describes itself, what is needed, and what was wrong.
+@derive(std.Json)
+struct Challenge { pub metadata: str = "", pub scope: str = "", pub error: str = "" }
+
+/// Who signs people in.
+struct Issuer { name: str, authorize: str, token: str, register: str = "", methods: Vec<str> = [], tells_name: bool = false }
+
+/// A sign-in that waits for the person to come back. `state` is the secret that tells it from all others, and `id` what it is for in the secrets.
+struct Started { url: str, state: str, verifier: str, at: i64, id: str, thing: str, to: str, name: str, issuer: str, tells_name: bool, on: Option<host.Computer>, grant: Grant, reach: Reach }
+
+/// Says no in words for the person. What the other side said is left out where it could hold what it was sent.
+struct NoSignIn { message: str }
+
+fn challenge_of(said: str) -> Challenge {
+    let first = std.text.lower(said.trim().split(" ").get_cloned(0) ?? "")
+    if first != "bearer" && first != "dpop" { return Challenge {} }
+    Challenge { metadata: field_of(said, "resource_metadata"), scope: field_of(said, "scope"), error: field_of(said, "error") }
+}
+
+priv fn field_of(said: str, name: str) -> str {
+    let from: u64 = 0
+    loop {
+        let at = said.find_from("$name=", from) ?? return ""
+        from = at + name.len() + 1
+        if at > 0 && said.byte(at - 1) != ' ' && said.byte(at - 1) != ',' { continue }
+        let rest = said[from..said.len()].clone()
+        if rest.starts_with("\"") { return rest[1..rest.find_from("\"", 1) ?? rest.len()].clone() }
+        let end = rest.len()
+        for stop in [",", " "] { if (try rest.find(stop)) is .Ok(i) { if i < end { end = i } } }
+        return rest[0..end].clone()
+    }
+}
+
+fn is_here(host: str) -> bool { host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1" }
+
+/// Whether nobody on the way can read what goes to an address.
+fn is_safe(url: str) -> bool {
+    let u = std.url.parse(url) ?? return false
+    u.scheme == "https" || u.scheme == "http" && is_here(u.host)
+}
+
+priv fn field(v: std.json.Value, key: str) -> str { (v.get(key) ?? .Null).as_str() ?? "" }
+
+priv fn words(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = v.get(key) ?? return out
+    for i in 0..all.len() { if (all.at(i) ?? .Null).as_str() is .Some(one) { out.push(one.clone()) } }
+    out
+}
+
+/// A document at an address, as JSON. None when it isn't there.
+priv fn document(url: str, on: Option<host.Computer>) -> Option<std.json.Value> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let got = exchange(Asking { method: "GET", url: url.clone(), headers: [("accept", "application/json"), ("mcp-protocol-version", LATEST)], on: on.clone() })?
+    if got.status >= 400 && got.status < 500 || got.status == 502 { return .None }
+    if got.status != 200 { fail Broken { why: "status", status: got.status } }
+    let v = std.json.Value.parse(got.body) ?? return .None
+    if v.is_object() { .Some(v) } else { .None }
+}
+
+priv fn without_end(path: str) -> str { if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
+
+/// What a server says of itself, when it says something.
+priv fn about_server(url: str, c: Challenge, on: Option<host.Computer>) -> Option<std.json.Value> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let u = std.url.parse(url) ?? return .None
+    if !c.metadata.is_empty() { return if wrong_url(c.metadata).is_empty() { document(c.metadata, on)? } else { .None } }
+    let path = without_end(u.path)
+    if document("${u.origin()}/.well-known/oauth-protected-resource$path", on)? is .Some(v) { return .Some(v) }
+    if path.is_empty() { .None } else { document("${u.origin()}/.well-known/oauth-protected-resource", on)? }
+}
+
+/// Finds who signs people in for a server, and what it is called there.
+priv fn issuer_for(url: str, about: Option<std.json.Value>, on: Option<host.Computer>) -> Issuer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, NoSignIn } {
+    let u = std.url.parse(url) ?? fail NoSignIn { message: "That isn't an address." }
+    let name = if about is .Some(v) { words(v, "authorization_servers").get_cloned(0) ?? "" } else { "" }
+    if name.is_empty() { name = "${u.origin()}/" }
+    let at = std.url.parse(name) ?? fail NoSignIn { message: "The server names no address where people sign in." }
+    if !wrong_url(name).is_empty() { fail NoSignIn { message: "The server names no address where people sign in." } }
+    let path = without_end(at.path)
+    let places = ["${at.origin()}/.well-known/oauth-authorization-server$path", "${at.origin()}/.well-known/openid-configuration$path"].to_vec()
+    if !path.is_empty() { places.push("${at.origin()}$path/.well-known/openid-configuration") }
+    for p in places {
+        let v = document(p, on)? ?? continue
+        // Someone else's page can't speak for it.
+        if without_end(field(v, "issuer")) != without_end(name) { fail NoSignIn { message: "Who signs people in for the server says another name than its own, so it can't be trusted." } }
+        let codes = words(v, "code_challenge_methods_supported")
+        if field(v, "authorization_endpoint").is_empty() || field(v, "token_endpoint").is_empty() { fail NoSignIn { message: "The server doesn't say where people sign in." } }
+        if !codes.is_empty() && !codes.contains("S256") { fail NoSignIn { message: "The server signs people in in a way that Roam doesn't have." } }
+        return Issuer { name, authorize: field(v, "authorization_endpoint"), token: field(v, "token_endpoint"), register: field(v, "registration_endpoint"), methods: words(v, "token_endpoint_auth_methods_supported"), tells_name: (v.get("authorization_response_iss_parameter_supported") ?? .Null).as_bool() ?? false }
+    }
+    // From before there were such documents.
+    Issuer { name, authorize: "${at.origin()}/authorize", token: "${at.origin()}/token", register: "${at.origin()}/register" }
+}
+
+/// What the tokens are for. A server can't have ones made for somebody else.
+fn resource_for(url: str, about: Option<std.json.Value>) -> str fails { NoSignIn } {
+    let v = about ?? return ""
+    let said = field(v, "resource")
+    let own = std.url.parse(url) ?? return ""
+    let its = std.url.parse(said) ?? fail NoSignIn { message: "The server doesn't say what it is called, so signing in there isn't safe." }
+    let path = if own.path.ends_with("/") { own.path.clone() } else { "${own.path}/" }
+    let its_path = if its.path.ends_with("/") { its.path.clone() } else { "${its.path}/" }
+    if own.origin() != its.origin() || !path.starts_with(its_path) { fail NoSignIn { message: "The server says that it is ${its.origin()}, and not the one at this address." } }
+    said
+}
+
+/// How this Roam says who it is when it trades a code: as it was told to when it signed up, or else in what the other side takes.
+fn method_for(said: str, has_secret: bool, takes: Vec<str>) -> str {
+    if (said == "none" || said == "client_secret_post" || said == "client_secret_basic") && (takes.is_empty() || takes.contains(said)) { return said.clone() }
+    if !has_secret { return "none" }
+    if takes.is_empty() || takes.contains("client_secret_basic") { "client_secret_basic" } else { "client_secret_post" }
+}
+
+priv fn random_text() -> str needs { std.sys.Random } fails { NoSignIn } { std.enc.base64_str((std.sys.Random.bytes(32) catch { std.os.Errno { .. } => fail NoSignIn { message: "This computer gave no random numbers." } }), .UrlNoPad) }
+
+fn why_not(b: Broken) -> NoSignIn { NoSignIn { message: "Signing in didn't work. ${b.in_words()}" } }
+
+/// Gives this Roam a name with whoever signs people in.
+priv fn sign_up(i: Issuer, back: str, scope: str, on: Option<host.Computer>) -> (str, str, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { NoSignIn } {
+    if i.register.is_empty() { fail NoSignIn { message: "This server only knows programs that someone added there by hand, so Roam can't sign in. If it takes a key, add that instead." } }
+    if !is_safe(i.register) { fail NoSignIn { message: "The server signs people in over an address that others can read." } }
+    let b = std.json.object()
+    b.push("client_name", roam.json("Roam"))
+    b.push("redirect_uris", roam.json([back.clone()].to_vec()))
+    b.push("grant_types", roam.json(["authorization_code", "refresh_token"].to_vec()))
+    b.push("response_types", roam.json(["code"].to_vec()))
+    b.push("token_endpoint_auth_method", roam.json("none"))
+    // Without this some take it for a website and refuse an address on the person's own computer.
+    b.push("application_type", roam.json(if back.starts_with("https:") { "web" } else { "native" }))
+    if !scope.is_empty() { b.push("scope", roam.json(scope)) }
+    let got = exchange(Asking { url: i.register.clone(), headers: [("accept", "application/json"), ("content-type", "application/json")], body: std.json.ObjectBuilder.finish(move b).encode(), on: on.clone() }) catch { b => fail why_not(b) }
+    let v = std.json.Value.parse(got.body) ?? std.json.Value.Null
+    let id = field(v, "client_id")
+    if got.status >= 300 || id.is_empty() {
+        let why = field(v, "error")
+        fail NoSignIn { message: "The server didn't let Roam sign up there${if why.is_empty() { "" } else { " (${short(why)})" }}.${if back.starts_with("https:") { "" } else { " Opening Roam at an https address may help." }}" }
+    }
+    (id, field(v, "client_secret"), field(v, "token_endpoint_auth_method"))
+}
+
+/// A word that another side gave for what went wrong. Its longer texts can repeat what it was sent, so they aren't shown.
+priv fn short(word: str) -> str { word[0..word.floor_char_boundary(if word.len() > 60 { 60 } else { word.len() })].clone() }
+
+/// Prepares a sign-in: everything up to the page that the person opens. `back` is where they come back to.
+fn start_sign_in(url: str, c: Challenge, back: str, on: Option<host.Computer>) -> Started needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { NoSignIn } {
+    if !is_safe(url) { fail NoSignIn { message: "Signing in needs an address that starts with https://, because others could read the token." } }
+    let about = about_server(url, c, on) catch { b => fail why_not(b) }
+    let i = try { issuer_for(url, about, on)? } catch { NoSignIn { message } => fail NoSignIn { message }, b => fail why_not(b) }
+    let resource = resource_for(url, about)?
+    if !is_safe(i.token) { fail NoSignIn { message: "The server signs people in over an address that others can read." } }
+    if !wrong_url(i.authorize).is_empty() { fail NoSignIn { message: "The server doesn't say where people sign in." } }
+    let scope = if !c.scope.is_empty() { c.scope.clone() } else if about is .Some(v) { std.text.join(words(v, "scopes_supported"), " ") } else { "" }
+    let (client, secret, method) = sign_up(i, back, scope, on)?
+    let verifier = random_text()?
+    let state = random_text()?
+    let to = i.authorize.clone()
+    let query: Vec<(str, str)> = [("response_type", "code"), ("client_id", client.clone()), ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)), ("code_challenge_method", "S256"), ("redirect_uri", back.clone()), ("state", state.clone())]
+    if !scope.is_empty() { query.push(("scope", scope.clone())) }
+    if scope.split(" ").contains("offline_access") { query.push(("prompt", "consent")) }
+    if !resource.is_empty() { query.push(("resource", resource.clone())) }
+    to = "$to${if to.contains("?") { "&" } else { "?" }}${form(query)}"
+    Started { url: to, state, verifier, at: now_ms(), id: "", thing: "", to: "", name: "", issuer: i.name.clone(), tells_name: i.tells_name, on: on.clone(), grant: Grant { url: url.clone(), endpoint: i.token.clone(), client: client.clone(), method: method_for(method, !secret.is_empty(), i.methods), secret: secret.clone(), redirect: back.clone(), resource, scope, access: "" }, reach: Reach { key: "" } }
+}
+
+/// Fields as an address or a form carries them.
+fn form(fields: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for f in fields {
+        let one = "${f.0}="
+        std.enc.push_percent(mut one, f.1, std.enc.PercentSet.Component)
+        parts.push(one)
+    }
+    std.text.join(parts, "&")
+}
+
+/// A part of what stands after the "?" of an address.
+fn from_query(query: str, name: str) -> str {
+    for part in query.split("&") { if part.starts_with("$name=") {
+        let out = ""
+        std.enc.push_percent_decode_form_lossy(mut out, part[name.len() + 1..part.len()])
+        return out
+    } }
+    ""
+}
+
+/// Asks for tokens, and keeps what the answer doesn't say again.
+priv fn trade(g: Grant, fields: [(str, str)], on: Option<host.Computer>) -> Grant needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, NoSignIn } {
+    let all = fields.to_vec()
+    let headers: Vec<(str, str)> = [("accept", "application/json"), ("content-type", "application/x-www-form-urlencoded")]
+    if g.method == "client_secret_basic" { headers.push(("authorization", "Basic ${std.enc.base64_str(std.bytes.of_str("${g.client}:${g.secret}"), .Standard)}")) } else {
+        all.push(("client_id", g.client.clone()))
+        if g.method == "client_secret_post" { all.push(("client_secret", g.secret.clone())) }
+    }
+    if !g.resource.is_empty() { all.push(("resource", g.resource.clone())) }
+    let got = exchange(Asking { url: g.endpoint.clone(), headers, body: form(all), on: on.clone() })?
+    let v = std.json.Value.parse(got.body) ?? std.json.Value.Null
+    let why = field(v, "error")
+    if !why.is_empty() { fail NoSignIn { message: short(why) } }
+    if got.status >= 300 { fail Broken { why: "status", status: got.status } }
+    let access = field(v, "access_token")
+    if access.is_empty() { fail Broken { why: "not-mcp", details: "it gave no token" } }
+    let out = g.clone()
+    out.access = access
+    if !field(v, "refresh_token").is_empty() { out.refresh = field(v, "refresh_token") }
+    if !field(v, "scope").is_empty() { out.scope = field(v, "scope") }
+    let lasts = v.get("expires_in") ?? std.json.Value.Null
+    let seconds = lasts.as_f64() ?? (std.num.parse_f64(lasts.as_str() ?? "") ?? 0.0)
+    out.expires = if seconds > 0.0 { now_ms() + (seconds * 1000.0).to_i64() } else { 0 }
+    out
+}
+
+/// Trades what the person came back with for tokens.
+fn finish_sign_in(s: Started, query: str) -> Grant needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { NoSignIn } {
+    let why = from_query(query, "error")
+    if !why.is_empty() { fail NoSignIn { message: if why == "access_denied" { "You said no there." } else { "The server didn't sign you in (${short(why)})." } } }
+    // A code from someone else isn't given to this one.
+    let from = from_query(query, "iss")
+    if (!from.is_empty() || s.tells_name) && from != s.issuer { fail NoSignIn { message: "That answer comes from somebody else than the one you signed in with." } }
+    let code = from_query(query, "code")
+    if code.is_empty() { fail NoSignIn { message: "That address has no code in it. Copy the whole address." } }
+    trade(s.grant, [("grant_type", "authorization_code"), ("code", code), ("code_verifier", s.verifier.clone()), ("redirect_uri", s.grant.redirect.clone())], s.on) catch {
+        NoSignIn { message } => fail NoSignIn { message: "The server didn't sign you in ($message)." }
+        b => fail why_not(b)
+    }
+}
+
+/// A token that ends within this time is renewed before it is used.
+const SOON_MS: i64 = 30_000
+
+/// The token of a sign-in, renewed when it ends or when it is `stale`, one that the server didn't take any more. Empty when a person has to sign in again.
+/// One program renews at a time, because each renewal can make the one before it worthless.
+fn token_for(id: str, url: str, stale: str, on: Option<host.Computer>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let g = secret(id).grant ?? return ""
+    if g.url != url { return "" }
+    let old = !stale.is_empty() && g.access == stale || g.expires > 0 && g.expires - now_ms() < SOON_MS
+    if !old { return g.access.clone() }
+    if g.refresh.is_empty() { return if stale.is_empty() { g.access.clone() } else { "" } }
+    std.sys.Fs.make_dir_all(NOW) ?? ()
+    try {
+        std.sys.Fs.with_lock(file_of(id, "renew"), .Exclusive) {
+            let now = secret(id).grant ?? return ""
+            if now.access != g.access { return now.access.clone() }
+            match (try trade_again(now, on)) {
+                .Ok(next) => {
+                    change_secret(id) { mut s =>
+                        s.grant = .Some(next.clone())
+                        // Another token is no reason to connect anew.
+                        s.revision -= 1
+                    } ?? ()
+                    next.access.clone()
+                }
+                // Only a clear no means that the person has to come back. Anything else may pass.
+                .Err(said) => if said.no || !stale.is_empty() { "" } else { now.access.clone() }
+            }
+        }?
+    } catch { std.sys.IoError { .. } => g.access.clone() }
+}
+
+/// What a failure of a renewal is: whether it was a clear no.
+priv struct Again { no: bool }
+
+priv fn trade_again(g: Grant, on: Option<host.Computer>) -> Grant needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Again } {
+    trade(g, [("grant_type", "refresh_token"), ("refresh_token", g.refresh.clone())], on) catch {
+        NoSignIn { .. } => fail Again { no: true }
+        Broken { .. } => fail Again { no: false }
+    }
+}
+
+test "a server's words about signing in are read, and nobody else can speak for it" {
+    let c = challenge_of("Bearer error=\"invalid_token\", resource_metadata=\"https://a.example/x?b=1\", scope=\"a b\"")
+    assert c.metadata == "https://a.example/x?b=1" && c.scope == "a b" && c.error == "invalid_token"
+    assert challenge_of("Basic realm=\"x\"").metadata.is_empty() && challenge_of("Bearer x_scope=q, scope=read").scope == "read"
+    let about = std.json.Value.parse("{\"resource\":\"https://a.example/mcp\"}")?
+    assert resource_for("https://a.example/mcp/", .Some(about.clone()))? == "https://a.example/mcp"
+    for url in ["https://b.example/mcp", "https://a.example/mcpx", "https://a.example/"] {
+        let no: Option<str> = (try resource_for(url, .Some(about.clone()))).ok()
+        assert no.is_none()
+    }
+    assert is_safe("https://a.example") && is_safe("http://127.0.0.1:3/x") && !is_safe("http://a.example") && !is_safe("javascript:alert(1)")
+    assert method_for("", true, []) == "client_secret_basic" && method_for("none", false, ["none"]) == "none" && method_for("", true, ["client_secret_post"]) == "client_secret_post"
+    assert from_query("a=1&code=x%2Fy+z", "code") == "x/y z" && form([("a", "x y&")]) == "a=x%20y%26"
+}

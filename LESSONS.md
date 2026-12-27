@@ -81,6 +81,10 @@ Then on both, the last line in the clone of this repo:
 - SQLite in Blood has FTS5, but only `AND` between phrases and beginnings: no `OR`, no `NOT`, no `rank` or `bm25`, no `snippet`, and no `column : word` inside the question. Two `MATCH` on two columns go together with `AND`. `WHERE id IN (SELECT rowid FROM found WHERE words MATCH ...)` is ten times as fast as a join.
 - FTS5 leaves out the marks of letters but keeps the line of `đ`, so that one needs a step of its own.
 
+- JSON that is deeper than 128 levels can't be read. Data that is itself read and then put in something bigger can so become unreadable together with all that stands beside it. So what comes from strangers gets a limit of its own that is much lower.
+- A child program's pipes can't be used by two threads at once: `IoChild` has one owner, and it doesn't give out the numbers of its files. To write while another thread reads, use two named pipes, opened as `.ReadWrite`, and start the program with `sh -c 'exec "$@" <"$0"'`. Their end is never told then, so look with `try_wait`.
+- A closure in `serve_at` can call `host.Plugin.call`. That is how a program tells its own layer that it has to end soon.
+
 ### macOS and Linux
 
 Use what works on both, and don't ask which system it is.
@@ -100,6 +104,7 @@ Use what works on both, and don't ask which system it is.
 - `/tmp` and `/var` are links on a Mac, and a program gets its own path without them. Put both through `std.path.resolve` before you compare.
 - A socket's path has at most 103 letters on a Mac and 107 on Linux, and `ssh` adds 17 to its own. Start the program in the socket's folder and give it only the name. `mktemp -d` alone is 63 letters on a Mac.
 - On a Mac, the end that `shutdown_write` sends over a Unix socket is lost once in some ten thousand times, and the reader waits forever. A C program of 40 lines shows it on macOS 15. So a message says itself where it ends: ours are one line each.
+- In Bash `kill 0` in a `<( )` reaches the shell around it, and once killed everything a test had started. `host.talking` in `host/computers.blood` starts one more Bash with `set -m`, whose own number is that of the group.
 - `ps -o comm=` is the whole path on a Mac and at most 15 letters on Linux.
 
 ### WebAssembly
@@ -169,6 +174,8 @@ Use what works on both, and don't ask which system it is.
 - A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
 - `test/browser.sh` uses the page in a headless Chrome with only Python. A press right after a redraw can miss, because the page still holds what was pressed in its place for 0.4 seconds. So it waits half a second there.
 - Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead. The test gives `visualViewport` another height for that, but only a real one shows how the page is pushed up.
+- Chrome with another `HOME` doesn't start on a Mac, and waits for a keychain. So a test gives another `HOME` only to the program that needs one.
+- What a part had open stays open when the person goes to another page and comes back, because its state is kept. A form that a plugin draws in another one's dialog so has to say when it is done.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.
 

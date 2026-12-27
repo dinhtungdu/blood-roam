@@ -12,7 +12,7 @@ struct Where {
 struct ToSwitch {
     /// "roam" for all of Roam, or the id of a project or a chat.
     pub at: str
-    /// The full name of a tool, as control__tools has it, or a plugin's name for all of its tools.
+    /// The full name of a tool, as control__tools has it, the name of a set there for all of its tools.
     pub tool: str
     pub on: bool
 }
@@ -29,7 +29,7 @@ struct ToSet {
 @derive(std.Json, roam.Shape)
 struct ToolNow { pub name: str, pub title: str, pub about: str = "", pub on: bool = true, pub here: bool = false }
 
-/// All tools of a plugin, or with an empty name Roam's own.
+/// All tools of a plugin, or with an empty name Roam's own. For a group that a plugin found, `plugin` is the group's full name.
 @derive(std.Json, roam.Shape)
 struct SetNow { pub plugin: str, pub title: str, pub tools: Vec<ToolNow> }
 
@@ -58,7 +58,7 @@ const USUAL_TOKENS: u64 = 10_000
 const MOST_TOKENS: u64 = 200_000
 
 /// Every tool there is, with nothing said of it yet.
-fn every_tool() -> Vec<SetNow> needs { host.Reach } fails { host.Refused } {
+fn every_tool(at: str) -> Vec<SetNow> needs { host.Reach } fails { host.Refused } {
     let own = SetNow { plugin: "", title: "Roam", tools: [] }
     for o in OWN { own.tools.push(ToolNow { name: o.0.clone(), title: o.1.clone(), about: o.2.clone() }) }
     let out: Vec<SetNow> = [own]
@@ -67,6 +67,13 @@ fn every_tool() -> Vec<SetNow> needs { host.Reach } fails { host.Refused } {
         if p.state != "off" { for m in host.about_of("../../run", p.name).methods { if !m.agents.is_empty() && !m.tool.is_empty() && m.until == 0 {
             set.tools.push(ToolNow { name: roam.tool_name(p.name, m.name), title: roam.title_of(m.name), about: first_sentence(m.tool) })
         } } }
+        if !set.tools.is_empty() { out.push(set) }
+    }
+    // What a plugin found while it runs has a set of its own, such as each server it speaks with.
+    for g in host.tool_groups(at)? {
+        let name = roam.tool_name(g.plugin, g.group.name)
+        let set = SetNow { plugin: name.clone(), title: if g.group.title.is_empty() { name.clone() } else { g.group.title.clone() }, tools: [] }
+        for t in g.group.tools { set.tools.push(ToolNow { name: "${name}__${t.name}", title: if t.title.is_empty() { t.name.clone() } else { t.title.clone() }, about: first_sentence(t.words) }) }
         if !set.tools.is_empty() { out.push(set) }
     }
     out
@@ -95,7 +102,7 @@ fn tools_at(c: host.Call, given: str) -> ToolsNow needs { host.Reach } fails { h
     let said = said_at(at)?
     let all = said.above.clone()
     all.push(said.own.clone())
-    let out = ToolsNow { at: at.clone(), sets: every_tool()?, most_tokens: USUAL_TOKENS, output_here: said.own.most_tokens > 0, may: host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
+    let out = ToolsNow { at: at.clone(), sets: every_tool(at)?, most_tokens: USUAL_TOKENS, output_here: said.own.most_tokens > 0, may: host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
     for s in all { if s.most_tokens > 0 { out.most_tokens = s.most_tokens } }
     for set in mut out.sets { for t in mut set.tools {
         t.on = host.is_on(all, t.name, set.plugin)
@@ -131,7 +138,7 @@ fn switch_tool(c: host.Call, d: ToSwitch) -> ToolsNow needs { host.Reach } fails
     let plugin = ""
     let names: Vec<str> = []
     let found = false
-    for set in every_tool()? {
+    for set in every_tool(d.at)? {
         if set.plugin == d.tool && !d.tool.is_empty() {
             found = true
             plugin = d.tool.clone()

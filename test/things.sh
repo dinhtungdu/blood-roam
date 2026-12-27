@@ -97,7 +97,7 @@ window=$(ask "$chat" terminals/start "{\"cwd\":\"$work\"}" | jq -r .id)
 kept="$work/data/plugin-data/pages/things/$page.json"; [ -e "$kept" ] || { echo "FAIL: nothing is kept of a page"; exit 1; }
 touch "$work/data/plugin-data/pages/blocked"
 want "$(ask roam things/delete "{\"thing\":\"$shop\"}")" deleted "a project is deleted with all in it"
-want "$(ask roam things/list '{}' | jq -c 'map(select(.kind|startswith("prompt/")|not)|.id)')" "[\"$other\"]" "it is gone at once"
+want "$(ask roam things/list '{}' | jq -c 'map(select(.fixed|not)|.id)')" "[\"$other\"]" "it is gone at once"
 [ ! -e "$work/data/sessions/$chat" ] || { echo "FAIL: a deleted chat left its files"; exit 1; }
 ended() { ! pgrep -f "keep $window" > /dev/null; }; soon 10 ended; ended || { echo "FAIL: a deleted chat left its terminal"; exit 1; }
 soon 10 grep -q "it is blocked" "$work/err"; want "$(cat "$work/err")" "pages could not do its part" "a step that fails says so"

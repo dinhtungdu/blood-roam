@@ -1,0 +1,736 @@
+/// One connection to a server, in a program of its own: `mcp link KEY`. A server that hangs, floods or breaks what reads it so takes no other along.
+///
+/// The plugin starts it, tells it on its first line how the server is reached, and ends it by closing its stdin. What it finds stands in `links/KEY.json`, and `links/now/KEY-N.sock` takes calls.
+/// It tries again after 1 second, then 2, 4, up to a minute, and at once when it is asked to. After a "sign in first" it waits, because the plugin starts it anew once someone did.
+namespace mcp.server
+
+/// How a server is reached. `key` names it, and `run` this program among those that there were for it. `mark` says all of it that can change, and `base` the same without its keys and its sign-in. `kept` are its keys and names the sign-in in the secrets, and `words` with `folder` its program. `seconds` is how long a request may take, 0 for the usual.
+@derive(std.Json)
+struct Reach {
+    pub key: str
+    pub run: str = ""
+    pub mark: str = ""
+    pub base: str = ""
+    pub url: str = ""
+    pub words: Vec<str> = []
+    pub folder: str = ""
+    pub env: std.Map<str, str> = std.Map.new()
+    pub keys: std.Map<str, str> = std.Map.new()
+    pub kept: str = ""
+    pub on: Option<host.Computer> = Option.None
+    pub seconds: u64 = 0
+}
+
+/// How long a greeting or a list may take, and how long a call.
+const SHORT: u64 = 30
+const LONG: u64 = 300
+const FIRST_PAUSE: i64 = 1_000
+const LAST_PAUSE: i64 = 60_000
+
+/// What the connection has. `waiting` are the requests to a program that have no answer yet, and `answers` those that came.
+struct Live {
+    state: State
+    up: bool = false
+    next: u64 = 1
+    waiting: Vec<u64> = []
+    answers: std.Map<u64, std.json.Value>
+    /// The server's list changed, a call says that something is wrong, and someone wants it to begin anew.
+    changed: bool = false
+    doubt: Option<Broken> = Option.None
+    again: bool = false
+    /// The version that both speak, and the session that a server at an address gave.
+    version: str = ""
+    session: str = ""
+    lists: bool = false
+    tells: bool = false
+}
+
+/// A program that is talked to. The two ends are numbers of open files, so that one thread can write while another reads. 0 is none.
+struct Pipe { child: Vec<std.sys.IoChild> = [], into: i32 = 0, from: i32 = 0, got: std.bytes.Bytes, seen: u64 = 0 }
+
+/// What only the thread that keeps the connection has.
+struct Own { pause: i64 = FIRST_PAUSE, wait: i64 = 0, since: i64 = 0, news: Vec<Coming> = [], news_at: i64 = 0, news_pause: i64 = 5_000 }
+
+bundle Work = { host.Reach, std.sys.Env, std.sys.Process, std.sys.Stdio }
+
+// ---- A program
+
+/// Waits until there is something to read, or room to write.
+fn ready(raw: i32, flag: std.sys.InterestFlag, ms: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+    let seen: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut seen, .Some(ms * 1_000_000))? > 0
+}
+
+/// Files of a program that comes and goes are a folder deeper, because a change in `links` itself has open pages ask again.
+const NOW: str = "links/now"
+
+fn file_of(run: str, end: str) -> str { "$NOW/$run.$end" }
+
+/// Folders where programs are that a server started at boot doesn't look in.
+priv fn wide_path(home: str, path: str) -> str {
+    let out = path.split(":")
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "$home/.local/bin", "$home/.bun/bin", "$home/.cargo/bin", "/usr/bin", "/bin"] { if !out.contains(dir) { out.push(dir.clone()) } }
+    std.text.join(out, ":")
+}
+
+/// Starts the program between two pipes with a name, because those can be read and written at the same time.
+priv fn start_program(r: Reach, mut p: Pipe) needs { Work } fails { Broken } {
+    let base = "${std.path.resolve(".") ?? "."}/"
+    let vars: Vec<str> = []
+    let own: std.Map<str, str> = r.env.clone()
+    r.keys.for_each({ name, value => own.insert(name.clone(), value.clone()) })
+    let home = std.sys.Env.var("HOME") ?? "/"
+    for v in std.sys.Env.vars() { if !own.contains(v.0) && v.0 != "PATH" { vars.push("${v.0}=${v.1}") } }
+    if !own.contains("PATH") { vars.push("PATH=${wide_path(home, std.sys.Env.var("PATH") ?? "")}") }
+    let words = r.words.clone()
+    let first = ""
+    if r.on.is_some() {
+        // There they go through its stdin, so nobody sees them in the list of programs.
+        first = "export HOME"
+        own.for_each({ name, value => first.push(" $name=${host.quote(value.replace("\n", " "))}") })
+        first.push("\n")
+        words = ["bash", "-c", "IFS= read -r e; eval \"$$e\"; exec \"$$@\"", "roam"].to_vec()
+        words.append_cloned(r.words)
+    } else { own.for_each({ name, value => vars.push("$name=$value") }) }
+    try {
+        for end in ["in", "out"] { std.sys.Fs.remove(file_of(r.run, end)) ?? () }
+        let make = std.sys.command("mkfifo")
+        for a in ["-m", "600", file_of(r.run, "in"), file_of(r.run, "out")] { std.sys.arg(mut make, a) }
+        let _ = std.sys.Process.run_status(make)?
+        p.into = std.os.into_raw(std.sys.Fs.open(file_of(r.run, "in"), .ReadWrite)?)
+        p.from = std.os.into_raw(std.sys.Fs.open(file_of(r.run, "out"), .ReadWrite)?)
+        let cmd = host.talking("../..", r.on, if r.folder.is_empty() { home } else { r.folder.clone() }, words)?
+        let run = std.sys.command("/bin/sh")
+        for a in ["-c", "exec \"$$@\" <\"$$0\"", "$base${file_of(r.run, "in")}", cmd.program.clone()] { std.sys.arg(mut run, a) }
+        for a in cmd.args { std.sys.arg(mut run, a) }
+        std.sys.in_dir(mut run, cmd.cwd)
+        run.env = .Some(vars)
+        // What it says besides goes in a file, whose end tells why it stopped.
+        std.sys.write_text(file_of(r.run, "log"), "")?
+        p.child.push(std.sys.spawn_io(run, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: file_of(r.run, "out"), append: true }, stderr: .File { path: file_of(r.run, "log"), append: true }, own_group: true, reset_sigpipe: true })?)
+        // Both ends are open now, or will be before anything is written.
+        if !first.is_empty() { put(p.into, std.bytes.of_str(first), 10)? }
+    } catch {
+        host.Refused { message } => fail Broken { why: "machine", details: message.clone() }
+        std.sys.IoError { kind, path } => fail Broken { why: if path == r.folder { "no-folder" } else { "" }, details: "$kind: $path" }
+        Broken { why, status, details, challenge } => fail Broken { why, status, details, challenge }
+    }
+}
+
+/// Writes to the program piece by piece, so one that doesn't read can't hold this up for longer than so many seconds.
+priv fn put(raw: i32, bytes: [u8], seconds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Poll } fails { Broken } {
+    let until = now_ms() + seconds.to_i64() * 1000
+    let at: u64 = 0
+    while at < bytes.len() {
+        if raw == 0 { fail Broken { why: "closed" } }
+        if !(ready(raw, .Writable, 250) ?? false) {
+            if now_ms() > until { fail Broken { why: "timeout", details: "it doesn't read what it is told" } }
+            continue
+        }
+        let end = if at + 512 < bytes.len() { at + 512 } else { bytes.len() }
+        let fd = std.os.from_raw(raw)
+        let wrote = try std.sys.Fs.write_all(fd, bytes[at..end])
+        let _ = std.os.into_raw(move fd)
+        if wrote is .Err(_) { fail Broken { why: "closed" } }
+        at = end
+    }
+}
+
+/// The end of what the program said besides, without a key in it.
+priv fn last_words(r: Reach) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(file_of(r.run, "log")) ?? return ""
+    let from = if bytes.len() > 4_000 { bytes.len() - 4_000 } else { 0 }
+    let hidden = r.keys.values()
+    hidden.append_move(r.env.values())
+    // The shell that starts it says its own name first.
+    let shell = "${std.path.resolve(".") ?? "."}/${file_of(r.run, "in")}: line 0: "
+    without(std.text.from_utf8_lossy(bytes.view_of()[from..bytes.len()]).trim().replace(shell, ""), hidden)
+}
+
+/// Ends the program and all it started: first by closing its stdin, and a moment later without asking.
+priv fn end_program(r: Reach, mut p: Pipe) needs { std.sys.Fs, std.sys.Process } {
+    for raw in [p.into, p.from] { if raw != 0 { std.sys.Fs.close_quiet(std.os.from_raw(raw)) } }
+    p.into = 0
+    p.from = 0
+    p.got.clear()
+    p.seen = 0
+    if (try p.child.pop()).ok() is .Some(c) {
+        let _ = (try c.wait_within(1_000_000_000)).ok()
+        std.sys.IoChild.abort(move c)
+    }
+    for end in ["in", "out"] { std.sys.Fs.remove(file_of(r.run, end)) ?? () }
+}
+
+/// Takes in what the program says, for at most so long. Fails once it ended.
+priv fn hear(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, ms: u64) needs { Work } fails { Broken } {
+    let from = pipe.with { mut p => p.from }
+    if from == 0 { fail Broken { why: "closed" } }
+    if ready(from, .Readable, ms) ?? false {
+        let lines = pipe.with { mut p =>
+            let fd = std.os.from_raw(from)
+            let _ = std.sys.Fs.read_some(fd, mut p.got) ?? 0
+            let _ = std.os.into_raw(move fd)
+            lines_in(mut p)
+        }
+        for line in lines? { take_line(live, pipe, line) }
+        return
+    }
+    let gone = pipe.with { mut p => if p.child.is_empty() { Option.None } else { (try p.child[0].try_wait()).ok() ?? .None } }
+    if gone is .Some(how) {
+        let said = last_words(r)
+        let missing = how is .Code { code: 127 } || how is .Code { code: 126 }
+        fail Broken { why: if missing { "no-program" } else { "exited" }, details: said }
+    }
+    // A program that says a lot besides doesn't fill the disk.
+    if (try std.sys.Fs.stat(file_of(r.run, "log"))).ok() is .Some(s) { if s.len > 2_000_000 { std.sys.write_text(file_of(r.run, "log"), "") ?? () } }
+}
+
+/// The whole lines that are there.
+priv fn lines_in(mut p: Pipe) -> std.Result<Vec<str>, Broken> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let bytes = p.got.view_of()
+    for i in p.seen..bytes.len() { if bytes[i] == '\n' {
+        out.push(std.text.from_utf8_lossy(bytes[from..i]))
+        from = i + 1
+    } }
+    p.got.consume(from)
+    p.seen = p.got.len()
+    if p.got.len() > MOST_READ { return .Err(Broken { why: "not-mcp", details: "it said something longer than ${MOST_READ / 1_000_000} MB" }) }
+    .Ok(out)
+}
+
+/// A line of a program that isn't a message is left out: some print a greeting of their own.
+priv fn take_line(live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, line: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Poll } {
+    if line.trim().is_empty() { return }
+    let v = std.json.Value.parse(line) ?? {
+        // An answer that can't be read is still one, and whoever waits for it hears that at once.
+        live.with { mut l => for n in l.waiting { for space in ["", " "] { for end in [",", "}"] { if line.contains("\"id\":$space$n$end") { l.answers.insert(n, .Null) } } } } }
+        return
+    }
+    for m in if v.is_array() { list(v) } else { [v.clone()].to_vec() } { if note(live, m) is .Some(reply) { pipe.with { mut p => put(p.into, std.bytes.of_str("$reply\n"), 5) ?? () } } }
+}
+
+fn list(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { out.push(v.at(i) ?? .Null) }
+    out
+}
+
+// ---- Messages
+
+/// Takes in a message that isn't the answer to what is asked right now. Answers what has to be said to it.
+priv fn note(live: std.sync.Mutex<Live>, m: std.json.Value) -> Option<str> {
+    let method = field(m, "method")
+    let id = m.get("id") ?? std.json.Value.Null
+    if method.is_empty() {
+        let n = id.as_u64() ?? return .None
+        live.with { mut l => if l.waiting.contains(n) { l.answers.insert(n, m.clone()) } }
+        return .None
+    }
+    if method == "notifications/tools/list_changed" { live.with { mut l => l.changed = true } }
+    if id.is_null() || !(id.is_str() || id.is_number()) { return .None }
+    // Roam gives a server nothing it could ask for, but says that it is there.
+    if method == "ping" { return .Some("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":{}}") }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+/// The result in an answer, or what it says is wrong.
+priv fn result_of(m: std.json.Value) -> std.json.Value fails { Broken } {
+    if m.get_view("error") is .Some(e) {
+        let code = (e.get("code") ?? .Null).as_i64() ?? 0
+        fail Broken { why: "error", details: upto("${field(e, "message")} ($code)", 2_000), challenge: "$code" }
+    }
+    m.get("result") ?? fail Broken { why: "not-mcp", details: "an answer without a result" }
+}
+
+/// What every request of the version without a greeting says of who asks.
+priv fn with_meta(params: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if params is .Object { keys, values } { for i in 0..keys.len() { out.push(keys.get(i), values.get(i).clone()) } }
+    out.push("_meta", std.json.Value.parse("{\"io.modelcontextprotocol/protocolVersion\":\"$BARE\",\"io.modelcontextprotocol/clientInfo\":$ME,\"io.modelcontextprotocol/clientCapabilities\":{}}") ?? .Null)
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn message(id: u64, method: str, params: std.json.Value) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode(method)}${if params.is_null() { "" } else { ",\"params\":${params.encode()}" }}}" }
+
+/// Asks the server something and waits for its answer. `keeps` says that this is the thread that keeps the connection, which then also hears what a program says.
+priv fn ask(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, method: str, given: std.json.Value, extra: [(str, str)], seconds: u64, keeps: bool) -> std.json.Value needs { Work } fails { Broken } {
+    let bare = live.with { mut l => l.version == BARE }
+    let params = if bare { with_meta(given) } else { given.clone() }
+    let out = if r.url.is_empty() { ask_program(r, live, pipe, method, params, seconds, keeps)? } else { ask_address(r, live, method, params, extra, seconds)? }
+    if bare && field(out, "resultType") != "" && field(out, "resultType") != "complete" { fail Broken { why: "error", details: "it wants something more that Roam can't give it (${upto(field(out, "resultType"), 60)})", challenge: "0" } }
+    out
+}
+
+priv fn ask_program(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, method: str, params: std.json.Value, seconds: u64, keeps: bool) -> std.json.Value needs { Work } fails { Broken } {
+    let id = live.with { mut l =>
+        l.next += 1
+        l.waiting.push(l.next)
+        l.next
+    }
+    defer live.with { mut l =>
+        l.waiting.retain { n => n != id }
+        let _ = l.answers.remove(id)
+    }
+    let until = now_ms() + seconds.to_i64() * 1000
+    // One at a time, so that messages don't mix.
+    pipe.with { mut p => put(p.into, std.bytes.of_str("${message(id, method, params)}\n"), seconds)? }
+    let rest: i64 = 1
+    loop {
+        if live.with({ mut l => l.answers.remove(id) }) is .Some(m) { return result_of(m)? }
+        if now_ms() > until {
+            if method != "initialize" { pipe.with { mut p => put(p.into, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$id,\"reason\":\"It took too long\"}}\n"), 1) ?? () } }
+            fail Broken { why: "timeout" }
+        }
+        if keeps { hear(r, live, pipe, 250)? } else {
+            if !live.with({ mut l => l.up }) { fail Broken { why: "closed" } }
+            std.sys.Clock.sleep(std.time.millis(rest))
+            if rest < 20 { rest += 1 }
+        }
+    }
+}
+
+/// The headers of every request to an address.
+priv fn headers_for(r: Reach, live: std.sync.Mutex<Live>, token: str, bare: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out = bare.clone()
+    let (version, session) = live.with { mut l => (l.version.clone(), l.session.clone()) }
+    if !version.is_empty() { out.push(("mcp-protocol-version", version)) }
+    if !session.is_empty() { out.push(("mcp-session-id", session)) }
+    let own = false
+    r.keys.for_each({ name, value =>
+        if std.text.lower(name) == "authorization" { own = true }
+        out.push((std.text.lower(name), value.clone()))
+    })
+    if !token.is_empty() && !own { out.push(("authorization", "Bearer $token")) }
+    out
+}
+
+/// Sends something to the address, with the sign-in when there is one. A token that isn't taken any more is renewed once.
+priv fn reach(r: Reach, live: std.sync.Mutex<Live>, a: Asking) -> Coming needs { Work } fails { Broken } {
+    let stale = ""
+    let tries: u64 = 0
+    loop {
+        let token = token_for(r.kept, r.url, stale, r.on)
+        let one = a.clone()
+        one.url = r.url.clone()
+        one.on = r.on.clone()
+        one.headers = headers_for(r, live, token, a.headers)
+        let c = send(one)?
+        if c.status < 400 {
+            // The session of an answer that failed is none.
+            let session = header(c.headers, "mcp-session-id")
+            if !session.is_empty() { live.with { mut l => if l.version != BARE { l.session = session.clone() } } }
+            return c
+        }
+        let status = c.status
+        let said = header(c.headers, "www-authenticate")
+        let body = (try c.rest(8_000, now_ms() + 5_000, true)).ok() ?? ""
+        c.close()
+        let more = status == 403 && said.contains("insufficient_scope")
+        if status == 401 && !token.is_empty() && tries == 0 {
+            tries += 1
+            stale = token
+            continue
+        }
+        let hidden = r.keys.values()
+        hidden.push(token.clone())
+        if status == 401 || more { fail Broken { why: if token.is_empty() && !more { "sign-in" } else { "sign-in-again" }, status, details: upto(without(body.trim(), hidden), 500), challenge: said } }
+        // The version without a greeting puts what is wrong in the body, whatever the status says.
+        let v = std.json.Value.parse(body) ?? std.json.Value.Null
+        if v.get_view("error") is .Some(e) { if e.is_object() && field(v, "jsonrpc") == "2.0" { let _ = result_of(v)? } }
+        if status == 404 && !live.with({ mut l => l.session.is_empty() }) { fail Broken { why: "expired" } }
+        fail Broken { why: "status", status, details: upto(without(body.trim(), hidden), 500) }
+    }
+}
+
+const TAKES: str = "application/json, text/event-stream"
+
+priv fn ask_address(r: Reach, live: std.sync.Mutex<Live>, method: str, params: std.json.Value, extra: [(str, str)], seconds: u64) -> std.json.Value needs { Work } fails { Broken } {
+    let id = live.with { mut l =>
+        l.next += 1
+        l.next
+    }
+    let headers: Vec<(str, str)> = [("accept", TAKES.clone()), ("content-type", "application/json")]
+    if live.with({ mut l => l.version == BARE }) {
+        headers.push(("mcp-method", method.clone()))
+        if !field(params, "name").is_empty() { headers.push(("mcp-name", header_value(field(params, "name")))) }
+        for h in extra { headers.push(h.clone()) }
+    }
+    let c = reach(r, live, Asking { url: "", headers, body: message(id, method, params), seconds })?
+    let out = try answer_in(r, live, mut c, id, now_ms() + seconds.to_i64() * 1000)
+    c.close()
+    out?
+}
+
+/// Finds the answer to a request in what came for it, which is either that alone or a stream with more in it.
+priv fn answer_in(r: Reach, live: std.sync.Mutex<Live>, mut c: Coming, id: u64, until: i64) -> std.json.Value needs { Work } fails { Broken } {
+    let kind = std.text.lower(header(c.headers, "content-type").split(";")[0].trim())
+    if kind == "application/json" {
+        let v = std.json.Value.parse(c.rest(MOST_READ, until, false)?) ?? fail Broken { why: "not-mcp", details: "its answer isn't JSON" }
+        for m in if v.is_array() { list(v) } else { [v.clone()].to_vec() } { if (m.get("id") ?? .Null).as_u64() == .Some(id) && field(m, "method").is_empty() { return result_of(m)? } }
+        fail Broken { why: "not-mcp", details: "its answer belongs to nothing that was asked" }
+    }
+    if kind != "text/event-stream" { fail Broken { why: "not-mcp", details: "it answered with ${if kind.is_empty() { "nothing" } else { upto(kind, 100) }}" } }
+    loop {
+        for m in events(mut c, until, 500)? {
+            if (m.get("id") ?? .Null).as_u64() == .Some(id) && field(m, "method").is_empty() { return result_of(m)? }
+            answer_back(r, live, m)
+        }
+        if c.ended { fail Broken { why: "closed", details: "it stopped before it answered" } }
+        if now_ms() > until { fail Broken { why: "timeout" } }
+    }
+}
+
+/// Takes in a message of a stream, and answers it with a request of its own when it asks something.
+priv fn answer_back(r: Reach, live: std.sync.Mutex<Live>, m: std.json.Value) needs { Work } {
+    let reply = note(live, m) ?? return
+    if (try reach(r, live, Asking { url: "", headers: [("accept", TAKES.clone()), ("content-type", "application/json")], body: reply, seconds: 10 })) is .Ok(c) { c.close() }
+}
+
+/// The messages that a stream has whole by now, or that come within so many milliseconds.
+priv fn events(mut c: Coming, until: i64, ms: u64) -> Vec<std.json.Value> needs { std.sys.Process } fails { Broken } {
+    let _ = c.more(ms)?
+    let out: Vec<std.json.Value> = []
+    loop {
+        let line = c.line()
+        if line is .None {
+            if c.got.len() > MOST_READ { fail Broken { why: "not-mcp", details: "it said something longer than ${MOST_READ / 1_000_000} MB" } }
+            // The last one needs no empty line after it.
+            if !c.ended || c.data.is_empty() { return out }
+        }
+        let text = line ?? ""
+        if text.starts_with("data:") {
+            c.size += text.len()
+            if c.size > MOST_READ { fail Broken { why: "not-mcp", details: "it said something longer than ${MOST_READ / 1_000_000} MB" } }
+            c.data.push(if text.starts_with("data: ") { text[6..text.len()].clone() } else { text[5..text.len()].clone() })
+        } else if text.starts_with("event:") { c.kind = text[6..text.len()].trim().clone() }
+        if !text.is_empty() { continue }
+        // An empty line ends an event.
+        if c.kind.is_empty() || c.kind == "message" { if (try std.json.Value.parse(std.text.join(c.data, "\n"))).ok() is .Some(v) { for m in if v.is_array() { list(v) } else { [v.clone()].to_vec() } { out.push(m.clone()) } } }
+        c.data = []
+        c.kind = ""
+        c.size = 0
+    }
+}
+
+// ---- A connection, from its greeting to its end
+
+/// Keeps what is found where the plugin reads it, and has open pages ask again.
+priv fn tell(live: std.sync.Mutex<Live>, r: Reach, closing: std.sync.Atomic<bool>, body: (mut State) -> ()) needs { std.sys.Fs } {
+    let now = live.with { mut l =>
+        body(mut l.state)
+        std.json.encode(l.state)
+    }
+    if closing.load(.Acquire) || (std.sys.Fs.read_text("links/${r.key}.json") ?? "") == now { return }
+    std.sys.Fs.write_atomic("links/${r.key}.json", std.bytes.of_str(now)) ?? ()
+    host.tell()
+}
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// Says hello, or finds out that this server knows no hello.
+priv fn greet(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>) -> std.json.Value needs { Work } fails { Broken } {
+    let first = try ask(r, live, pipe, "initialize", json("{\"protocolVersion\":\"$LATEST\",\"capabilities\":{},\"clientInfo\":$ME}"), [], SHORT, true)
+    match first {
+        .Ok(v) => {
+            let version = field(v, "protocolVersion")
+            if version != BARE {
+                let known = false
+                for g in GREETED { if g == version { known = true } }
+                if !known || !(v.get("capabilities") ?? .Null).is_object() { fail Broken { why: "not-mcp", details: if version.is_empty() { "it said no version" } else { "it speaks the version ${upto(version, 40)}" } } }
+                live.with { mut l => l.version = version.clone() }
+                if r.url.is_empty() { pipe.with { mut p => put(p.into, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"), 5)? } } else {
+                    reach(r, live, Asking { url: "", headers: [("accept", TAKES.clone()), ("content-type", "application/json")], body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" })?.close()
+                }
+                return v.clone()
+            }
+        }
+        // Only an answer means that it is there and wants something else.
+        .Err(b) => if b.why != "error" && !(b.why == "status" && b.status == 400) { fail b.clone() }
+    }
+    live.with { mut l =>
+        l.version = BARE
+        l.session = ""
+    }
+    let v = ask(r, live, pipe, "server/discover", .Null, [], SHORT, true) catch { b => if first is .Err(was) { fail if b.why.starts_with("sign-in") { b } else { was.clone() } } else { fail b } }
+    if !words(v, "supportedVersions").contains(BARE) { fail Broken { why: "not-mcp", details: "it speaks no version that Roam knows" } }
+    v
+}
+
+/// Lists the tools, all pages of them.
+priv fn list_tools(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>) -> Vec<Listed> needs { Work } fails { Broken } {
+    let out: Vec<Listed> = []
+    let seen: Vec<str> = []
+    let cursor = ""
+    let size: u64 = 0
+    loop {
+        let v = ask(r, live, pipe, "tools/list", if cursor.is_empty() { json("{}") } else { json("{\"cursor\":${std.json.encode(cursor)}}") }, [], SHORT, true)?
+        let all = v.get("tools") ?? std.json.Value.Null
+        if !all.is_array() { fail Broken { why: "not-mcp", details: "it answered no list of tools" } }
+        for one in list(all) {
+            let t = listed(one) ?? continue
+            let known = false
+            for o in out { if o.name == t.name { known = true } }
+            size += std.json.encode(t).len()
+            if known || out.len() >= MOST_TOOLS || size > LONGEST_LISTING { continue }
+            out.push(t)
+        }
+        cursor = field(v, "nextCursor")
+        if cursor.is_empty() || seen.contains(cursor) || seen.len() > 100 { return out }
+        seen.push(cursor.clone())
+    }
+}
+
+priv fn connect(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, closing: std.sync.Atomic<bool>) needs { Work } fails { Broken } {
+    live.with { mut l =>
+        l.version = ""
+        l.session = ""
+        l.changed = false
+        l.doubt = .None
+        l.again = false
+    }
+    if r.url.is_empty() { pipe.with { mut p => start_program(r, mut p)? } }
+    let v = greet(r, live, pipe)?
+    let can = (v.get("capabilities") ?? .Null).get("tools") ?? std.json.Value.Null
+    live.with { mut l =>
+        l.lists = !can.is_null()
+        l.tells = (can.get("listChanged") ?? .Null).as_bool() ?? false
+    }
+    // One that only has other things doesn't answer when it is asked for tools.
+    let tools = if can.is_null() { [] } else { list_tools(r, live, pipe)? }
+    live.with { mut l => l.up = true }
+    let info = v.get("serverInfo") ?? ((v.get("_meta") ?? .Null).get("io.modelcontextprotocol/serverInfo") ?? std.json.Value.Null)
+    tell(live, r, closing) { mut s =>
+        s.status = "connected"
+        s.problem = ""
+        s.details = ""
+        s.challenge = Challenge {}
+        s.name = upto(if field(info, "title").is_empty() { field(info, "name") } else { field(info, "title") }, 200)
+        s.says = upto(field(v, "instructions").trim(), LONGEST_WORDS)
+        s.tools = tools.clone()
+    }
+}
+
+/// Opens the stream on which a server at an address tells that its tools changed. Many have none.
+priv fn open_news(r: Reach, live: std.sync.Mutex<Live>, mut own: Own) needs { Work } {
+    own.news_at = now_ms() + own.news_pause
+    if own.news_pause < LAST_PAUSE { own.news_pause *= 2 }
+    let bare = live.with { mut l => l.version == BARE }
+    let a = if bare {
+        Asking { url: "", headers: [("accept", TAKES.clone()), ("content-type", "application/json"), ("mcp-method", "subscriptions/listen")], body: message(live.with({ mut l =>
+            l.next += 1
+            l.next
+        }), "subscriptions/listen", with_meta(json("{\"notifications\":{\"toolsListChanged\":true}}"))), stays: true }
+    } else { Asking { method: "GET", url: "", headers: [("accept", "text/event-stream")], stays: true } }
+    match (try reach(r, live, a)) {
+        .Ok(c) => if header(c.headers, "content-type").contains("text/event-stream") { own.news.push(c) } else {
+            c.close()
+            own.news_at = 0
+        }
+        .Err(b) => if b.why == "status" || b.why == "error" { own.news_at = 0 }
+    }
+}
+
+priv fn close_news(mut own: Own) needs { std.sys.Process } { if (try own.news.pop()).ok() is .Some(c) { Coming.close(move c) } }
+
+/// Keeps a connection that is up for a moment. Fails when it is over.
+priv fn stay(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, mut own: Own, closing: std.sync.Atomic<bool>) needs { Work } fails { Broken } {
+    if r.url.is_empty() { hear(r, live, pipe, 250)? } else if own.news.is_empty() {
+        if live.with({ mut l => l.tells }) && own.news_at > 0 && now_ms() >= own.news_at { open_news(r, live, mut own) } else { std.sys.Clock.sleep(std.time.millis(100)) }
+    } else {
+        match (try events(mut own.news[0], 0, 250)) {
+            .Ok(all) => for m in all { answer_back(r, live, m) }
+            .Err(_) => close_news(mut own)
+        }
+        if !own.news.is_empty() { if own.news[0].ended { close_news(mut own) } }
+    }
+    let (changed, doubt, again) = live.with { mut l =>
+        let now = (l.changed && l.lists, l.doubt.clone(), l.again)
+        l.changed = false
+        l.doubt = .None
+        now
+    }
+    if again { fail Broken { why: "again" } }
+    if doubt is .Some(b) {
+        // A sign-in that isn't taken any more and a session that is gone are certain. For anything else it is asked whether it is still there.
+        if b.why.starts_with("sign-in") || b.why == "expired" { fail b.clone() }
+        let bare = live.with { mut l => l.version == BARE }
+        let there = try ask(r, live, pipe, if bare { "server/discover" } else { "ping" }, .Null, [], 10, true)
+        if there is .Err(e) { if e.why != "error" { fail e.clone() } }
+    }
+    if changed {
+        let tools = list_tools(r, live, pipe)?
+        tell(live, r, closing) { mut s => s.tools = tools.clone() }
+    }
+}
+
+/// Says goodbye to whatever is there.
+priv fn part(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, mut own: Own) needs { Work } {
+    let had = live.with { mut l =>
+        l.up = false
+        if l.version == BARE { "" } else { l.session.clone() }
+    }
+    close_news(mut own)
+    if !had.is_empty() { if (try reach(r, live, Asking { method: "DELETE", url: "", seconds: 2 })) is .Ok(c) { c.close() } }
+    pipe.with { mut p => end_program(r, mut p) }
+}
+
+/// One step of keeping the connection. Answers after how many milliseconds the next one is due.
+priv fn keep(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, mut own: Own, closing: std.sync.Atomic<bool>) -> i64 needs { Work } {
+    if closing.load(.Acquire) { return 50 }
+    if !live.with({ mut l => l.up }) {
+        // It waits for its turn, or for a person.
+        let again = live.with { mut l => l.again }
+        if !again && (own.wait < 0 || now_ms() < own.wait) { return 50 }
+        match (try connect(r, live, pipe, closing)) {
+            .Ok(_) => {
+                own.since = now_ms()
+                own.news_at = 1
+                own.news_pause = 5_000
+                return 0
+            }
+            .Err(b) => over(r, live, pipe, mut own, closing, b)
+        }
+        return 0
+    }
+    if (try stay(r, live, pipe, mut own, closing)) is .Err(b) { over(r, live, pipe, mut own, closing, b) }
+    0
+}
+
+/// The connection is over, or there was none. Says why, and when the next try is.
+priv fn over(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, mut own: Own, closing: std.sync.Atomic<bool>, b: Broken) needs { Work } {
+    part(r, live, pipe, mut own)
+    // One that lasted a minute begins with the shortest pause again.
+    if own.since > 0 && now_ms() - own.since > 60_000 { own.pause = FIRST_PAUSE }
+    own.since = 0
+    if b.why == "again" || b.why == "expired" {
+        own.wait = 0
+        if b.why == "expired" { own.wait = now_ms() + 200 }
+        return
+    }
+    let waits = b.why.starts_with("sign-in")
+    own.wait = if waits { -1 } else { now_ms() + own.pause }
+    own.pause = if own.pause * 2 > LAST_PAUSE { LAST_PAUSE } else { own.pause * 2 }
+    tell(live, r, closing) { mut s =>
+        s.status = if waits { "sign-in" } else { "failed" }
+        s.problem = b.in_words()
+        s.details = upto(b.details, 4_000)
+        s.challenge = if waits { challenge_of(b.challenge) } else { Challenge {} }
+    }
+}
+
+// ---- Calls
+
+@derive(std.Json)
+struct ToCall { pub tool: str, pub input: std.json.Value = std.json.Value.Null }
+
+priv fn asked_call(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, params: std.json.Value, extra: [(str, str)], seconds: u64) -> std.json.Value needs { Work } fails { Broken } { call_result(ask(r, live, pipe, "tools/call", params, extra, seconds, false)?)? }
+
+/// Calls a tool. Its answer is the server's, also when that says that the tool failed.
+priv fn call_tool(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, t: ToCall) -> str needs { Work } fails { host.Refused } {
+    let named = std.json.object()
+    named.push("name", std.json.Value.Str { value: t.tool.clone() })
+    named.push("arguments", if t.input.is_null() { json("{}") } else { t.input.clone() })
+    let params = std.json.ObjectBuilder.finish(move named)
+    let tries: u64 = 0
+    loop {
+        let takes: Option<std.json.Value> = live.with { mut l =>
+            let out: Option<std.json.Value> = Option.None
+            if l.up { for one in l.state.tools { if one.name == t.tool { out = .Some(one.takes.clone()) } } }
+            out
+        }
+        let shape = takes ?? fail host.Refused { message: if live.with({ mut l => l.up }) { "The server doesn't have the tool ${t.tool} any more." } else { "The server isn't connected." } }
+        let seconds = if r.seconds > 0 { r.seconds } else { LONG }
+        let got = try asked_call(r, live, pipe, params, param_headers(shape, t.input), seconds)
+        let b = match got { .Ok(v) => return v.encode(), .Err(b) => b.clone() }
+        // What the server itself says no to is about this call. Anything else may be about the connection.
+        if b.why != "error" { live.with { mut l => l.doubt = .Some(b.clone()) } }
+        if b.why == "expired" && tries == 0 {
+            // It forgot who we are, so it did nothing yet. The next connection takes a moment.
+            tries += 1
+            let until = now_ms() + 15_000
+            std.sys.Clock.sleep(std.time.millis(300))
+            while now_ms() < until && !live.with({ mut l => l.up }) { std.sys.Clock.sleep(std.time.millis(50)) }
+            continue
+        }
+        fail host.Refused { message: if b.details.is_empty() { b.in_words() } else { "${b.in_words()} ${b.details}" } }
+    }
+}
+
+/// It goes on from what is known of the server, so its tools stay while it can't be reached.
+priv fn begin(r: Reach) -> std.sync.Mutex<Live> needs { std.sys.Fs } { std.sync.Mutex.new(Live { state: state_of(r), answers: std.Map.new() }) }
+
+priv fn no_pipe() -> std.sync.Mutex<Pipe> { std.sync.Mutex.new(Pipe { got: std.bytes.Bytes.new() }) }
+
+priv fn alone() -> std.sync.Mutex<Own> { std.sync.Mutex.new(Own {}) }
+
+/// By then `leave` closed them.
+priv fn end_pipe(move m: std.sync.Mutex<Pipe>) needs { std.sys.Process } {
+    let Pipe { child, .. } = std.sync.Mutex.into_inner(move m)
+    std.Vec.drain_with(move child) { move c => std.sys.IoChild.abort(move c) }
+}
+
+priv fn end_own(move m: std.sync.Mutex<Own>) needs { std.sys.Process } {
+    let Own { news, .. } = std.sync.Mutex.into_inner(move m)
+    std.Vec.drain_with(move news) { move c => Coming.close(move c) }
+}
+
+priv fn open_yet() -> std.sync.Atomic<bool> { std.sync.Atomic.new(false) }
+
+priv fn leave(r: Reach, live: std.sync.Mutex<Live>, pipe: std.sync.Mutex<Pipe>, own: std.sync.Mutex<Own>) needs { Work } { own.with { mut o => part(r, live, pipe, mut o) } }
+
+layer Link(r: Reach, env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Process, std.sys.Stdio } {
+    let live: std.sync.Mutex<Live> = begin(r)
+    let pipe: std.sync.Mutex<Pipe> = no_pipe()
+    defer end_pipe(move pipe)
+    let own: std.sync.Mutex<Own> = alone()
+    defer end_own(move own)
+    let closing: std.sync.Atomic<bool> = open_yet()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        match c.method {
+            "call" => {
+                let t = std.json.decode<ToCall>(c.input) catch { std.json.Bad { .. } => fail host.Refused { message: "that is no call" } }
+                provide { std.sys.Env.Fixed(env.clone()) } { call_tool(r, live, pipe, t)? }
+            }
+            "again" => {
+                live.with { mut l => l.again = true }
+                "null"
+            }
+            "end" => {
+                closing.store(true, .Release)
+                "null"
+            }
+            _ => fail host.Refused { message: "there is no ${c.method}" }
+        }
+    }
+
+    fn work() -> Option<i64> {
+        let next = provide { std.sys.Env.Fixed(env.clone()) } { own.with { mut o => keep(r, live, pipe, mut o, closing) } }
+        if closing.load(.Acquire) {
+            provide { std.sys.Env.Fixed(env.clone()) } { leave(r, live, pipe, own) }
+            return .None
+        }
+        .Some(next)
+    }
+}
+
+/// What this program does when it is started as `link SOCKET`. Its stdin has how the server is reached, and is open as long as someone wants the connection.
+fn link() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while got.is_empty() || got.view_of()[got.len() - 1] != '\n' { if std.sys.Stdio.read_in(mut got)? == 0 { return } }
+    let r = std.json.decode<Reach>(got.to_str() ?? "") ?? return
+    provide { Link(r, std.sys.Env.snapshot()) } {
+        host.serve_at(std.sys.Env.arg(1) ?? "", roam.About {}, { =>
+            let _ = std.sys.Stdio.read_all_bytes(1) ?? std.bytes.Bytes.new()
+            // What takes long looks at this, and the program has to end soon.
+            let _ = host.Plugin.call(host.Call { method: "end" }) ?? ""
+        })?
+    }
+}

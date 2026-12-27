@@ -10,8 +10,9 @@ pub const WORDS: str = r#"Run JavaScript in a sandbox: the input is the raw body
 Before first use, `return await api(...)` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or `{ query: "what you want to do", namespace? }` to search. Ask for everything you need in one call; "…" marks text cut short.
 Also: `console.log()`, `image(dataUrlOrImageBlock)`, `exit()`, `store(key, value)`/`load(key)` across calls, and for a script that needs other limits than 10000 tokens of output and no end of time, a first line `// @options: {"max_output_tokens": <n>, "timeout_ms": <n>}`."#
 
-/// A namespace: the tools of one plugin. `words` is its line in every request, and `how` what whoever looks at its tools should know.
-pub struct Group { pub name: str, pub words: str = "", pub how: str = "" }
+/// A namespace: the tools of one plugin, or a group of them. `words` is its line in every request, and `how` what whoever looks at its tools should know.
+/// `pending` says that its tools are still to come, as those of a server that is only connecting.
+pub struct Group { pub name: str, pub words: str = "", pub how: str = "", pub pending: bool = false }
 
 /// All that a script can call.
 pub struct Catalog { pub tools: Vec<Known> = [], pub groups: Vec<Group> = [] }
@@ -20,6 +21,31 @@ pub struct Catalog { pub tools: Vec<Known> = [], pub groups: Vec<Group> = [] }
 pub fn lookups() -> Vec<Global> {
     let out: Vec<Global> = []
     for name in ["api", "searchTools", "describeTool", "describeNamespace"] { out.push(Global { name: name.clone(), spread: true }) }
+    out
+}
+
+/// What stands with a namespace whose tools aren't there yet.
+const PENDING_NOTE: str = "connecting: its tools are not listed yet; a call to one by name waits for it"
+
+priv fn is_coming(c: Catalog, g: Group) -> bool {
+    if !g.pending { return false }
+    for t in c.tools { if t.group == g.name { return false } }
+    true
+}
+
+/// The namespaces whose tools may still come while a script runs.
+pub fn pending(c: Catalog) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in c.groups { if g.pending { out.push(g.name.clone()) } }
+    out
+}
+
+/// Those that a lookup asks for by name, itself or with one of its tools. `args` is as in `lookup`. A search in all of them names none.
+pub fn named_pending(c: Catalog, args: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for a in list_of(std.json.Value.parse(args) ?? std.json.Value.Null) { for one in if a.is_array() { list_of(a) } else { [a.clone()].to_vec() } { names.push(loose(one.as_str() ?? text_in(one, "namespace"))) } }
+    let out: Vec<str> = []
+    for g in c.groups { if is_coming(c, g) { for n in names { if n == loose(g.name) || n.starts_with("${loose(g.name)}__") { out.push(g.name.clone()) } } } }
     out
 }
 
@@ -82,6 +108,7 @@ pub fn section(offered: [Known], groups: [Group]) -> str {
     if !all.is_empty() { out.push("Namespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:") }
     let names: u64 = 0
     // Each also takes ": " and a line break.
+    for g in mut all { if g.pending { g.name = "${g.name} ($PENDING_NOTE)" } }
     for g in all { names += g.name.len() + 3 }
     let room = if all.is_empty() || names >= LINES { 0 } else { (LINES - names) / all.len() }
     for g in all {
@@ -220,7 +247,9 @@ priv fn Shown.head(mut s: Shown, c: Catalog, group: str) -> str {
     s.heads.push(group.clone())
     let how = ""
     for g in c.groups { if g.name == group { how = one_line(g.how) } }
-    if how.is_empty() { "// $group" } else if how.len() > LONGEST_HOW { "// $group (instructions: describeNamespace(\"$group\"))" } else { "// $group\n// ${comment(how)}" }
+    let title = group.clone()
+    for g in c.groups { if g.name == group && is_coming(c, g) { title.push(" ($PENDING_NOTE)") } }
+    if how.is_empty() { "// $title" } else if how.len() > LONGEST_HOW { "// $title (instructions: describeNamespace(\"$group\"))" } else { "// $title\n// ${comment(how)}" }
 }
 
 /// Shows all tools of a namespace when they have room. Answers whether they did.
@@ -278,7 +307,7 @@ priv fn Shown.search(mut s: Shown, c: Catalog, query: str, group: str, most: u64
     let place = if group.is_empty() { "" } else { " in $group" }
     let found = search(c, query, most, within)
     if found.is_empty() {
-        s.blocks.push("// nothing matches \"$query\"$place")
+        s.blocks.push("// nothing matches \"$query\"$place${unsearched(c, within)}")
         return
     }
     let lines: Vec<str> = ["// best matches for \"$query\"$place"]
@@ -292,7 +321,14 @@ priv fn Shown.search(mut s: Shown, c: Catalog, query: str, group: str, most: u64
         i += 1
     }
     if found.len() > FOUND_WHOLE { lines.push("// full signatures: api(\"<name>\")") }
-    s.blocks.push(std.text.join(lines, "\n"))
+    s.blocks.push("${std.text.join(lines, "\n")}${unsearched(c, within)}")
+}
+
+/// Which namespaces a search could not look into, because their tools are still to come.
+priv fn unsearched(c: Catalog, within: Option<Vec<Group>>) -> str {
+    let names: Vec<str> = []
+    for g in within ?? c.groups.clone() { if is_coming(c, g) { names.push(g.name.clone()) } }
+    if names.is_empty() { "" } else { "\n// not searched, still connecting: ${std.text.join(names, ", ")}; look again in a later script, or call a tool by name" }
 }
 
 /// All words of a tool as comments, then how it is called: `tools.NAME(args: T): Promise<R>;`.
@@ -462,4 +498,16 @@ test "a request says one line for each namespace, however many there are" {
     for i in 100..300 { many.push(Group { name: "app$i", words: "what it is for ".repeat(20) }) }
     let text = section([], many)
     assert text.len() < 5_200 && text.contains("- app299: what it…")
+}
+
+test "a namespace whose tools are still to come says so, and is named by who looks for it" {
+    let c = test_catalog()
+    c.groups.push(Group { name: "mcp__docs", words: "The docs.", pending: true })
+    let note = "mcp__docs (connecting: its tools are not listed yet; a call to one by name waits for it)"
+    assert section([], c.groups).contains("- $note: The docs.") && std.json.decode<str>(lookup(c, "api", "[\"docs\"]")?)? == "// $note"
+    for one in ["[\"docs\"]", "[[\"mcp__docs__find\"]]", "[{\"query\":\"x\",\"namespace\":\"docs\"}]"] { assert named_pending(c, one).len() == 1 }
+    assert named_pending(c, "[{\"query\":\"docs\"},\"notes\"]").is_empty() && pending(c).len() == 1
+    assert std.json.decode<str>(lookup(c, "api", "[{\"query\":\"zebra\"}]")?)?.ends_with("// not searched, still connecting: mcp__docs; look again in a later script, or call a tool by name")
+    c.tools.push(Known { name: "mcp__docs__find", group: "mcp__docs" })
+    assert named_pending(c, "[\"docs\"]").is_empty()
 }

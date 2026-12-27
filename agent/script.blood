@@ -25,6 +25,9 @@ const HANDS: u64 = 16
 const MOST_FOR_SCRIPT: u64 = 1_000_000
 const KEPT_OF_CALL: u64 = 4_000
 
+/// How long a look at tools that are still to come waits for them.
+const LOOK_MS: i64 = 10_000
+
 const CUT_OFF: str = "You were cut off while this ran, so it may have done some of its work. Look what is there before you run it again."
 
 /// Where the scripts of a conversation are written down.
@@ -43,7 +46,7 @@ priv fn callable(a: Added) -> codemode.Catalog {
 }
 
 priv fn known(t: Tool) -> codemode.Known {
-    codemode.Known { name: t.name.clone(), words: t.words.clone(), takes: std.json.Value.parse(t.takes) ?? std.json.Value.Null, answers: t.answers.clone(), group: if t.plugin.is_empty() { "" } else { roam.tool_group(t.plugin) } }
+    codemode.Known { name: t.name.clone(), words: t.words.clone(), takes: std.json.Value.parse(t.takes) ?? std.json.Value.Null, answers: t.answers.clone(), group: space(t) }
 }
 
 // ---- The hands
@@ -169,7 +172,8 @@ priv fn short(text: str, most: u64) -> str { if text.len() <= most { text.clone(
 /// What a script gets for a call, as in Pi. A tool with a shape gives its data, also when that says that something failed, as a command's code does. One without gives
 /// its text. Anything else that failed is an error in the script.
 priv fn answer_for(id: u64, t: Option<Tool>, e: Event) -> codemode.Answer {
-    let shaped = t is .Some(tool) && !tool.answers.is_null()
+    // One that came after the script started isn't known here, and its data says that it has a shape.
+    let shaped = if t is .Some(tool) { !tool.answers.is_null() } else { e.data.is_some() }
     if shaped { if e.data is .Some(data) { return codemode.Answer { id, text: data.encode() } } }
     if !e.failed { return codemode.Answer { id, text: std.json.encode(e.text) } }
     codemode.Answer { id, failed: true, text: if e.text.trim().is_empty() { "The tool failed" } else { e.text.clone() } }
@@ -196,7 +200,7 @@ priv fn run_script(s: Settings, o: Open, code: str) -> Event needs { std.os.Libc
         let added = from_plugins(s, false)?
         let catalog = callable(added)
         let me = std.sys.Process.self_path()?
-        let script = codemode.Script { code: source.code.clone(), globals: codemode.lookups(), timeout_ms: source.timeout_ms }
+        let script = codemode.Script { code: source.code.clone(), globals: codemode.lookups(), pending: codemode.pending(catalog), timeout_ms: source.timeout_ms }
         for t in catalog.tools { script.tools.push(codemode.Tool { name: t.name.clone(), description: codemode.sample(t) }) }
         let run = codemode.open(std.path.join(std.path.parent(me) ?? "", "codemode"), scripts_dir(s), o.key, script)?
         let x = Script { call: o.clone(), added, catalog, run: [], hands: Hands { words: [me.clone(), "hand", s.dir.clone(), s.cwd.clone()] } }
@@ -262,7 +266,7 @@ priv fn Script.close(move x: Script) needs { std.sys.Process } {
 }
 
 /// `go`, with one way to fail.
-priv fn Script.go_on(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+priv fn Script.go_on(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { ToolFailed } {
     try { x.go(s)? } catch {
         std.sys.IoError { kind, path } => fail ToolFailed { message: "the script could not go on: $kind: $path" }
         std.Malformed { .. } | Newer { .. } => fail ToolFailed { message: "the chat's log can't be read" }
@@ -270,7 +274,7 @@ priv fn Script.go_on(mut x: Script, s: Settings) -> Option<codemode.End> needs {
 }
 
 /// Works until the script ends, or until all it waits for waits itself. Then there is no end.
-priv fn Script.go(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Newer } {
+priv fn Script.go(mut x: Script, s: Settings) -> Option<codemode.End> needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { std.sys.IoError, std.Malformed, Newer } {
     // Whether the script computes nothing until a call is answered, and when it was looked last whether a call that waits can go on.
     let idle = false
     let looked: i64 = 0
@@ -301,8 +305,15 @@ priv fn Script.go(mut x: Script, s: Settings) -> Option<codemode.End> needs { st
 }
 
 /// The script calls something.
-priv fn Script.called(mut x: Script, s: Settings, c: codemode.Call) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn Script.called(mut x: Script, s: Settings, c: codemode.Call) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { std.sys.IoError } {
     if c.global {
+        // Whoever looks at tools that are still to come gets them once they are there.
+        let until = clock_now() + LOOK_MS
+        while !codemode.named_pending(x.catalog, c.args).is_empty() && clock_now() < until {
+            std.sys.Clock.sleep(std.time.millis(250))
+            x.added = from_plugins(s, false)?
+            x.catalog = callable(x.added)
+        }
         let answer = match (try codemode.lookup(x.catalog, c.name, c.args)) {
             .Ok(text) => codemode.Answer { id: c.id, text }
             .Err(codemode.BadLookup { message }) => codemode.Answer { id: c.id, failed: true, text: message.clone() }

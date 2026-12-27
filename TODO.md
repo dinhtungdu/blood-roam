@@ -34,6 +34,9 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] The sidebar's width by dragging, the list on a phone by a swipe, and a project's own menu
 - [ ] A subagent has the tools that were on when it was started. One that is switched on later isn't there for it
 - [ ] A plugin of others from a real address on the internet, all the way. Fetching one was tried over HTTPS, and never over SSH
+- [ ] MCP: signing in to a real server. Three real ones were connected to, two at an address and one as a program, and one that asks for a sign-in was only seen to ask. Also a real model that adds one from a plain request
+- [ ] `test/canvas.sh` fails often at its end, with "a press moves the board" or "came is not defined", when Kim becomes a viewer and the board is drawn anew
+- [ ] Stop in a chat doesn't tell a plugin, so a long call at an MCP server goes on there
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 

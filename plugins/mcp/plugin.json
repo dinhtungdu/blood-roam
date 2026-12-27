@@ -1,0 +1,7 @@
+{
+  "title": "MCP servers",
+  "about": "Servers of tools for the agents: at an address, or as a program on this computer.",
+  "needs": [
+    "things"
+  ]
+}

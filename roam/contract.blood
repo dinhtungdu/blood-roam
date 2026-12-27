@@ -9,7 +9,7 @@
 namespace roam
 
 /// The version of what Roam itself gives to plugins: the page's data and calls, and the messages between programs. `host/core.blood` has all of it.
-pub const VERSION: u64 = 4
+pub const VERSION: u64 = 5
 
 /// One version of a contract. `fingerprint` changes when anything else in it does.
 @derive(std.Json)

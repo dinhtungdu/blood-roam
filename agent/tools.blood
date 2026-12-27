@@ -307,7 +307,7 @@ priv fn not_there(s: Settings, name: str) -> str needs { std.sys.Env, std.sys.Fs
 
 /// Runs any tool, for `run_call`. `o` says why it goes on when it waited.
 priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> Event needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { ToolFailed } {
-    let t = added.find(name) ?? fail ToolFailed { message: not_there(s, name) }
+    let t = added.find(name) ?? arrived(s, name)?
     // A script reads a long text itself, and only what it says comes to the model.
     let most = if o.of.is_empty() { MAX_OUTPUT } else { MOST_FOR_SCRIPT }
     if name == codemode.NAME { return run_script(s, o, field(input, "code")?)? }
@@ -315,7 +315,7 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
     // The model reads of these tools, so it may call one directly. One that waits already goes on, as from before there were scripts.
     if !t.plugin.is_empty() && o.of.is_empty() && o.wake.is_empty() { fail ToolFailed { message: "Tool $name is not available as a direct tool call: call it from a ${codemode.NAME} script, as `await tools.$name(args)`" } }
     if !t.plugin.is_empty() {
-        let text = ask_plugin(s, t.plugin, t.method, input, o)?
+        let text = if t.group.is_empty() { ask_plugin(s, t.plugin, t.method, input, o)? } else { ask_plugin(s, t.plugin, "tool", std.json.encode(roam.GroupCall { group: t.group[roam.tool_group(t.plugin).len() + 2..t.group.len()].clone(), tool: t.method.clone(), input: std.json.Value.parse(input) ?? std.json.Value.Null }), o)? }
         if host.as_wait(text) is .Some(w) { return waiting(w) }
         if host.as_answer(text) is .Some(a) {
             return Event { kind: "result", text: tail(a.text, most), data: if a.data.is_null() { .None } else { .Some(a.data.clone()) }, failed: a.failed, images: a.images.clone(), usage: (try std.json.decode<ai.Usage>(a.usage.encode())).ok() }

@@ -79,6 +79,7 @@ const UPLOADED: u32 = 51
 const ATTACHED: u32 = 52
 const TAKE: u32 = 53
 const FRAME: u32 = 54
+const BACK_FROM: u32 = 55
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -91,6 +92,22 @@ const FRAME_RULES: str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe
 /// Where a provider sends the person back to. The browser hides the sign-in cookie on a visit from another site,
 /// so this page holds nothing and goes on to the real one by itself, which counts as our own visit.
 const RETURN_PAGE: str = "<!doctype html><meta name=referrer content=no-referrer><title>Roam</title><script>location.replace('/#signed-in' + location.search)</script>"
+
+/// What someone sees who comes back from another site to `/return/PLUGIN`, such as after a sign-in. It holds nothing of theirs and needs no sign-in, because a browser hides who it is on the way here.
+/// The plugin knows by what is in the address whom it is about.
+priv fn returned(setup: Setup, name: str, query: str) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    let c = host.Call { method: "returned", input: std.json.encode(roam.Returning { query: query.clone() }), by: roam.Who { kind: "roam" } }
+    let got = plugin.pass(setup.data, setup.home, name, c, 60) catch { host.Refused { .. } => host.Reply { ok: false, text: "" } }
+    let said = std.json.decode<roam.Returned>(if got.ok { got.text.clone() } else { "" }) ?? roam.Returned { title: "Nothing waits for this", text: "It was used already, or it took too long. Go back to Roam and start again." }
+    let back = if said.to.starts_with("#") { said.to.clone() } else { "" }
+    let page = """
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${roam.safe(said.title)}</title>
+<style>body { margin: 0; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 24px; box-sizing: border-box; background: light-dark(#fff, #0b0b0c); color: light-dark(#161614, #ededea); font: 400 16px/24px system-ui, sans-serif; text-align: center }
+h1 { margin: 0; font: 600 20px/28px system-ui, sans-serif } p { margin: 0; max-width: 28rem; opacity: .7; overflow-wrap: anywhere } a { margin-top: 16px; padding: 10px 16px; border-radius: 8px; background: light-dark(#161614, #ededea); color: light-dark(#fff, #161614); font-weight: 500; text-decoration: none }</style>
+<h1>${roam.safe(said.title)}</h1><p>${roam.safe(said.text)}</p><a href="/$back">Back to Roam</a></html>
+"""
+    http.Response.html(if got.ok { 200 } else { 400 }, http.SafeHtml.raw_trusted(page)).with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer").with_header("Cache-Control", "no-store")
+}
 
 /// Starts the agent. It leaves this server, writes to the log and outlives it. Stop can end it with everything it started.
 priv fn start_agent(setup: Setup, s: host.Session, conversation: str) needs { std.sys.Process } fails { std.sys.IoError } {
@@ -474,6 +491,7 @@ priv fn reply(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Outco
 layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
+        if meta.route_id == BACK_FROM { return .Reply(returned(setup, req.param(0) ?? "", std.bytes.to_str(req.query()) ?? "")) }
         let data = setup.data.clone()
         let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.route_id == NEW || meta.route_id == RAW || meta.route_id == UPLOAD { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
@@ -548,6 +566,7 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Get, "/api/changes", CHANGES)?
         b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
         b.add(.Get, "/signed-in", RETURNED)?
+        b.add_with_plan(.Get, "/return/{plugin}", BACK_FROM, http.BodyPlan.Worker {})?
         b.add(.Post, "/api/people/{what}", PEOPLE)?
         b.add(.Get, "/frame", FRAME)?
         b.add(.Get, "/join", JOIN_PAGE)?

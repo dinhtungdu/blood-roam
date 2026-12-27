@@ -157,7 +157,15 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
         }
         "tool-sets" => {
             let id = given<str>(c)?
-            std.json.encode(host.tool_sets_in(root, where_of(roam.Who { kind: "agent", id: id.clone() })?, switches_at(root, id)?)?)
+            std.json.encode(host.tool_sets_in(root, where_of(roam.Who { kind: "agent", id: id.clone() })?, switches_at(root, id)?, host.tool_groups_in(root, id))?)
+        }
+        "tool-groups" => {
+            let all = host.tool_groups_in(root, given<str>(c)?)
+            for g in mut all { for t in mut g.group.tools {
+                t.takes = .Null
+                t.answers = .Null
+            } }
+            std.json.encode(all)
         }
         "say" => {
             let s = given<host.Say>(c)?

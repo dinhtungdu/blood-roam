@@ -71,6 +71,38 @@ pub fn tool_name(plugin: str, method: str) -> str { "${tool_group(plugin)}__${me
 /// The name that all tools of a plugin begin with, which is their namespace in scripts.
 pub fn tool_group(plugin: str) -> str { plugin.replace(".", "__").replace("-", "_") }
 
+priv fn is_part(name: str) -> bool {
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') { return false } }
+    !name.is_empty()
+}
+
+/// The groups of a plugin without what can't be a name, and each name once.
+pub fn fitting(plugin: str, all: [ToolGroup]) -> Vec<ToolGroup> {
+    let out: Vec<ToolGroup> = []
+    let names: std.Map<str, bool> = std.Map.new()
+    for g in all {
+        let name = tool_name(plugin, g.name)
+        if !is_part(g.name) || g.name.contains("__") || names.contains(name) { continue }
+        names.insert(name.clone(), true)
+        let one = g.clone()
+        one.tools = []
+        for t in g.tools {
+            let full = "${name}__${t.name}"
+            if !is_part(t.name) || full.len() > 64 || names.contains(full) { continue }
+            names.insert(full, true)
+            one.tools.push(t.clone())
+        }
+        out.push(one)
+    }
+    out
+}
+
+test "a group's names are names, and each is there once" {
+    let t = GroupTool { name: "find" }
+    let got = fitting("mcp", [ToolGroup { name: "docs", tools: [t.clone(), t.clone(), GroupTool { name: "a-b" }, GroupTool { name: "x".repeat(60) }] }, ToolGroup { name: "docs" }, ToolGroup { name: "a__b" }, ToolGroup { name: "" }])
+    assert got.len() == 1 && got[0].tools.len() == 1
+}
+
 pub fn shape<T: Shape>() -> std.json.Value { std.json.Value.parse(Shape.schema<T>()) ?? std.json.Value.Null }
 
 @derive(std.Json, Shape)

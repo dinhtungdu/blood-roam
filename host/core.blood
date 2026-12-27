@@ -159,6 +159,7 @@ pub fn core() -> roam.About {
         asks("take-back", roam.shape<Lend>(), none.clone())
         asks("adjust", roam.shape<Adjust>(), none.clone())
         asks("tool-sets", text.clone(), roam.shape<Vec<ToolSet>>())
+        asks("tool-groups", text.clone(), roam.shape<Vec<PluginGroup>>())
         asks("say", roam.shape<Say>(), none.clone())
         asks("signal", roam.shape<Signal>(), none.clone())
         asks("stop", text.clone(), none.clone())
@@ -216,6 +217,8 @@ pub fn core() -> roam.About {
         asks("hook/before_tool", roam.shape<roam.ToolCall>(), roam.shape<roam.Hooked>())
         asks("hook/after_tool", roam.shape<roam.ToolCall>(), roam.shape<roam.Hooked>())
         asks("hook/before_shorten", roam.shape<roam.ToShorten>(), roam.shape<roam.Hooked>())
+        asks("hook/tools", none.clone(), roam.shape<Vec<roam.ToolGroup>>())
+        asks("hook/tool", roam.shape<roam.GroupCall>(), none.clone())
         asks("program/call", roam.shape<Call>(), roam.shape<Reply>())
         asks("program/about", none.clone(), roam.shape<roam.About>())
         asks("program/make", roam.shape<New>(), none.clone())
@@ -223,6 +226,7 @@ pub fn core() -> roam.About {
         asks("program/news", roam.shape<News>(), none.clone())
         asks("program/wait", none.clone(), roam.shape<roam.Wait>())
         asks("program/answered", none.clone(), roam.shape<roam.Request>())
+        asks("program/returned", roam.shape<roam.Returning>(), roam.shape<roam.Returned>())
         asks("program/answer", none.clone(), roam.shape<roam.ToolAnswer>())
     ] }
     out
@@ -408,6 +412,9 @@ pub fn adjust(a: Adjust) needs { Reach } fails { Refused } { let _ = of_roam("ad
 
 /// The tools that the agents of a session have, for a conversation that gets only some of them.
 pub fn tool_sets(session: str) -> Vec<ToolSet> needs { Reach } fails { Refused } { asked<Vec<ToolSet>>("tool-sets", std.json.encode(session))? }
+
+/// The groups of tools that plugins have now for a place or a chat, for one that shows them. What they take and answer is left out.
+pub fn tool_groups(at: str) -> Vec<PluginGroup> needs { Reach } fails { Refused } { asked<Vec<PluginGroup>>("tool-groups", std.json.encode(at))? }
 
 /// Sends a message to a conversation, under this plugin's name. A busy agent reads it after the step it is on.
 pub fn say(conversation: str, text: str) needs { Reach } fails { Refused } { add(conversation, Said { text: text.clone() })? }

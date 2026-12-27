@@ -126,6 +126,22 @@ pub fn command(root: str, on: Option<Computer>, cwd: str, words: [str]) -> std.s
     cmd
 }
 
+/// The same for a program that reads what it is told: it has a stdin of its own there. Once that is closed the program has a second to end, and then all it started is killed.
+const TALK: str = "cd -- \"$$1\" || exit 1; shift; exec 3<&0; set -m; bash -c 'exec 3<&0; \"$$@\" < <(exec 2>/dev/null; cat <&3; sleep 1; kill -KILL -- -$$$$) 3<&-' roam \"$$@\" <&3 & exec 3<&-; wait $$! 2>/dev/null"
+
+/// A command as `command` makes it, for a program that reads its stdin, such as one that is talked to for as long as it runs. Whoever starts it gives it a pipe, and closing that ends it.
+pub fn talking(root: str, on: Option<Computer>, cwd: str, words: [str]) -> std.sys.Command needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let c = on ?? return command(root, on, cwd, words)?
+    connect(root, c)?
+    let there = "exec bash -c ${quote(TALK)} roam ${quote(cwd)}"
+    for w in words { there.push(" ${quote(w)}") }
+    let cmd = std.sys.command("ssh")
+    std.sys.in_dir(mut cmd, "$root/run")
+    for a in ssh_options(full(root), c) { std.sys.arg(mut cmd, a) }
+    for a in ["-S", socket_of(c.id), "-T", "--", c.address.clone(), there] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
 /// What `ssh` gets for a shell in a terminal there. It has a connection of its own, so it goes on when the shared one ends.
 pub fn shell_words(root: str, c: Computer, cwd: str) -> Vec<str> {
     let out = ssh_options(root, c)

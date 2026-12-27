@@ -1,0 +1,187 @@
+/// Requests to a server and to where it signs people in. `curl` does them, as everywhere in Roam, also on another computer when the chat works there.
+/// What is asked goes through curl's stdin, so no other program sees a key.
+namespace mcp.server
+
+/// Why something with a server didn't work. `why` is one of the words that `in_words` knows, and `details` what was really said.
+struct Broken { why: str, status: u64 = 0, details: str = "", challenge: str = "" }
+
+/// What a person reads, as in Pi.
+fn Broken.in_words(b: Broken) -> str {
+    match b.why {
+        "unreachable" => "The server can't be reached. Check the address, and that the server is running."
+        "status" => "The server answered HTTP ${b.status}. Check the address."
+        "not-mcp" => "The server didn't answer as an MCP server."
+        "error" => "The server answered with an error."
+        "no-program" => "The program wasn't found. Check the command."
+        "no-folder" => "There is no such folder."
+        "exited" => "The program ended before it answered."
+        "closed" | "expired" => "The server ended the connection."
+        "timeout" => "The server didn't answer in time."
+        "sign-in" => "The server asks someone to sign in."
+        "sign-in-again" => "The server needs someone to sign in again."
+        "machine" => "The computer can't be reached."
+        _ => "Roam couldn't connect to the server."
+    }
+}
+
+struct Asking { method: str = "POST", url: str, headers: Vec<(str, str)> = [], body: str = "", seconds: u64 = 30, on: Option<host.Computer> = Option.None, stays: bool = false }
+
+/// An answer while it comes. `got` has what of its body wasn't read yet, and `seen` how much of that has no end of a line. `data`, `kind` and `size` are an event of a stream that isn't whole yet.
+struct Coming { child: Vec<std.sys.IoChild> = [], got: std.bytes.Bytes, status: u64 = 0, headers: Vec<(str, str)> = [], ended: bool = false, seen: u64 = 0, data: Vec<str> = [], kind: str = "", size: u64 = 0 }
+
+struct Got { status: u64, headers: Vec<(str, str)>, body: str }
+
+/// The longest message of a server that is read.
+const MOST_READ: u64 = 16_000_000
+
+fn header(all: [(str, str)], name: str) -> str {
+    for h in all { if h.0 == name { return h.1.clone() } }
+    ""
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+
+/// What curl reads. A redirect is followed as a browser does, but not with a key of a person in a header of its own, because curl would take that along to anybody.
+fn settings(a: Asking) -> str {
+    let out = "url = ${quoted(a.url)}\nconnect-timeout = 20\nproto = \"=http,https\"\ngloboff\n"
+    if !a.stays { out.push("max-time = ${a.seconds}\n") }
+    let own = false
+    let ordinary: Vec<str> = ["accept", "content-type", "authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name"]
+    for h in a.headers {
+        if !ordinary.contains(h.0) && !h.0.starts_with("mcp-param-") { own = true }
+        // A line break would make another header of it.
+        out.push("header = ${quoted("${h.0}: ${h.1.replace("\r", "").replace("\n", "")}")}\n")
+    }
+    if !own { out.push("location\nmax-redirs = 5\nproto-redir = \"=https${if a.url.starts_with("https:") { "" } else { ",http" }}\"\n") }
+    if a.method == "POST" { out.push("header = \"expect:\"\ndata-raw = ${quoted(a.body)}\n") } else if a.method != "GET" { out.push("request = ${quoted(a.method)}\n") }
+    out
+}
+
+/// Gives a program there one line of its stdin as all it reads, with its breaks back in it.
+const FAR: str = "IFS= read -r l; printf '%s' \"$$l\" | tr '\\001' '\\n' | \"$$@\""
+
+/// Sends it and reads as far as the answer's headers. End it with `close`.
+fn send(a: Asking) -> Coming needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let far = a.on.is_some()
+    let words: Vec<str> = if far { ["bash", "-c", FAR, "roam"] } else { [] }
+    for w in ["curl", "-q", "-sS", "-N", "-i", "--suppress-connect-headers", "-K", "-"] { words.push(w.clone()) }
+    let cmd = host.talking("../..", a.on, if far { "/" } else { "." }, words) catch { host.Refused { message } => fail Broken { why: "machine", details: message.clone() } }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { kind, path } => fail Broken { why: "", details: "$kind: $path" } }
+    // If curl is already gone, its own error says why.
+    // On another computer what is told goes on one line, because closing its stdin ends it there.
+    child.write_all(std.bytes.of_str(if far { "${settings(a).replace("\n", "\u{1}")}\n" } else { settings(a) })) ?? ()
+    if !far { child.close_stdin() }
+    let c = Coming { got: std.bytes.Bytes.new() }
+    c.child.push(move child)
+    let until = now_ms() + a.seconds.to_i64() * 1000 + 5_000
+    if (try c.head(until)) is .Err(b) {
+        c.close()
+        fail b.clone()
+    }
+    c
+}
+
+fn Coming.close(move c: Coming) needs { std.sys.Process } {
+    let Coming { child, .. } = move c
+    std.Vec.drain_with(move child) { move one => std.sys.IoChild.abort(move one) }
+}
+
+/// Waits for more of the answer, at most so long. Answers whether something came. Once curl is done `ended` says so.
+fn Coming.more(mut c: Coming, ms: u64) -> bool needs { std.sys.Process } fails { Broken } {
+    if c.ended || c.child.is_empty() { return false }
+    let n = c.child[0].read_stdout_within(mut c.got, ms * 1_000_000 + 1) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return false
+        std.sys.IoError { .. } => 0
+    }
+    if n > 0 { return true }
+    c.ended = true
+    let said = std.bytes.Bytes.new()
+    let _ = c.child[0].read_stderr_within(mut said, 200_000_000) ?? 0
+    let how = (c.child[0].wait_within(2_000_000_000)) ?? .None
+    if how is .Some(.Code { code: 0 }) { return false }
+    let details = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+    let code: u64 = if how is .Some(.Code { code }) { code.to_u64() } else { 0 }
+    fail Broken { why: if code == 28 { "timeout" } else if code == 18 || code == 52 || code == 56 || code == 92 { "closed" } else { "unreachable" }, details }
+}
+
+/// The bytes of a line that is there whole, without its end. An event of a server can end its lines in three ways.
+fn Coming.line(mut c: Coming) -> Option<str> {
+    let bytes = c.got.view_of()
+    let i = c.seen
+    while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' { i += 1 }
+    // After a "\r" that is the last there is, a "\n" may still come.
+    if i == bytes.len() || bytes[i] == '\r' && i + 1 == bytes.len() && !c.ended {
+        c.seen = i
+        return .None
+    }
+    let out = std.text.from_utf8_lossy(bytes[0..i])
+    let skip = if bytes[i] == '\r' && i + 1 < bytes.len() && bytes[i + 1] == '\n' { 2 } else { 1 }
+    c.got.consume(i + skip)
+    c.seen = 0
+    .Some(out)
+}
+
+priv fn Coming.head(mut c: Coming, until: i64) needs { std.sys.Clock, std.sys.Process } fails { Broken } {
+    loop {
+        let line = c.line()
+        if line is .None {
+            if now_ms() > until { fail Broken { why: "timeout" } }
+            if !c.more(500)? && c.ended { fail Broken { why: "closed", details: "it ended without an answer" } }
+            continue
+        }
+        let text = line ?? ""
+        if c.status == 0 {
+            if !text.starts_with("HTTP/") { fail Broken { why: "not-mcp" } }
+            c.status = std.num.parse_u64(text.split(" ").get_cloned(1) ?? "") ?? fail Broken { why: "not-mcp" }
+            continue
+        }
+        if !text.is_empty() {
+            if c.headers.len() < 200 { if (try text.find(":")) is .Ok(at) { c.headers.push((std.text.lower(text[0..at].trim()), text[at + 1..text.len()].trim().clone())) } }
+            continue
+        }
+        // What stands before the real answer: "go on", and where it was sent on to.
+        if c.status < 200 || c.status >= 300 && c.status < 400 && !header(c.headers, "location").is_empty() && c.goes_on(until)? {
+            c.status = 0
+            c.headers = []
+            continue
+        }
+        return
+    }
+}
+
+/// Whether another answer follows, because curl went where it was sent.
+priv fn Coming.goes_on(mut c: Coming, until: i64) -> bool needs { std.sys.Clock, std.sys.Process } fails { Broken } {
+    while c.got.len() < 5 && !c.ended && now_ms() < until { let _ = c.more(500)? }
+    c.got.len() >= 5 && std.text.from_utf8_lossy(c.got.view_of()[0..5]) == "HTTP/"
+}
+
+/// All of the body, up to a length. `cuts` says that a longer one is cut there, and otherwise it is refused.
+fn Coming.rest(mut c: Coming, most: u64, until: i64, cuts: bool) -> str needs { std.sys.Clock, std.sys.Process } fails { Broken } {
+    while !c.ended {
+        if c.got.len() > most {
+            if cuts { break }
+            fail Broken { why: "not-mcp", details: "its answer is longer than ${most / 1_000_000} MB" }
+        }
+        if now_ms() > until { fail Broken { why: "timeout" } }
+        let _ = c.more(500)?
+    }
+    let bytes = c.got.view_of()
+    std.text.from_utf8_lossy(bytes[0..if bytes.len() > most { most } else { bytes.len() }])
+}
+
+/// One small question with its whole answer, whatever its status is.
+fn exchange(a: Asking) -> Got needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let c = send(a)?
+    let body = try c.rest(1_000_000, now_ms() + a.seconds.to_i64() * 1000, false)
+    let status = c.status
+    let headers = c.headers.clone()
+    c.close()
+    Got { status, headers, body: body? }
+}
+
+test "what curl is told keeps a key from going elsewhere, and a line break from being another header" {
+    let own = settings(Asking { url: "https://a.example/mcp", headers: [("authorization", "Bearer x"), ("accept", "a\r\nb: c")], body: "{\"a\":\"\\n\"}" })
+    assert own.contains("location\n") && own.contains("proto-redir = \"=https\"") && own.contains("header = \"accept: ab: c\"") && own.contains("data-raw = \"{\\\"a\\\":\\\"\\\\n\\\"}\"")
+    assert !settings(Asking { url: "https://a.example/mcp", headers: [("x-api-key", "k")] }).contains("location")
+    assert settings(Asking { method: "DELETE", url: "http://a", stays: true }).contains("request = \"DELETE\"") && !settings(Asking { method: "GET", url: "http://a", stays: true }).contains("max-time")
+}

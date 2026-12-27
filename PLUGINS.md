@@ -38,6 +38,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something more in a chat's menu | a part in `chat.menu` |
 | something next to the chat, such as a preview | a pane: a link in `side.tabs` and a part in `side.NAME` |
 | you to be able to do something new | a tool on the server side |
+| you to use an MCP server | nothing: add it with your `mcp` tools |
 | something people make several of, each with a name, a place and roles of its own: documents, boards, lists | a kind of thing on the server side |
 | one app to react to another | `follows` or `hears` on the server side |
 | an app with a lot of data, or one to search in | tables on the server side |
@@ -185,7 +186,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys`, `computers/view`, `control/view` and `preferences/view` are settings |
 | `side.place` | the settings of the place, next to a chat and at `#PROJECT/-/place` | `things/beside` |
 | `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`, under its name, which stays while the rest goes by. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
-| `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing` | yours |
+| `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing`. Once it is made, tell `things/place` with `roam/part`: `made`, with the id as its value. That closes the form and opens the thing | yours |
 | `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
 | `chat.menu` | the end of a chat's menu. `a.given` has the `session` | `context/menu` |
 | `sidebar` | the sidebar, which only the chats have | `sidebar/sidebar` |
@@ -538,6 +539,7 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 
 - `host.computer(c)?` (which needs `host.Reach`) says which computer a call is about, or none for this one. It says no when agents may not work there, or when it was removed.
 - `host.command("../..", on, cwd, ["git", "status"])?` makes a command for either, to run with `std.sys.Process.run_status`. The words are never read by a shell. Stopping it, or its timeout, ends it there too.
+- `host.talking("../..", on, cwd, words)?` is the same for a program that you talk to through its stdin, for as long as it runs. Closing its stdin ends it there too.
 - `host.run_there("../..", computer, words, seconds)?` runs one there and answers what it printed. `host.read_there` and `host.write_there` move whole files.
 
 `plugins/files/server` and `plugins/changes/server` show all of it. The agent's own tools `read`, `write`, `edit` and `bash` do this by themselves.
@@ -555,7 +557,24 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
   `mentions` is what the message names and `files` has the paths of the attached ones. What you should read after the message goes in `pieces`, each a text or a picture in the session's folder of pictures. `plugins/mentions/server` does that.
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one. `focus` has what a person wants kept in it, when they asked for it.
+  `"tools"` and `"tool"` are for tools that come and go while it runs, as described below.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
+
+### Tools that come and go
+
+`about()` is asked once, so it can only name tools that are always there. A plugin that finds out about tools while it runs, such as those of a server it speaks with, has the two hooks "tools" and "tool":
+
+- `"tools"` is asked before every request to the model, and answers a list of `roam.ToolGroup`, for the place or chat that the call comes from. Answer from what you know, because everything waits for it. Each group is a namespace of its own: "docs" of the plugin `mcp` is `mcp__docs`, and its tool "find" `mcp__docs__find`.
+  `words` and `how` are as `tools` and `how` above, and `takes` and `answers` are JSON Schemas of any kind. A name has only letters, digits and `_`, and the whole of it at most 64.
+- `"tool"` gets a `roam.GroupCall` when one is called, and answers as a method with `tool` does. It can wait too.
+- With `pending: true` and no tools the group is said to be on its way. A script that calls one of its tools by name waits up to a minute for it.
+
+People switch each of them, or a whole group, as any other tool, and a subagent can be given a group by its name. `host.tool_groups(at)?` has the groups of all plugins in a place. `plugins/mcp/server` shows all of it.
+
+### Coming back from another site
+
+A sign-in at another site ends by sending the browser to an address of yours. `/return/NAME` is one for the plugin NAME. Its `call` gets the method `returned` with a `roam.Returning`, which has what stood after the `?`, and answers a `roam.Returned` for the page that the person sees there.
+Anybody can open that address, and Roam doesn't know who does. So put a long random text in the address you send people away with, as `state`, and take only what brings it back, once. `returned` isn't in `about()`, and `c.by.kind` is `roam`.
 
 ### Names in a message
 

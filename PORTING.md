@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 4 | 31 | 6 | 3 |
-| Their features, with the base | 211 | 52 | 119 | 7 |
+| Pi's 44 plugins | 4 | 32 | 5 | 3 |
+| Their features, with the base | 216 | 52 | 115 | 7 |
 | Studio's features | 31 | 8 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 16 differ and 2 are missing here.
@@ -370,7 +370,28 @@ The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and
 - A namespace is a plugin, where Pi has one for each kind of thing.
 - `wait` is one of the direct tools, because an agent uses it by itself. Pi has schedules for that.
 - The tool's words are Pi's but for the time limit, which they show without a number.
-- Left out until something needs it: tools that may still arrive (`pending`, for MCP servers), named types in `api()`, `models.*`, and the grammar that lets OpenAI's models write a script without quoting it.
+- Left out until something needs it: named types in `api()`, `models.*`, and the grammar that lets OpenAI's models write a script without quoting it.
+
+### MCP servers
+
+The design for `mcp`, and for any other plugin whose tools come and go. It follows Pi's `plugins/mcp` and `packages/mcp`.
+
+**Tools that a plugin finds while it runs.** `about()` is made once, and a server says its tools later. So a plugin can have the hook "tools": the agent asks it before each request for groups of tools, and each group is a namespace of its own with a switch of its own. That is all the core knows. Nothing in it speaks of MCP.
+
+**A program for each connection.** `plugins/mcp/server/link.blood` speaks with one server, in a program of its own. A crash in Blood ends the whole program, and what a server says comes from strangers. So one that breaks the reader takes only its own connection along. The plugin starts it when an agent or a page looks at the server, and ends it after ten minutes without use. What it finds stands in a file, so the plugin answers without asking it.
+
+**One that hangs.** A plugin answers 32 calls at a time. So a server gets 8, and all of them together 20, and a call over that waits without a program, as any tool can wait.
+
+**Signing in.** The page asks for the address, the person opens it, and the browser comes back to `/return/mcp`, which needs no sign-in in Roam, because a browser hides who it is on the way there. What counts is the secret in the address, once and for 15 minutes. As in Pi, that needs https or the computer itself, and otherwise the person pastes the last address.
+
+**Where it differs from Pi.**
+
+- Keys. A person can add a header or a variable for a program. Pi's servers have none yet.
+- Pi shows a document of its own on pi.dev to those who ask for one instead of signing up. That is another program's name, so we only sign up.
+- The tools that a server listed last are kept in a file, so after a rest nothing has to connect before an agent sees them.
+- A server of a file is started for a chat by the plugin and not by the agent, and there is no switch for whether agents may change the setting. They need the role admin for it.
+- A call may take 5 minutes, where Pi stops after 30 seconds.
+- When an agent is stopped, a call that runs at a server goes on there until it is done.
 
 ### What a person can do, can the agent?
 
@@ -417,6 +438,10 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | See the computers | yes | `computers__list`, without addresses | `things` |
 | Let agents work on a computer, remove one | with a role | `computers__agents`, `things__delete` | roles, `remove` |
 | Add, try and trust a computer | people only | A person signs in there and compares its key | people only |
+| Add an MCP server, change it, connect anew | with a role: admin there | `mcp__make_server`, `mcp__configure`, `mcp__reconnect` | tools of the kind |
+| See how MCP servers are doing | yes | `mcp__list`, `mcp__look`, `mcp__files` | the same |
+| Sign in to an MCP server, sign out, add a key | people only | An agent never holds a key. It asks with `mcp__ask_sign_in` | `ask_sign_in` |
+| Turn the servers of `mcp.json` files on and off | with a role: admin there | `mcp__set_files` | the same |
 | Look at files, change and download them | yes | `read`, `write`, `edit`, `bash` | the same |
 | Use terminals | yes | `terminals__open`, `send`, `read`, `list`, `close` | the same |
 | Look at Git changes | yes | `git` with `bash` | the same |
@@ -662,13 +687,14 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - Differs: a comment is in the document as soon as it is written, for everyone, and sending tells the agent of it. In Pi it is in one browser until it is sent. At most 500 KB, where Pi has 2 MB
 - More here: agents comment too, a comment has answers and can be closed, and earlier texts are kept: when another one goes on writing, after ten minutes, and before much of the text goes. The last 50 of each document
 
-### pi.mcp · missing
+### pi.mcp · part
 
-- [ ] A server at an address, or a program on this computer
-- [ ] Signing in to one
-- [ ] Its tools under its own name
-- [ ] Servers from `mcp.json` files, of Roam, the computer and the project
-- [ ] The agent adds one, and asks a person to sign in
+- [x] A server at an address, or a program on this computer
+- [x] Signing in to one, also from a question of an agent in the inbox. Also keys that only a person adds, which Pi has not
+- [x] Its tools under its own name, with types, and a switch for each. One that is still connecting is said to be, and a call waits for it
+- [x] Servers from `mcp.json` files, of Roam, the computer and the project, also on another computer
+- [x] The agent adds one, and asks a person to sign in
+- [ ] An admin's rules for what servers may reach. They wait for E4
 
 ### pi.mentions · part
 
@@ -1081,7 +1107,7 @@ These touch the same few files, so one worker does them one after another: `host
 **4. More than coding.**
 1. Documents, first alone and then with several writing at once
 2. Widgets. Done
-3. MCP servers
+3. MCP servers. Done
 4. Boards
 5. Agents that write to each other
 6. Finer live data and long lists, once a list is slow (D3)

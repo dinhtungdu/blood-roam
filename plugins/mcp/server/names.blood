@@ -1,0 +1,147 @@
+/// What the tools of a server are called, and a command as a person types it. The names are Pi's: `plugins/mcp/code-mode-tools.ts` and `packages/mcp/src/naming.ts`.
+namespace mcp.server
+
+/// The longest part of a tool's name that says the server.
+const LONGEST_PART: u64 = 30
+/// The longest name of a tool that providers take, and what stands in front of a server's part.
+const LONGEST_NAME: u64 = 64
+const FRONT: str = "mcp__"
+
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' }
+
+/// A server's name as a part of names: letters and digits, with one `_` for all between them.
+fn part_of(name: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(name) {
+        if !is_letter(b) {
+            gap = true
+            continue
+        }
+        if gap && !out.is_empty() { out.push("_") }
+        gap = false
+        out.push(std.text.from_utf8_lossy([b]))
+        if out.len() >= LONGEST_PART { break }
+    }
+    out = out[0..if out.len() > LONGEST_PART { LONGEST_PART } else { out.len() }].clone()
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { "server" } else { out }
+}
+
+fn short_hash(text: str, letters: u64) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))[0..letters].clone() }
+
+/// The part with a few letters of a hash behind it, so that no other server has it. The same server always gets the same.
+fn hashed_part(plain: str, seed: str, taken: Vec<str>) -> str {
+    let n: u64 = 6
+    loop {
+        let out = "${plain}_${short_hash(seed, n)}"
+        if !taken.contains(out) || n >= 32 { break out }
+        n += 2
+    }
+}
+
+/// The parts of servers in one place. `names` are what they are called and what tells each apart, the nearest first, which keeps the plain name.
+fn parts(names: [(str, str)], taken: [str]) -> Vec<str> {
+    let plain: Vec<str> = []
+    let all = taken.to_vec()
+    for one in names { plain.push(part_of(one.0)) }
+    // Every plain one is taken before any gets a hash, so no hash lands on one.
+    let first: Vec<bool> = []
+    for p in plain {
+        first.push(!all.contains(p))
+        if !all.contains(p) { all.push(p.clone()) }
+    }
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        if first[i] { out.push(plain[i].clone()) } else {
+            let one = hashed_part(plain[i], names[i].1, all)
+            all.push(one.clone())
+            out.push(one)
+        }
+    }
+    out
+}
+
+/// The names that the tools of a server get after its part, in their order. One that is too long, or that two would share, gets a hash.
+fn tool_names(part: str, tools: [str]) -> Vec<str> {
+    let room = LONGEST_NAME - FRONT.len() - part.len() - 2
+    let plain: Vec<str> = []
+    let seen: std.Map<str, u64> = std.Map.new()
+    for t in tools {
+        let one = ""
+        for c in t.chars() { one.push(if c < 128 && is_letter(c.to_u8()) { std.text.from_utf8_lossy([c.to_u8()]) } else { "_" }) }
+        seen.insert(one.clone(), (seen.lookup(one) ?? 0) + 1)
+        plain.push(one)
+    }
+    let out: Vec<str> = []
+    for i in 0..tools.len() {
+        let one = plain[i].clone()
+        if one.is_empty() || one.len() > room || (seen.lookup(one) ?? 0) > 1 {
+            let short = one[0..if one.len() > room - 9 { room - 9 } else { one.len() }]
+            one = "${short}_${short_hash("$part ${tools[i]}", 8)}"
+        }
+        out.push(one)
+    }
+    out
+}
+
+/// The words of a command, as a shell takes them apart, without anything else that a shell does. None when a quote stays open.
+fn words_of(line: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let word = ""
+    let there = false
+    let quote: u32 = 0
+    let escaped = false
+    for c in line.chars() {
+        let one = std.text.from_scalar(c)
+        if escaped {
+            if quote == '"' && c != '"' && c != '\\' { word.push("\\") }
+            word.push(one)
+            escaped = false
+        } else if quote != 0 && c == quote { quote = 0 } else if c == '\\' && quote != '\'' {
+            escaped = true
+            there = true
+        } else if quote != 0 { word.push(one) } else if c == '\'' || c == '"' {
+            quote = if c == '"' { '"' } else { '\'' }
+            there = true
+        } else if c == ' ' || c == '\t' || c == '\n' {
+            if there { out.push(word.clone()) }
+            word = ""
+            there = false
+        } else {
+            word.push(one)
+            there = true
+        }
+    }
+    if quote != 0 || escaped { return .None }
+    if there { out.push(word) }
+    .Some(out)
+}
+
+/// Words as one line that `words_of` takes apart again.
+fn line_of(words: [str]) -> str {
+    let out: Vec<str> = []
+    for w in words {
+        let plain = !w.is_empty()
+        for b in std.bytes.of_str(w) { if b == ' ' || b == '\t' || b == '\n' || b == '\'' || b == '"' || b == '\\' { plain = false } }
+        out.push(if plain { w.clone() } else { "'${w.replace("'", "'\"'\"'")}'" })
+    }
+    std.text.join(out, " ")
+}
+
+test "servers and their tools get names that a script can call, each its own" {
+    assert part_of("GitHub (work)") == "GitHub_work" && part_of("--") == "server" && part_of("é a") == "a" && part_of("a".repeat(29)) == "a".repeat(29)
+    assert part_of("${"a".repeat(29)} b") == "a".repeat(29) && part_of("x".repeat(80)).len() == 30
+    let got = parts([("docs", "9"), ("docs", "7"), ("Docs!", "5"), ("list", "3")], ["list"])
+    assert got[0] == "docs" && got[1] == "docs_${short_hash("7", 6)}" && got[2] == "Docs" && got[3].starts_with("list_")
+    let tools = tool_names("docs", ["search", "a-b", "a_b", "x".repeat(90), "søk"])
+    assert tools[0] == "search" && tools[1].starts_with("a_b_") && tools[2].starts_with("a_b_") && tools[1] != tools[2] && tools[4] == "s_k"
+    assert "mcp__docs__${tools[3]}".len() == 64 && tool_names("docs", ["search"]) == ["search"].to_vec()
+}
+
+test "a command is taken apart as a shell does, and put together again" {
+    assert words_of("npx -y 'a b' \"c\\\"d\" e\\ f ''") == .Some(["npx", "-y", "a b", "c\"d", "e f", ""].to_vec())
+    assert words_of("a 'b") is .None && words_of("a \\") is .None && words_of("  ") == .Some([])
+    let words = ["npx", "it's", "", "a\\b", "é"]
+    assert words_of(line_of(words)) == .Some(words.to_vec())
+}

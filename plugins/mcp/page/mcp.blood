@@ -1,0 +1,354 @@
+/// The page of an MCP server, that of the mcp.json files, and the form for a new server.
+namespace mcp.page
+
+@derive(std.Json)
+struct ToolSeen { pub name: str, pub title: str = "", pub about: str = "" }
+
+/// What the server side's `look` answers.
+@derive(std.Json)
+struct Now { pub thing: str, pub name: str, pub group: str = "", pub alias: str = "", pub status: str, pub problem: str = "", pub details: str = "", pub tools: Vec<ToolSeen> = [], pub url: str = "", pub command: str = "", pub folder: str = "", pub keys: Vec<str> = [], pub signed_in: bool = false, pub file: str = "", pub may: bool = false }
+
+@derive(std.Json)
+struct Wrong { pub server: str = "", pub why: str }
+
+@derive(std.Json)
+struct FileSeen { pub which: str, pub path: str, pub there: bool = false, pub off: bool = false, pub wrong: Vec<Wrong> = [] }
+
+@derive(std.Json)
+struct FileServer { pub name: str, pub group: str = "", pub url: str = "", pub from: str, pub status: str = "", pub problem: str = "", pub details: str = "", pub tools: Vec<ToolSeen> = [], pub signed_in: bool = false, pub instead: bool = false }
+
+@derive(std.Json)
+struct Files { pub at: str, pub thing: str = "", pub here: str = "", pub machine: bool = false, pub project: bool = false, pub may: bool = false, pub folder: str = "", pub computer: str = "", pub problem: str = "", pub files: Vec<FileSeen> = [], pub servers: Vec<FileServer> = [], pub own: Vec<Wrong> = [], pub own_path: str = "" }
+
+/// `url` is the page to sign in at, once it was asked for, and `server` the one of a file that it is for. `typed` is what stands in the form for a new server, and `forms` counts what was sent, so a form comes back empty.
+@derive(std.Json)
+struct Look { pub problem: str = "", pub url: str = "", pub host: str = "", pub returns: bool = false, pub server: str = "", pub busy: str = "", pub all: bool = false, pub forms: u64 = 0, pub typed: str = "" }
+
+@derive(std.Json)
+struct Page { pub url: str, pub host: str, pub returns: bool }
+
+@derive(std.Json)
+struct Which { pub thing: str }
+
+@derive(std.Json)
+struct Where { pub at: str }
+
+@derive(std.Json)
+struct Way { @std.Json(omit_empty: true) pub url: str = "", @std.Json(omit_empty: true) pub command: str = "" }
+
+@derive(std.Json)
+struct Make { pub name: str, pub at: str, pub input: Way }
+
+@derive(std.Json)
+struct SignIn { pub thing: str, pub server: str = "", pub back: str = "" }
+
+@derive(std.Json)
+struct Pasted { pub thing: str, pub address: str }
+
+@derive(std.Json)
+struct SetKey { pub thing: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "thing", slot: "thing.mcp/server" }
+        roam.Part { name: "server", slot: "mcp.server", reads: ["me"] }
+        roam.Part { name: "about-files", slot: "thing.mcp/files", reads: ["place"] }
+        roam.Part { name: "files", slot: "mcp.files", reads: ["me"] }
+        roam.Part { name: "make", slot: "make.mcp/server" }
+    ] } }
+    let look = roam.from<Look>(a.state) ?? Look {}
+    let back = (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).origin
+    match a.part {
+        "thing" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            roam.Answer { html: roam.slot_with("mcp.server", t.id, "mcp/look", roam.json(Which { thing: t.id.clone() })) }
+        }
+        "about-files" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
+            // Seen from a chat there is also what runs there.
+            let at = if place.at.is_empty() { t.at.clone() } else { place.at.split(".").get_cloned(0) ?? "" }
+            roam.Answer { html: roam.slot_about("mcp.files", t.id, "mcp/files", roam.json(Where { at }), roam.json(t)) }
+        }
+        "make" => make(a, look)
+        "server" => {
+            let now = roam.from<Now>(a.given) ?? return roam.Answer { html: refused(a.given) }
+            if a.what == "happened" { return at_server(a.happened, now, look, back) }
+            roam.Answer { html: server(now, look) }
+        }
+        _ => {
+            let now = roam.from<Files>(a.given) ?? return roam.Answer { html: refused(a.given) }
+            let t = roam.beside<roam.Thing>(a) ?? return roam.Answer {}
+            if a.what == "happened" { return at_files(a.happened, now, t, look, back) }
+            roam.Answer { html: files(now, t, look) }
+        }
+    }
+}
+
+/// Why there is nothing to show, once that is known.
+fn refused(given: std.json.Value) -> str {
+    let why = (given.get("problem") ?? .Null).as_str() ?? ""
+    if why.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(why)}</p>" }
+}
+
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: to.clone(), args, then: then.clone() } }
+
+fn with_call(look: Look, move c: roam.Call) -> roam.Answer {
+    let out = roam.state(look)
+    out.calls = [c]
+    out
+}
+
+// ---- A new one
+
+/// A name for a server from how it is reached, as in Pi: the word of its address that says who it is, or the package that a command starts.
+fn name_of(way: str) -> str {
+    let text = way.trim()
+    if is_address(text) {
+        let host = (text.split("/").get_cloned(2) ?? "").split(":")[0].clone()
+        let words = host.split(".")
+        let first = words[0].clone()
+        let numbers = true
+        for b in std.bytes.of_str(host) { if b != '.' && !(b >= '0' && b <= '9') { numbers = false } }
+        if numbers { return host }
+        return if words.len() > 2 && (first == "mcp" || first == "www" || first == "api") { words[1].clone() } else { first }
+    }
+    let words = std.text.split_whitespace(text)
+    let named = words.get_cloned(0) ?? ""
+    for i in 1..words.len() { if !words[i].starts_with("-") {
+        named = words[i].clone()
+        break
+    } }
+    let parts = named.split("/")
+    parts[parts.len() - 1].replace("'", "").replace("\"", "")
+}
+
+fn is_address(text: str) -> bool {
+    let low = std.text.lower(text.trim())
+    low.starts_with("http://") || low.starts_with("https://")
+}
+
+fn make(a: roam.Asked, look: Look) -> roam.Answer {
+    let place = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+    let h = a.happened
+    if a.what == "happened" {
+        match h.name {
+            "type" => return roam.state(Look { typed: h.value.clone(), ..look.clone() })
+            "make" => {
+                let way = (h.fields.lookup("way") ?? "").trim().clone()
+                let name = (h.fields.lookup("name") ?? "").trim().clone()
+                return with_call(Look { typed: way.clone(), busy: "make" }, call("mcp/make-server", roam.json(Make { name: if name.is_empty() { name_of(way) } else { name }, at: place.id.clone(), input: if is_address(way) { Way { url: way } } else { Way { command: way } } }), "made"))
+            }
+            _ => {
+                if !h.ok { return roam.state(Look { typed: look.typed.clone(), problem: h.value.clone() }) }
+                return with_call(Look {}, call("roam/part", roam.json(Tell { part: "things/place", name: "made", value: h.answer.as_str() ?? "" }), ""))
+            }
+        }
+    }
+    let runs = !look.typed.trim().is_empty() && !is_address(look.typed) && !"https://".starts_with(look.typed.trim())
+    roam.Answer { html: """
+<style>$STYLE</style><form on-submit="make" class="mcp-new"><input name="way" aria-label="Address or command" placeholder="Address or command" on-input="type" autocapitalize="none" autocomplete="off" spellcheck="false" required autofocus>
+<input name="name" aria-label="Name" placeholder="${if look.typed.trim().is_empty() { "Name" } else { roam.safe(name_of(look.typed)) }}" maxlength="100" autocomplete="off">
+${if runs { "<p class=\"note\">Starts a program on the computer Roam runs on, as you.</p>" } else { "" }}${problem(look, "")}<button class="primary ends"${if look.busy == "make" { " disabled" } else { "" }}>Add server</button></form>
+""".trim() }
+}
+
+// ---- How one is doing
+
+/// Its state in a word or two, for the end of a row.
+fn word(status: str, tools: u64) -> str {
+    match status {
+        "connected" => if tools == 1 { "1 tool" } else { "$tools tools" }
+        "sign-in" => "Sign in"
+        "failed" => "Not connected"
+        "resting" => ""
+        _ => "Connecting…"
+    }
+}
+
+/// What is wrong, with what was really said a press away.
+fn trouble(status: str, why: str, details: str) -> str {
+    if status != "failed" { return "" }
+    "<div class=\"mcp-wrong\" role=\"status\"><p class=\"error\">${roam.safe(if why.is_empty() { "It isn't connected." } else { why })}</p>${if details.is_empty() { "" } else { "<details><summary>Details</summary><pre>${roam.safe(details)}</pre></details>" }}<p class=\"note\">Roam tries again by itself.</p></div>"
+}
+
+/// The way to sign in, in two steps: asking the server for its page, and opening it. `status` says whether someone has to.
+fn signing(look: Look, server: str, status: str, may: bool, name: str) -> str {
+    if status != "sign-in" { return "" }
+    // The row of a server in a file says it already.
+    let says = if server.is_empty() { "<p class=\"needs\">It waits for you to sign in</p>" } else { "" }
+    let id = roam.safe(server)
+    if !may { return "<p class=\"needs\">Someone who may change it has to sign in</p>" }
+    if look.url.is_empty() || look.server != server {
+        return "$says<div class=\"row\"><button class=\"primary\" on-click=\"sign-in\" data-value=\"$id\"${if look.busy == "sign-in" { " disabled" } else { "" }}>Sign in</button></div>${problem(look, server)}"
+    }
+    let paste = "<form class=\"line\" on-submit=\"paste\" key=\"paste${look.forms}\"><input name=\"address\" aria-label=\"The address that page ends at\" placeholder=\"https://…\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required><button>Finish</button></form>"
+    let last = if look.returns { "<details><summary>The page at the end can't be opened</summary><p class=\"note\">Copy its address and paste it here.</p>$paste</details>" } else { "<p class=\"note\">At the end your browser shows a page that can't be opened. Copy its address and paste it here.</p>$paste" }
+    "$says<div class=\"row\"><a class=\"button primary\" href=\"${roam.safe(look.url)}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"Open ${roam.safe(look.host)} to sign in to ${roam.safe(name)}\">Open ${roam.safe(look.host)}</a><button class=\"quiet\" on-click=\"not-now\">Cancel</button></div>$last${problem(look, server)}"
+}
+
+fn problem(look: Look, server: str) -> str { if look.problem.is_empty() || look.server != server { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p>" } }
+
+const FIRST: u64 = 8
+
+fn tools(all: [ToolSeen], open: bool) -> str {
+    let rows = ""
+    let i: u64 = 0
+    for t in all {
+        if i >= FIRST && !open { break }
+        i += 1
+        rows.push("<li key=\"${roam.safe(t.name)}\"><span class=\"grow\">${roam.safe(if t.title.is_empty() { t.name.clone() } else { t.title.clone() })}${if t.about.is_empty() { "" } else { "<small>${roam.safe(t.about)}</small>" }}</span></li>")
+    }
+    "<ul class=\"rows\">$rows</ul>${if all.len() > FIRST && !open { "<div class=\"row\"><button class=\"quiet\" on-click=\"all\">Show all ${all.len()}</button></div>" } else { "" }}"
+}
+
+/// What a press for signing in does, on both pages. None for any other.
+fn sign(h: roam.Happened, thing: str, look: Look, back: str) -> Option<roam.Answer> {
+    match h.name {
+        "sign-in" => .Some(with_call(Look { server: h.value.clone(), busy: "sign-in", all: look.all }, call("mcp/sign-in", roam.json(SignIn { thing: thing.clone(), server: h.value.clone(), back: back.clone() }), "page")))
+        "page" => {
+            let next = Look { server: look.server.clone(), all: look.all }
+            if !h.ok { return .Some(roam.state(Look { problem: h.value.clone(), ..next })) }
+            let p = roam.from<Page>(h.answer) ?? return .Some(roam.state(next))
+            .Some(roam.state(Look { url: p.url.clone(), host: p.host.clone(), returns: p.returns, ..next }))
+        }
+        "paste" => .Some(with_call(Look { problem: "", ..look.clone() }, call("mcp/pasted", roam.json(Pasted { thing: thing.clone(), address: h.fields.lookup("address") ?? "" }), "pasted")))
+        // One that didn't work is over, so it begins with a new page.
+        "pasted" => .Some(roam.state(Look { server: look.server.clone(), problem: if h.ok { "" } else { h.value.clone() }, forms: look.forms + 1, all: look.all }))
+        "not-now" => .Some(roam.state(Look { all: look.all }))
+        "sign-out" => .Some(with_call(Look { all: look.all }, call("mcp/sign-out", roam.json(SignIn { thing: thing.clone(), server: h.value.clone() }), "done")))
+        "all" => .Some(roam.state(Look { all: true, ..look.clone() }))
+        _ => .None
+    }
+}
+
+// ---- The page of a server
+
+fn at_server(h: roam.Happened, now: Now, look: Look, back: str) -> roam.Answer {
+    if sign(h, now.thing, look, back) is .Some(out) { return out }
+    let thing = std.json.encode(now.thing)
+    let value = std.json.encode(h.value.trim())
+    match h.name {
+        "url" | "command" | "folder" | "alias" => with_call(Look { all: look.all, forms: look.forms }, call("mcp/configure", std.json.Value.parse("{\"thing\":$thing,\"${h.name}\":$value}") ?? .Null, "done"))
+        "reconnect" => with_call(Look { all: look.all, forms: look.forms }, call("mcp/reconnect", roam.json(Which { thing: now.thing.clone() }), "done"))
+        "add-key" => with_call(Look { all: look.all, forms: look.forms }, call("mcp/set-key", roam.json(SetKey { thing: now.thing.clone(), name: h.fields.lookup("name") ?? "", value: h.fields.lookup("value") ?? "" }), "key"))
+        "drop-key" => with_call(Look { all: look.all, forms: look.forms }, call("mcp/set-key", roam.json(SetKey { thing: now.thing.clone(), name: h.value.clone() }), "done"))
+        // The key that was typed goes with its form, and never into what the page remembers.
+        "key" => roam.state(Look { problem: if h.ok { "" } else { h.value.clone() }, all: look.all, forms: look.forms + if h.ok { 1 } else { 0 } })
+        _ => roam.state(Look { problem: if h.ok { "" } else { h.value.clone() }, all: look.all, forms: look.forms })
+    }
+}
+
+fn row(name: str, label: str, value: str, hint: str, off: bool) -> str { "<li><label class=\"grow\" for=\"mcp-$name\">$label</label><input id=\"mcp-$name\" on-change=\"$name\" value=\"${roam.safe(value)}\" placeholder=\"${roam.safe(hint)}\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"${if off { " readonly" } else { "" }}></li>" }
+
+fn server(now: Now, look: Look) -> str {
+    let out = "<style>$STYLE</style><div class=\"mcp\">"
+    out.push(match now.status {
+        // As high as the one before it, so nothing moves when it connects anew.
+        "connected" => "<p class=\"note\" role=\"status\">Connected</p>"
+        "sign-in" => signing(look, "", now.status, now.may, now.name)
+        "failed" => trouble(now.status, now.problem, now.details)
+        _ => "<p class=\"note\" role=\"status\">Connecting…</p>"
+    })
+    if !now.tools.is_empty() { out.push("<h3>Tools</h3>${tools(now.tools, look.all)}") } else if now.status == "connected" { out.push("<p class=\"note\">It has no tools.</p>") }
+    if now.may {
+        let fixed = !now.file.is_empty()
+        out.push("<h3>${if fixed { "Set in Roam's mcp.json" } else { "Connection" }}</h3><ul class=\"rows\">")
+        out.push(if now.url.is_empty() { "${row("command", "Command", now.command, "", fixed)}${row("folder", "Folder", now.folder, "Home folder", fixed)}" } else { row("url", "Address", now.url, "", fixed) })
+        out.push(row("alias", "Name for scripts", now.alias, now.group.replace("mcp__", ""), false))
+        out.push("</ul>")
+        let keys = ""
+        for k in now.keys { keys.push("<li key=\"${roam.safe(k)}\"><span class=\"who grow\">${roam.safe(k)}</span><button on-click=\"drop-key\" data-value=\"${roam.safe(k)}\" aria-label=\"Remove the key ${roam.safe(k)}\">Remove</button></li>") }
+        out.push("<h3>Keys</h3><ul class=\"rows\">$keys</ul><form class=\"line\" on-submit=\"add-key\" key=\"key${look.forms}\"><input name=\"name\" aria-label=\"${if now.url.is_empty() { "Variable" } else { "Header" }}\" placeholder=\"${if now.url.is_empty() { "API_KEY" } else { "Authorization" }}\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required><input name=\"value\" type=\"password\" aria-label=\"Key\" placeholder=\"Key\" autocomplete=\"off\" required><button>Add</button></form>")
+        if now.status != "sign-in" { out.push(problem(look, "")) }
+        out.push("<div class=\"row mcp-acts\"><button on-click=\"reconnect\">Reconnect</button>${if now.signed_in { "<button on-click=\"sign-out\" data-value=\"\">Sign out</button>" } else { "" }}</div>")
+    }
+    "$out</div>"
+}
+
+// ---- The page of the files
+
+fn at_files(h: roam.Happened, now: Files, t: roam.Thing, look: Look, back: str) -> roam.Answer {
+    if sign(h, now.thing, look, back) is .Some(out) { return out }
+    if h.name == "machine" || h.name == "project" { return with_call(Look {}, call("mcp/set-files", std.json.Value.parse("{\"at\":${std.json.encode(t.at)},\"${h.name}\":${h.value == "off"}}") ?? .Null, "done")) }
+    roam.state(Look { problem: if h.ok { "" } else { h.value.clone() }, server: look.server.clone() })
+}
+
+fn turn(name: str, label: str, path: str, on: bool, there: bool, may: bool) -> str {
+    "<li><span class=\"grow\">$label<small>${roam.safe(path)}${if there && !on { " · it is there and isn't read" } else { "" }}</small></span><input type=\"checkbox\" role=\"switch\" aria-label=\"$label\" on-change=\"$name\" data-value=\"${if on { "on" } else { "off" }}\"${if on { " checked" } else { "" }}${if may { "" } else { " disabled" }}></li>"
+}
+
+const MACHINE: str = "~/.config/pi/mcp.json"
+const PROJECT: str = ".pi/mcp.json"
+
+fn files(now: Files, t: roam.Thing, look: Look) -> str {
+    let may = roam.may(t.role, "editor")
+    let there = [false, false]
+    for f in now.files { if f.which == "machine" { there[0] = f.there } else { there[1] = f.there } }
+    // Another place's setting counts in the chat it is seen from.
+    let mine = now.thing == t.id
+    let whose = if now.computer.is_empty() { "The computer's file" } else { "The file of ${roam.safe(now.computer)}" }
+    let out = "<style>$STYLE</style><div class=\"mcp\"><ul class=\"rows\">${turn("machine", whose, MACHINE, now.machine, there[0], may && mine)}${turn("project", "The project's file", PROJECT, now.project, there[1], may && mine)}</ul><p class=\"note\">Their programs start as soon as a chat works there. Only turn on files you trust.</p>${problem(look, "")}"
+    if !mine { out.push("<p class=\"note\">A nearer setting counts here.</p>") }
+    if !now.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\">${roam.safe(now.problem)}</p>") }
+    let rows = ""
+    for s in now.servers {
+        let id = roam.safe(s.name)
+        if s.instead {
+            rows.push("<li key=\"$id\"><span class=\"grow\">$id<small>One added in Roam with this address is used instead</small></span></li>")
+            continue
+        }
+        let inside = "${signing(look, s.name, s.status, may, s.name)}${trouble(s.status, s.problem, s.details)}${if s.tools.is_empty() { "" } else { tools(s.tools, look.all) }}${if s.signed_in && may { "<div class=\"row\"><button on-click=\"sign-out\" data-value=\"$id\">Sign out</button></div>" } else { "" }}"
+        rows.push("<li key=\"$id\"><details class=\"set grow\"${if s.status == "sign-in" { " open" } else { "" }}><summary><span class=\"name\">$id</span><small${if s.status == "sign-in" { " class=\"wants\"" } else if s.status == "failed" { " class=\"error\"" } else { "" }}>${word(s.status, s.tools.len())}</small></summary><div class=\"inside-server\">$inside</div></details></li>")
+    }
+    for f in now.files { for w in f.wrong { rows.push("<li key=\"wrong${f.which}${roam.safe(w.server)}\"><span class=\"grow\">${roam.safe(if w.server.is_empty() { if f.which == "machine" { MACHINE } else { PROJECT } } else { w.server.clone() })}<small>Left out: ${roam.safe(w.why)}</small></span></li>") } }
+    if !rows.is_empty() { out.push("<h3>Servers in this chat</h3><ul class=\"rows\">$rows</ul>") }
+    if !now.own_path.is_empty() {
+        let wrong = ""
+        for w in now.own { wrong.push("<li key=\"own${roam.safe(w.server)}\"><span class=\"grow\">${roam.safe(if w.server.is_empty() { "The file" } else { w.server.clone() })}<small>Left out: ${roam.safe(w.why)}</small></span></li>") }
+        out.push("<h3>Roam's own file</h3><p class=\"note\">Servers in ${roam.safe(now.own_path)} are there for all of Roam.</p><ul class=\"rows\">$wrong</ul>")
+    }
+    "$out</div>"
+}
+
+const STYLE: str = """
+.mcp h3 { margin: 24px 0 0 }
+.mcp h3 + .note { margin: 4px 0 0 }
+.mcp .note, .mcp .error, .mcp .needs { margin-inline: 0 }
+.mcp-wrong > * { margin: 0 0 4px }
+.mcp pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto }
+.mcp .rows > li > .grow:last-child { flex: 1; min-width: 0; padding: 0; color: var(--studio-ink); font: 400 var(--studio-work)/22px var(--semantic-font-family-ui); overflow-wrap: anywhere }
+.mcp .rows label { flex: none }
+.mcp .rows input:not([type]) { flex: 1 }
+.mcp .rows .grow > small { display: block; overflow-wrap: anywhere }
+.mcp .rows .set > summary { width: auto }
+.mcp .rows .set > summary > .name { flex: 1; color: var(--studio-ink); overflow-wrap: anywhere }
+.mcp .rows .set > summary > small { flex: none }
+.mcp .rows .wants { color: var(--studio-needs) }
+.mcp .inside-server { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px 0 8px }
+.mcp .inside-server .rows, .mcp .inside-server .row { margin: 0 }
+.mcp .rows .inside-server button.primary:not(.quiet) { background: var(--semantic-color-background-fill-primary); color: var(--semantic-color-text-on-primary-fill); box-shadow: none }
+.mcp .rows li:has(> .set[open]) { align-items: start }
+.mcp-acts { margin-top: 24px }
+.mcp-new { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px }
+.mcp-new .note, .mcp-new .error { margin: 0 }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a server gets a name from how it is reached" {
+    for (way, name) in [("https://mcp.acme.dev/mcp", "acme"), ("https://radius.pi.dev", "radius"), ("http://127.0.0.1:80/x", "127.0.0.1"), ("http://localhost:3/mcp", "localhost"), ("npx -y @modelcontextprotocol/server-everything", "server-everything"), ("my-server", "my-server")] { assert name_of(way) == name }
+}
+
+test "what a server says is only text on its page" {
+    let now = Now { thing: "7", name: "<b>", status: "failed", problem: "p", details: "<script>", tools: [ToolSeen { name: "a\"", title: "<i>", about: "<u>" }], may: true, keys: ["<k>"] }
+    let html = server(now, Look {})
+    assert !html.contains("<script>") && !html.contains("<i>") && !html.contains("<u>") && !html.contains("<k>") && html.contains("tries again")
+    assert !server(Now { may: false, ..now.clone() }, Look {}).contains("add-key")
+    // Without a role nobody is asked to sign in, and the way there is only a link that a person opens.
+    assert !signing(Look {}, "", "sign-in", false, "x").contains("button") && signing(Look { url: "https://a.example/\"", host: "a.example" }, "", "sign-in", true, "x").contains("href=\"https://a.example/&quot;\" target=\"_blank\"")
+}

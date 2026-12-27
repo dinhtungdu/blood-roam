@@ -51,7 +51,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tab", slot: "side.tabs", order: 900, reads: ["place"] },
         roam.Part { name: "beside", slot: "side.place", reads: ["place"] },
         roam.Part { name: "all", slot: "view.place", title: "All of Roam", icon: roam.icons.SETTINGS, settings: "viewer" },
-        roam.Part { name: "place", slot: "things.place", reads: ["me", "place"] },
+        roam.Part { name: "place", slot: "things.place", reads: ["me", "place", "slots"] },
         roam.Part { name: "thing", slot: "thing", reads: ["place"] },
         roam.Part { name: "around", slot: "things.around" },
         roam.Part { name: "missing", slot: "thing-missing" },
@@ -73,7 +73,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
             let words = place.what.split("/")
             if look.step.is_empty() && words.len() >= 3 && words[0] == "new" && place.view == "place" { look = Look { step: "name", kind: "${words[1]}/${words[2]}", name: words.get_cloned(3) ?? "", asked: true } }
             if a.what == "happened" { return in_place(a.happened, p, look) }
-            roam.Answer { html: drawn(p, me, look) }
+            roam.Answer { html: drawn(p, me, look, roam.data<Vec<str>>(a, "slots") ?? []) }
         }
         "thing" => roam.Answer { html: roam.slot_from("things.around", place.thing, "things@1/get/${of(place.at)}/${place.thing}") }
         "around" => {
@@ -128,7 +128,8 @@ fn in_place(h: roam.Happened, p: Place, look: Look) -> roam.Answer {
         "made" => {
             if !h.ok { return roam.state(Look { problem: h.value.clone(), ..look.clone() }) }
             let out = roam.state(Look {})
-            let id = h.answer.as_str() ?? ""
+            // A form that a plugin draws says it with "roam/part", and then the id is the value.
+            let id = h.answer.as_str() ?? h.value.clone()
             let place = false
             for k in p.makes { if k.kind == look.kind { place = k.place } }
             out.calls = [go(roam.link(if place { roam.Place { at: id } } else { roam.Place { at, thing: id } }))]
@@ -142,7 +143,7 @@ fn in_place(h: roam.Happened, p: Place, look: Look) -> roam.Answer {
     }
 }
 
-fn drawn(p: Place, me: roam.Me, look: Look) -> str {
+fn drawn(p: Place, me: roam.Me, look: Look, slots: Vec<str>) -> str {
     let at = p.here.id.clone()
     let root = at == "roam"
     let chat = p.here.kind == "roam/session"
@@ -173,7 +174,7 @@ fn drawn(p: Place, me: roam.Me, look: Look) -> str {
     if p.here.archived == 0 { out.push(roam.slot("place.sets", at, roam.json(p.here).encode())) }
     // All of Roam has this under People.
     if !root { out.push("<h3>Who gets in</h3>${roam.slot_from("people.access", at, "access/$at")}") }
-    "$out</div>${dialog(p, look)}"
+    "$out</div>${dialog(p, look, slots)}"
 }
 
 /// Where a thing is, when that isn't the place on screen.
@@ -203,7 +204,7 @@ fn disabled(t: roam.Thing, p: Place, may: bool) -> str {
 }
 
 /// Picking a kind, then its name.
-fn dialog(p: Place, look: Look) -> str {
+fn dialog(p: Place, look: Look, slots: Vec<str>) -> str {
     if look.step.is_empty() { return "" }
     if look.step == "new" {
         let own = ""
@@ -215,10 +216,11 @@ fn dialog(p: Place, look: Look) -> str {
         return "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"New\"><div class=\"list card\">$own</div>${if sets.is_empty() { "" } else { "<h2>For the agents here</h2><div class=\"list card\">$sets</div>" }}</dialog>"
     }
     let title = kind_name(look.kind)
-    let asks = false
+    // Also one that could do with only a name, when its plugin has a form of its own.
+    let asks = slots.contains("make.${look.kind}")
     for k in p.makes { if k.kind == look.kind {
         title = k.title.clone()
-        asks = k.asks
+        asks = asks || k.asks
     } }
     // A plugin whose kind asks for more than a name draws that itself.
     let form = if asks { roam.slot("make.${look.kind} make-missing", p.here.id, roam.json(p.here).encode()) } else { "<form on-submit=\"make\"><input name=\"name\" aria-label=\"Name\" placeholder=\"Name\" value=\"${roam.safe(look.name)}\" maxlength=\"200\" autocomplete=\"off\" required autofocus><p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p><button class=\"primary ends\">Make</button></form>" }

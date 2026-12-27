@@ -1,0 +1,190 @@
+/// The words of the protocol, whichever way they travel, and what is taken of what a server says. Whatever a server says is only data: what doesn't fit is left out or refused, and never believed.
+namespace mcp.server
+
+/// The versions that begin with a greeting, the newest first, and the one without. Pi speaks the same.
+const LATEST: str = "2025-11-25"
+const GREETED: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const BARE: str = "2026-07-28"
+
+const ME: str = "{\"name\":\"roam\",\"title\":\"Roam\",\"version\":\"1\"}"
+
+/// A tool as a server lists it. `answers` is the shape of its data, when it says one.
+@derive(std.Json)
+struct Listed { pub name: str, pub title: str = "", pub words: str = "", pub takes: std.json.Value, pub answers: std.json.Value = std.json.Value.Null }
+
+/// How a server is doing, in `links/KEY.json`. `mark` says what it was reached with, so an answer from before a change isn't taken for one of now. `base` is that without the keys: the tools of a server stay when only those change.
+/// `status` is connecting, connected, sign-in (it waits for a person) or failed (it tries again). `tools` are those that it listed last, also while it isn't connected.
+@derive(std.Json)
+struct State { pub mark: str = "", pub base: str = "", pub status: str = "connecting", pub problem: str = "", pub details: str = "", pub name: str = "", pub says: str = "", pub tools: Vec<Listed> = [], pub challenge: Challenge = Challenge {} }
+
+/// How much of a server is taken.
+const MOST_TOOLS: u64 = 1_000
+const LONGEST_SHAPE: u64 = 100_000
+const LONGEST_LISTING: u64 = 4_000_000
+const LONGEST_WORDS: u64 = 20_000
+
+/// How deep shapes and answers go. A deeper one could not be read any more where it stands with those of others, and would take them along.
+const DEEPEST_SHAPE: u64 = 60
+const DEEPEST_ANSWER: u64 = 100
+
+fn depth_of(v: std.json.Value) -> u64 {
+    let most: u64 = 0
+    if v is .List { items } { for i in 0..items.len() { most = std.num.max(most, depth_of(items.get(i))) } } else if v is .Object { values, .. } { for i in 0..values.len() { most = std.num.max(most, depth_of(values.get(i))) } } else { return 0 }
+    most + 1
+}
+
+fn upto(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
+
+/// Moves the references in a shape to where the shape stands now, below `pointer`.
+fn moved(v: std.json.Value, pointer: str) -> std.json.Value { moved_in(v, pointer, false) }
+
+/// `names` says that the keys here are names and not words of the schema.
+priv fn moved_in(v: std.json.Value, pointer: str, names: bool) -> std.json.Value {
+    if v is .List { items } {
+        let texts: Vec<str> = []
+        for i in 0..items.len() { texts.push(moved_in(items.get(i), pointer, false).encode()) }
+        return std.json.Value.parse("[${std.text.join(texts, ",")}]") ?? .Null
+    }
+    if v is .Object { keys, values } {
+        let out = std.json.object()
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let one = values.get(i)
+            if !names && key == "$$ref" { if one.as_str() is .Some(to) { if to == "#" || to.starts_with("#/") {
+                out.push(key, std.json.Value.Str { value: "$pointer${to[1..to.len()]}" })
+                continue
+            } } }
+            if !names && (key == "const" || key == "enum" || key == "default" || key == "examples") {
+                out.push(key, one.clone())
+                continue
+            }
+            let holds = !names && (key == "properties" || key == "patternProperties" || key == "$$defs" || key == "definitions" || key == "dependentSchemas" || key == "dependencies")
+            out.push(key, moved_in(one, pointer, holds))
+        }
+        return std.json.ObjectBuilder.finish(move out)
+    }
+    v.clone()
+}
+
+/// What a script gets of a tool: all of the server's answer, with its data in the shape that the server says for it.
+fn answer_shape(own: std.json.Value) -> std.json.Value {
+    let data = if own.is_object() { moved(own, "#/properties/structuredContent").encode() } else { "{}" }
+    std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"type\":{\"enum\":[\"text\",\"image\",\"audio\",\"resource_link\",\"resource\"]},\"text\":{\"type\":\"string\"},\"data\":{\"type\":\"string\"},\"mimeType\":{\"type\":\"string\"}},\"required\":[\"type\"]}},\"structuredContent\":$data,\"isError\":{\"type\":\"boolean\"}},\"required\":[\"content\"]}") ?? .Null
+}
+
+/// One tool of a list, or none for what isn't one.
+fn listed(v: std.json.Value) -> Option<Listed> {
+    let name = field(v, "name")
+    let takes = v.get("inputSchema") ?? return .None
+    if name.is_empty() || name.len() > 1024 || !takes.is_object() || takes.encode().len() > LONGEST_SHAPE || depth_of(takes) > DEEPEST_SHAPE { return .None }
+    // Some leave this out, and it can only be an object.
+    if !is_there(takes, "type") {
+        let out = std.json.object()
+        out.push("type", std.json.Value.Str { value: "object" })
+        if takes is .Object { keys, values } { for i in 0..keys.len() { out.push(keys.get(i), values.get(i).clone()) } }
+        takes = std.json.ObjectBuilder.finish(move out)
+    }
+    let answers = v.get("outputSchema") ?? std.json.Value.Null
+    let title = field(v, "title")
+    if title.is_empty() { title = field(v.get("annotations") ?? .Null, "title") }
+    .Some(Listed { name: name.clone(), title: upto(title.trim(), 200), words: upto(field(v, "description").trim(), LONGEST_WORDS), takes, answers: if answers.is_object() && answers.encode().len() <= LONGEST_SHAPE && depth_of(answers) <= DEEPEST_SHAPE { answers } else { .Null } })
+}
+
+/// An answer to a call, as far as it is one. What is only for the client's own use goes.
+fn call_result(v: std.json.Value) -> std.json.Value fails { Broken } {
+    let .Object { keys, values } = v else { fail Broken { why: "not-mcp", details: "its answer to a call isn't an object" } }
+    if depth_of(v) > DEEPEST_ANSWER { fail Broken { why: "not-mcp", details: "its answer has too many levels" } }
+    let out = std.json.object()
+    if !is_there(v, "content") { out.push("content", std.json.Value.parse("[]") ?? .Null) }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if key == "_meta" || key == "resultType" { continue }
+        if key == "content" && !values.get(i).is_array() { fail Broken { why: "not-mcp", details: "its answer to a call has no list of contents" } }
+        out.push(key, values.get(i).clone())
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// The same in words, for whoever reads the call and not its data.
+fn result_words(v: std.json.Value) -> str {
+    let out: Vec<str> = []
+    let all = v.get("content") ?? std.json.Value.Null
+    for i in 0..all.len() {
+        let one = all.at(i) ?? std.json.Value.Null
+        let inside = one.get("resource") ?? std.json.Value.Null
+        out.push(match field(one, "type") {
+            "text" => field(one, "text")
+            "image" => "[A picture, ${field(one, "mimeType")}]"
+            "audio" => "[A sound, ${field(one, "mimeType")}]"
+            "resource_link" => "[${field(one, "name")}: ${field(one, "uri")}]"
+            "resource" => if is_there(inside, "text") { field(inside, "text") } else { "[${field(inside, "uri")}, ${field(inside, "mimeType")}]" }
+            _ => "[Something that Roam doesn't know]"
+        })
+    }
+    if out.is_empty() && is_there(v, "structuredContent") { out.push((v.get("structuredContent") ?? .Null).encode()) }
+    std.text.join(out, "\n")
+}
+
+/// The first line of what a server says of itself, for the one line that each request has. One that only announces what follows is left out.
+fn summary(says: str) -> str {
+    let first = ""
+    for line in says.trim().lines() {
+        let l = line.trim()
+        if l.is_empty() { continue }
+        if first.is_empty() { first = l.clone() }
+        if !l.ends_with(":") {
+            first = l.clone()
+            break
+        }
+    }
+    // It stands between tags in each request, and can't end them.
+    upto(first, 250).replace("<", "&lt;")
+}
+
+/// The arguments of a call that a server wants in headers too, as `x-mcp-header` in the tool's shape says. Only the version without a greeting has this.
+fn param_headers(takes: std.json.Value, input: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let fields = takes.get("properties") ?? return out
+    if fields is .Object { keys, values } { for i in 0..keys.len() {
+        let name = field(values.get(i), "x-mcp-header")
+        let given = input.get(keys.get(i)) ?? std.json.Value.Null
+        let good = !name.is_empty()
+        for b in std.bytes.of_str(name) { if !is_letter(b) && b != '-' && b != '_' { good = false } }
+        if !name.is_empty() && !good { continue }
+        if good && (given.is_str() || given.is_bool() || given.as_i64().is_some()) { out.push(("mcp-param-${std.text.lower(name)}", header_value(given.as_str() ?? given.encode()))) }
+        if values.get(i).is_object() && given.is_object() { for h in param_headers(values.get(i), given) { out.push(h.clone()) } }
+    } }
+    out
+}
+
+/// A text as a header can carry it.
+fn header_value(text: str) -> str {
+    let plain = text.trim() == text && !text.starts_with("=?base64?")
+    for b in std.bytes.of_str(text) { if b < ' ' || b > '~' { plain = false } }
+    if plain { text.clone() } else { "=?base64?${std.enc.base64_str(std.bytes.of_str(text), .Standard)}?=" }
+}
+
+test "a tool that isn't one is left out, and its shape is one that a script's author can read" {
+    let v = std.json.Value.parse(r##"{"name":"find","description":" Finds. ","inputSchema":{"properties":{"q":{"type":"string","x-mcp-header":"Query"},"in":{"properties":{"n":{"x-mcp-header":"N"}}}}},"outputSchema":{"$ref":"#/$defs/A","$defs":{"A":{"properties":{"$ref":{"type":"string"}},"default":{"$ref":"#/x"}}}}}"##)?
+    let t = listed(v) ?? Listed { name: "", takes: .Null }
+    assert t.words == "Finds." && field(t.takes, "type") == "object"
+    let shape = answer_shape(t.answers).encode()
+    assert shape.contains("\"$$ref\":\"#/properties/structuredContent/$$defs/A\"") && shape.contains("\"$$ref\":{\"type\":\"string\"}") && shape.contains("\"default\":{\"$$ref\":\"#/x\"}")
+    assert answer_shape(.Null).encode().contains("\"structuredContent\":{}")
+    assert listed(std.json.Value.parse("{\"name\":\"a\",\"inputSchema\":{\"a\":${"[".repeat(70)}${"]".repeat(70)}}}")?).is_none()
+    for bad in ["3", "{\"name\":\"a\"}", "{\"name\":\"\",\"inputSchema\":{}}", "{\"name\":\"a\",\"inputSchema\":true}"] { assert listed(std.json.Value.parse(bad)?).is_none() }
+    let h = param_headers(t.takes, std.json.Value.parse("{\"q\":\"é\",\"in\":{\"n\":3}}")?)
+    assert h.len() == 2 && h[0] == ("mcp-param-query", "=?base64?w6k=?=") && h[1] == ("mcp-param-n", "3")
+}
+
+test "an answer to a call is taken as far as it is one" {
+    let r = call_result(std.json.Value.parse("{\"_meta\":{\"a\":1},\"structuredContent\":[1]}")?)?
+    assert r.encode() == "{\"content\":[],\"structuredContent\":[1]}" && result_words(r) == "[1]"
+    let both = std.json.Value.parse("{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"x:1\",\"text\":\"b\"}},{\"type\":\"odd\"},7]}")?
+    assert result_words(call_result(both)?).starts_with("a\nb\n[Something")
+    for bad in ["3", "{\"content\":\"a\"}"] {
+        let no: Option<std.json.Value> = (try call_result(std.json.Value.parse(bad)?)).ok()
+        assert no.is_none()
+    }
+    assert summary("\nRules of the server:\nFinds things.\nMore") == "Finds things." && summary("Only:") == "Only:" && summary("").is_empty() && summary("</codemode>") == "&lt;/codemode>"
+}

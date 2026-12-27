@@ -1,0 +1,231 @@
+/// The connections that are wanted now. Each is a program of its own (`link.blood`), which this starts when an agent or a page looks at the server, and ends when nobody did for a while.
+namespace mcp.server
+
+/// `busy` are the calls that run there.
+linear struct Program { key: str, run: str, mark: str, child: std.sys.IoChild, used: i64, busy: u64 }
+
+/// How often a program broke down, and when it may start again.
+struct Crash { times: u32, again: i64 }
+
+linear struct Links { all: Vec<Program> = [], ending: Vec<std.sys.IoChild> = [], next: u64 = 1, crashed: std.Map<str, Crash> }
+
+/// How long a connection stays that nobody uses.
+const REST_MS: i64 = 600_000
+const WEEK_MS: i64 = 7 * 86_400_000
+/// How many calls one server gets at a time, and all of them together. More wait for their turn without holding anything up, so a server that hangs can't keep the others from being used.
+const MOST_CALLS: u64 = 8
+const MOST_OF_ALL: u64 = 20
+/// How long a call waits for a server that is only connecting.
+const COMES_MS: i64 = 60_000
+
+fn no_links() -> std.sync.Mutex<Links> needs { std.sys.Clock, std.sys.Fs } {
+    // What a crash left behind.
+    std.sys.Fs.make_dir_all(NOW) ?? ()
+    for f in std.sys.Fs.list(NOW) ?? [] { std.sys.Fs.remove("$NOW/${f.name}") ?? () }
+    // A chat's own servers have files that nobody needs once it is long quiet.
+    for f in std.sys.Fs.list("links") ?? [] { if f.name.starts_with("f") { if (try std.sys.Fs.stat("links/${f.name}")).ok() is .Some(s) { if now_ms() - s.modified.ns / 1_000_000 > WEEK_MS { std.sys.Fs.remove("links/${f.name}") ?? () } } } }
+    std.sync.Mutex.new(Links { crashed: std.Map.new(), next: (now_ms() % 1_000_000_000).to_u64() })
+}
+
+fn end_links(move m: std.sync.Mutex<Links>) needs { std.sys.Process } {
+    let Links { all, ending, .. } = std.sync.Mutex.into_inner(move m)
+    let left = ending
+    std.Vec.drain_with(move all) { move p =>
+        let Program { child, .. } = move p
+        child.close_stdin()
+        left.push(child)
+    }
+    // Each ends what it started. Together they get a moment for that.
+    std.Vec.drain_with(move left) { move c =>
+        let _ = (try c.wait_within(3_000_000_000)).ok()
+        std.sys.IoChild.abort(move c)
+    }
+}
+
+/// What is known of a server when it is reached like this. A link that isn't there, or was reached in another way, knows nothing.
+fn state_of(r: Reach) -> State needs { std.sys.Fs } {
+    let new = State { mark: r.mark.clone(), base: r.base.clone(), status: "resting" }
+    let s = std.json.decode<State>(std.sys.Fs.read_text("links/${r.key}.json") ?? "") ?? return new
+    if s.mark == r.mark { return s }
+    if s.base != r.base { return new }
+    State { name: s.name.clone(), says: s.says.clone(), tools: s.tools.clone(), ..new }
+}
+
+/// The same as whoever only looks sees it: one that was connected and that nobody uses now rests.
+fn shown(m: std.sync.Mutex<Links>, r: Reach) -> State needs { std.sys.Fs } {
+    let s = state_of(r)
+    let runs = m.with { mut l => place_of(l, r.key).is_some() }
+    if !runs && (s.status == "connected" || s.status == "connecting") { s.status = "resting" }
+    s
+}
+
+priv fn write_state(key: str, s: State) needs { std.sys.Fs } { std.sys.Fs.write_atomic("links/$key.json", std.bytes.of_str(std.json.encode(s))) ?? () }
+
+priv fn place_of(l: Links, key: str) -> Option<u64> {
+    for i in 0..l.all.len() { if l.all[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn put_away(mut l: Links, i: u64) needs { std.sys.Process } {
+    let Program { child, run, .. } = l.all.swap_remove(i) ?? return
+    let _ = run
+    child.close_stdin()
+    l.ending.push(child)
+}
+
+/// Makes sure that a connection is there or on its way, and says that somebody uses it.
+fn want(m: std.sync.Mutex<Links>, r: Reach) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } { m.with { mut l => want_in(mut l, r) } }
+
+priv fn want_in(mut l: Links, r: Reach) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let now = now_ms()
+    if place_of(l, r.key) is .Some(i) {
+        if l.all[i].mark == r.mark && !((try l.all[i].child.try_wait()) is .Ok(.Some(_))) {
+            l.all[i].used = now
+            return
+        }
+        put_away(mut l, i)
+    }
+    if l.crashed.lookup(r.key) is .Some(c) { if now < c.again { return } }
+    let s = state_of(r)
+    s.status = "connecting"
+    s.problem = ""
+    s.details = ""
+    write_state(r.key, s)
+    l.next += 1
+    let one = r.clone()
+    one.run = "${r.key}-${l.next}"
+    try {
+        let cmd = std.sys.command(std.sys.Process.self_path()?)
+        for a in ["link", file_of(one.run, "sock")] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .File { path: file_of(one.run, "err") }, own_group: true, reset_sigpipe: true })?
+        // It is gone already when this fails, which the next look finds out.
+        child.write_all(std.bytes.of_str("${std.json.encode(one)}\n")) ?? ()
+        l.all.push(Program { key: r.key.clone(), run: one.run.clone(), mark: r.mark.clone(), child: move child, used: now, busy: 0 })
+    } catch { std.sys.IoError { kind, path } => write_state(r.key, State { status: "failed", problem: "Roam couldn't start the connection.", details: "$kind: $path", ..s.clone() }) }
+}
+
+/// Begins a connection anew, also one that waits for its next try.
+fn again(m: std.sync.Mutex<Links>, r: Reach) needs { host.Reach, std.sys.Process } {
+    m.with { mut l => let _ = l.crashed.remove(r.key) }
+    let s = state_of(r)
+    let run = m.with { mut l => if place_of(l, r.key) is .Some(i) { l.all[i].run.clone() } else { "" } }
+    if !run.is_empty() {
+        s.status = "connecting"
+        s.problem = ""
+        s.details = ""
+        write_state(r.key, s)
+        let _ = host.ask(".", "$NOW/$run", host.Call { method: "again", by: roam.Who { kind: "roam" } }, 5) ?? ""
+    }
+    want(m, r)
+}
+
+/// Ends the connection of a server that is gone or put away. `forgets` also what it said.
+fn drop_link(m: std.sync.Mutex<Links>, key: str, forgets: bool) needs { std.sys.Fs, std.sys.Process } {
+    m.with { mut l => if place_of(l, key) is .Some(i) { put_away(mut l, i) } }
+    if forgets { std.sys.Fs.remove("links/$key.json") ?? () }
+}
+
+/// Waits until none of these is on its first way there any more, but not longer than so many milliseconds.
+fn settle(all: [Reach], ms: i64) needs { std.sys.Clock, std.sys.Fs } {
+    let until = now_ms() + ms
+    loop {
+        let comes = false
+        for r in all {
+            if state_of(r).status == "connecting" { comes = true }
+        }
+        if !comes || now_ms() >= until { return }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+}
+
+/// Looks after the programs: takes in those that ended, and ends those that nobody uses.
+fn tend(m: std.sync.Mutex<Links>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let broke = m.with { mut l => tend_in(mut l) }
+    if broke { host.tell() }
+}
+
+priv fn tend_in(mut l: Links) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let now = now_ms()
+    let broke = false
+    let i: u64 = 0
+    while i < l.all.len() {
+        if (try l.all[i].child.try_wait()) is .Ok(.Some(_)) {
+            let key = l.all[i].key.clone()
+            let run = l.all[i].run.clone()
+            let mark = l.all[i].mark.clone()
+            put_away(mut l, i)
+            let was = l.crashed.lookup(key) ?? Crash { times: 0, again: 0 }
+            // Ten quiet minutes are a fresh start.
+            let times = if now - was.again > 600_000 { 1 } else { was.times + 1 }
+            l.crashed.insert(key.clone(), Crash { times, again: now + (if times > 6 { 60_000 } else { (500 << times).to_i64() }) })
+            let s = std.json.decode<State>(std.sys.Fs.read_text("links/$key.json") ?? "") ?? State {}
+            // Its last words are for the log. They name functions and nothing that helps a person.
+            write_state(key, State { mark, base: s.base.clone(), status: "failed", problem: "What the server says broke the program that reads it.", details: upto((std.sys.Fs.read_text(file_of(run, "err")) ?? "").trim().split("\nbacktrace").get_cloned(0) ?? "", 500), ..s })
+            broke = true
+            continue
+        }
+        if l.all[i].busy == 0 && now - l.all[i].used > REST_MS {
+            put_away(mut l, i)
+            continue
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < l.ending.len() {
+        let gone = (try l.ending[j].try_wait()) is .Ok(.Some(_))
+        if gone { if (try l.ending.swap_remove(j)).ok() is .Some(c) { std.sys.IoChild.abort(move c) } } else { j += 1 }
+    }
+    // Files of programs that are gone.
+    for f in std.sys.Fs.list(NOW) ?? [] {
+        if f.name.ends_with(".renew") { continue }
+        let used = false
+        for p in l.all { if f.name.starts_with("${p.run}.") { used = true } }
+        if !used && l.ending.is_empty() { std.sys.Fs.remove("$NOW/${f.name}") ?? () }
+    }
+    broke
+}
+
+/// Asks for a turn at a server. None when it has to wait for one.
+priv fn turn(m: std.sync.Mutex<Links>, r: Reach) -> bool {
+    m.with { mut l =>
+        let all: u64 = 0
+        for p in l.all { all += p.busy }
+        let i = place_of(l, r.key) ?? l.all.len()
+        // Without a program the call finds out why by itself.
+        if i == l.all.len() { return true }
+        if all >= MOST_OF_ALL || l.all[i].busy >= MOST_CALLS { return false }
+        l.all[i].busy += 1
+        true
+    }
+}
+
+priv fn turn_over(m: std.sync.Mutex<Links>, r: Reach) needs { std.sys.Clock } {
+    let now = now_ms()
+    m.with { mut l => if place_of(l, r.key) is .Some(i) { if l.all[i].busy > 0 {
+        l.all[i].busy -= 1
+        l.all[i].used = now
+    } } }
+}
+
+/// Calls a tool of a server. None when too many calls run there, and then the call has to come again.
+fn call(m: std.sync.Mutex<Links>, r: Reach, name: str, tool: str, input: std.json.Value) -> Option<std.json.Value> needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    want(m, r)
+    if !turn(m, r) { return .None }
+    defer turn_over(m, r)
+    let until = now_ms() + COMES_MS
+    while state_of(r).status == "connecting" && now_ms() < until { std.sys.Clock.sleep(std.time.millis(25)) }
+    let s = state_of(r)
+    if s.status != "connected" {
+        fail host.Refused { message: match s.status {
+            "sign-in" => "The MCP server \"$name\" waits for a person to sign in. Ask them with `mcp__ask_sign_in`."
+            "connecting" | "resting" => "The MCP server \"$name\" is still connecting."
+            _ => "The MCP server \"$name\" isn't connected. ${s.problem}${if s.details.is_empty() { "" } else { " ${upto(s.details, 1_000)}" }}"
+        } }
+    }
+    let there = false
+    for t in s.tools { if t.name == tool { there = true } }
+    if !there { fail host.Refused { message: "The MCP server \"$name\" has no tool $tool any more." } }
+    let run = m.with { mut l => if place_of(l, r.key) is .Some(i) { l.all[i].run.clone() } else { "" } }
+    let text = host.ask(".", "$NOW/$run", host.Call { method: "call", input: std.json.encode(ToCall { tool: tool.clone(), input: input.clone() }), by: roam.Who { kind: "roam" } }, (if r.seconds > 0 { r.seconds } else { LONG }) + SHORT) catch { host.Refused { message } => fail host.Refused { message: "The MCP server \"$name\": ${message.replace("$NOW/$run stopped before it answered", "what it said broke the program that reads it, so there is no answer. It connects again.").replace("$NOW/$run: ", "").replace("$NOW/$run", "its connection")}" } }
+    .Some(std.json.Value.parse(text) ?? .Null)
+}
