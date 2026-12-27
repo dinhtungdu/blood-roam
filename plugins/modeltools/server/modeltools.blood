@@ -125,16 +125,23 @@ priv fn args<T: std.Json>(input: str) -> T fails { host.Refused } {
     std.json.decode<T>(input) catch { std.json.Bad { .. } => fail host.Refused { message: "an argument is missing or has the wrong type" } }
 }
 
+/// What is sent to the provider, one file for each call, because several run at the same time.
+fn body_file(c: host.Call) -> str { "${host.conversation_dir("../..", c.conversation)}/media-${c.call.replace("/", "-")}.json" }
+
 priv fn classify(c: host.Call, a: ClassifyArgs) -> roam.ToolAnswer needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused, std.sys.IoError } {
     let (m, access) = asked_model(c, a.provider, a.model, "classifier", a.images.len())?
-    let got = ai.classify(m, ai.Judging { state: std.json.encode(a.state), questions: std.json.encode(a.questions), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, "${host.conversation_dir("../..", c.conversation)}/media.json")?
+    let body = body_file(c)
+    defer std.sys.Fs.remove(body) ?? ()
+    let got = ai.classify(m, ai.Judging { state: std.json.encode(a.state), questions: std.json.encode(a.questions), images: pictures(c.cwd, a.images)?, session: c.session.clone() }, access, body)?
     roam.ToolAnswer { text: if got.error.is_empty() { got.answers.clone() } else { got.error.clone() }, data: if got.error.is_empty() { std.json.Value.parse(got.answers) ?? .Null } else { .Null }, failed: !got.error.is_empty(), usage: roam.json(got.usage) }
 }
 
 priv fn generate(c: host.Call, a: DrawArgs) -> roam.ToolAnswer needs { host.Reach, std.sys.Env, std.sys.Process, std.sys.Random } fails { host.Refused, std.sys.IoError } {
     if a.prompt.trim().is_empty() { fail host.Refused { message: "the prompt is empty" } }
     let (m, access) = asked_model(c, a.provider, a.model, "image", a.images.len())?
-    let got = ai.draw(m, ai.Drawing { prompt: a.prompt.clone(), images: pictures(c.cwd, a.images)?, aspect: a.aspect_ratio.clone(), size: a.size.clone(), session: c.session.clone() }, access, "${host.conversation_dir("../..", c.conversation)}/media.json")?
+    let body = body_file(c)
+    defer std.sys.Fs.remove(body) ?? ()
+    let got = ai.draw(m, ai.Drawing { prompt: a.prompt.clone(), images: pictures(c.cwd, a.images)?, aspect: a.aspect_ratio.clone(), size: a.size.clone(), session: c.session.clone() }, access, body)?
     let out = roam.ToolAnswer { text: got.error.clone(), failed: !got.error.is_empty(), usage: roam.json(got.usage) }
     if out.failed { return out }
     let made = MadePictures { images: [], text: "" }

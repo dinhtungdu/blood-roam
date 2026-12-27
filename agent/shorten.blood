@@ -37,6 +37,7 @@ priv fn tokens_of(e: Event) -> u64 {
     if !e.of.is_empty() || !is_input(e) && e.kind != "given" && e.kind != "assistant" && e.kind != "result" { return 0 }
     let bytes = e.text.len()
     for b in e.blocks { bytes += b.text.len() + b.input.len() + b.name.len() }
+    for p in e.pieces { bytes += p.text.len() + (if p.image.is_empty() { 0 } else { 4800 }) }
     if e.tool == "read" || e.tool == codemode.NAME { bytes += e.images.len() * 4800 }
     bytes / 4
 }

@@ -1,12 +1,36 @@
-/// The box to write in. What is written there is this part's state, one for each conversation.
+/// The box to write in. What is written there is this part's state, one for each conversation, with the files that go along and what the text names.
 ///
 /// On a phone it rests as a small pill at the chat's foot while it is empty, and is the whole box while someone writes or something is written. It is the
 /// same field either way, so an iPhone brings its keyboard for it.
 namespace composer.page
 
 /// `open` says that someone is at it, and `phone` that they came by the keyboard button, which only a phone has: then Back puts it down.
+/// `before` is what stands before the cursor, and `cursor` where it goes when a name was put in, 0 when it stays. `mentions` are the names that were picked.
+/// `waits` says that Send was pressed while a file was still on its way, and how: "now" or "later". `sending` is what was sent, until the server has it.
 @derive(std.Json)
-struct Draft { pub text: str = "", pub sending: str = "", pub problem: str = "", pub open: bool = false, pub phone: bool = false }
+struct Draft {
+    pub text: str = ""
+    pub files: Vec<File> = []
+    pub mentions: Vec<roam.Mention> = []
+    pub before: str = ""
+    pub cursor: u64 = 0
+    pub waits: str = ""
+    pub sending: Option<Sent> = Option.None
+    pub problem: str = ""
+    pub open: bool = false
+    pub phone: bool = false
+}
+
+/// A file that goes with the message. `file` is what the server calls it, once it is there. `state` is sending, sent or failed. `old` was in a message before.
+@derive(std.Json)
+struct File { pub key: str, pub name: str, pub size: u64 = 0, pub state: str = "sent", pub sent: u64 = 0, pub file: str = "", pub picture: bool = false, pub why: str = "", pub old: bool = false }
+
+@derive(std.Json)
+struct Sent { pub text: str, pub files: Vec<File> = [], pub mentions: Vec<roam.Mention> = [] }
+
+/// A message that comes back into the box.
+@derive(std.Json)
+struct Back { pub text: str = "", pub files: Vec<str> = [], pub mentions: Vec<roam.Mention> = [] }
 
 /// What Home gives for a session that isn't there yet: where it will be. The first message makes it.
 @derive(std.Json)
@@ -35,31 +59,98 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let below = "<div class=\"below${if (roam.data<Settings>(a, "chat@1/settings") ?? Settings {}).line || start.is_some() { " wanted" } else { "" }}\">${roam.slot("composer.below", "", "null")}</div>"
     if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>$below" } }
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
-    let empty = d.text.trim().is_empty()
+    let empty = d.empty()
     let rests = start.is_none() && empty && !d.open
     let stop = if s.busy { "<button type=\"button\" class=\"quiet sign stop\" on-click=\"stop\" runs=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP)}</button>" } else { "" }
     let write = if rests { "<button type=\"button\" class=\"quiet sign write\" on-click=\"write\" focuses=\"message\" aria-label=\"Write a message\">${roam.icon(roam.icons.KEYBOARD)}</button>" } else { "" }
     // A helper is called by its name.
     let to = "Message Pi…"
     for c in s.others { if c.id == s.conversation && !c.name.is_empty() { to = if c.archived > 0 { "Sending restores this subagent" } else { "Message ${c.name}…" } } }
+    let typing = Typing { text: d.text.clone(), word: word(d.before).clone() }
+    if start is .Some(at) {
+        typing.at = at.at.clone()
+        typing.cwd = at.cwd.clone()
+        typing.on = at.on.clone()
+    }
+    let send = if !d.waits.is_empty() { "Sending the files" } else if s.busy { "Send. Hold to send it once the work is done" } else { "Send" }
     roam.Answer { html: """
-$problem<form class="composer${if rests { " rests" } else if d.phone { " opened" } else { "" }}" on-submit="send" on-leave="left"${if rests { " at-rest" } else { "" }}${if d.open && d.phone { " on-back=\"close\"" } else { "" }}>
-${roam.slot("composer.menu", "", roam.json(Typed { text: d.text.clone() }).encode())}
-<textarea id="message" name="text" rows="1" placeholder="${roam.safe(to)}" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" on-focus="focus" enter-sends${if start.is_some() { " autofocus" } else { "" }}></textarea>
-<div class="acts">${roam.slot("composer.controls", "", "null")}$stop$write<button class="primary sign send" aria-label="Send" keep-focus${if empty { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
+$problem<form class="composer${if rests { " rests" } else if d.phone { " opened" } else { "" }}" on-submit="send" on-leave="left" takes-files="file"${if rests { " at-rest" } else { "" }}${if d.open && d.phone { " on-back=\"close\"" } else { "" }}>
+${roam.slot("composer.menu", "", roam.json(typing).encode())}${files(d, s)}
+<textarea id="message" name="text" rows="1" placeholder="${roam.safe(to)}" aria-label="Message" value="${roam.safe(d.text)}"${if d.cursor == 0 { "" } else { " cursor=\"${d.cursor}\"" }} on-input="typed" on-focus="focus" enter-sends${if start.is_some() { " autofocus" } else { "" }}></textarea>
+<div class="acts"><label class="button quiet sign add" key="add" title="Attach files" keep-focus>${roam.icon(roam.icons.ADD)}<input type="file" multiple aria-label="Attach files"></label>${roam.slot("composer.controls", "", "null")}$stop$write<button class="primary sign send" aria-label="$send"${if s.busy { " title=\"Hold to send it once the work is done\" on-hold=\"later\"" } else { "" }} keep-focus${if empty || !d.waits.is_empty() { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
 </form>$below
 """.trim() }
 }
 
+fn Draft.empty(d: Draft) -> bool { d.text.trim().is_empty() && d.files.is_empty() }
+
+/// What stands before the cursor from the last space on.
+fn word(before: str) -> str {
+    let b = std.bytes.of_str(before)
+    let from = b.len()
+    while from > 0 && !std.bytes.is_space(b[from - 1]) { from -= 1 }
+    before[from..before.len()].clone()
+}
+
+/// The files over the field: a picture as a picture, anything else by its name.
+fn files(d: Draft, s: roam.Session) -> str {
+    if d.files.is_empty() { return "" }
+    let out = "<div class=\"attached\">"
+    for f in d.files {
+        let name = roam.safe(f.name)
+        let at = if f.old { "/api/sessions/${roam.safe(s.id)}/files${roam.address("/${f.file}")}" } else { "/api/uploads${roam.address("/${f.file}")}" }
+        let failed = f.state == "failed"
+        let going = f.state == "sending"
+        let shown = if f.picture && f.state == "sent" { "<img src=\"$at\" alt=\"$name\">" } else {
+            let more = if failed { "<small class=\"bad\">${roam.safe(f.why)}</small>" } else if going { "<small>${f.sent}%</small>" } else if f.size == 0 { "" } else { "<small>${size(f.size)}</small>" }
+            "<span class=\"file\">${roam.icon(if f.picture || is_picture(f.name) { roam.icons.IMAGE } else { roam.icons.DRAFT })}<span class=\"name\">$name</span>$more</span>"
+        }
+        out.push("<div class=\"one${if failed { " failed-one" } else { "" }}\" key=\"${roam.safe(f.key)}\">$shown<button type=\"button\" class=\"quiet sign drop\" keep-focus on-click=\"drop\" data-value=\"${roam.safe(f.key)}\" aria-label=\"Remove $name\">${roam.icon(roam.icons.CLOSE)}</button></div>")
+    }
+    "$out</div>"
+}
+
+fn size(n: u64) -> str { if n < 1_000 { "$n B" } else if n < 1_000_000 { "${n / 1_000} KB" } else { "${n / 1_000_000}.${n / 100_000 % 10} MB" } }
+
+fn is_picture(name: str) -> bool {
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"] { if std.text.lower(name).ends_with(end) { return true } }
+    false
+}
+
 fn happened(h: roam.Happened, s: roam.Session, start: Option<Start>, move d: Draft) -> roam.Answer {
     match h.name {
-        // Another part, such as a list of names, can have a new text for it.
-        "typed" | "put" => {
+        "typed" => {
             d.text = h.value.clone()
+            d.before = h.fields.lookup("before") ?? h.value.clone()
+            d.cursor = 0
             d.problem = ""
-            if h.name == "typed" { d.open = true }
+            d.open = true
         }
-        "quote" => d.text = quoted(d.text, h.value)
+        // Another part, such as a list of saved prompts, can have a new text for it.
+        "put" => {
+            d.text = h.value.clone()
+            d.before = h.value.clone()
+            d.cursor = 0
+            d.problem = ""
+        }
+        "name" => d.put_name(roam.from<roam.Mention>(std.json.Value.parse(h.value) ?? .Null) ?? return roam.Answer {})
+        "quote" => {
+            d.text = quoted(d.text, h.value)
+            d.before = d.text.clone()
+        }
+        "file" => {
+            d.heard(h.fields)
+            // The last one is there, and Send was pressed already.
+            if !d.waits.is_empty() && d.state() != "sending" {
+                if d.state() == "sent" { return send(d, s, start, d.waits == "later") }
+                d.waits = ""
+            }
+        }
+        "drop" => {
+            d.files.retain { f => f.key != h.value }
+            if d.empty() { d.waits = "" }
+        }
+        "back" => d.take_back(roam.from<Back>(std.json.Value.parse(h.value) ?? .Null) ?? return roam.Answer {})
         "write" => {
             d.open = true
             d.phone = true
@@ -69,26 +160,122 @@ fn happened(h: roam.Happened, s: roam.Session, start: Option<Start>, move d: Dra
         "left" | "close" => {
             d.open = false
             d.phone = false
+            d.before = ""
         }
         "stop" => return roam.Answer { calls: [roam.Call { to: "roam/stop", args: roam.json(Stop { conversation: s.conversation.clone() }) }] }
         "sent" => {
             // What they wrote comes back when it wasn't sent.
-            if h.ok { return roam.Answer {} }
-            if d.text.is_empty() { d.text = d.sending.clone() }
-            d.problem = h.value.clone()
+            if !h.ok { if d.sending is .Some(was) {
+                if d.empty() {
+                    d.text = was.text.clone()
+                    d.files = was.files.clone()
+                    d.mentions = was.mentions.clone()
+                }
+                d.problem = h.value.clone()
+            } }
+            d.sending = .None
         }
         _ => {
-            if d.text.trim().is_empty() { return roam.Answer {} }
-            let text = d.text.clone()
-            let out = roam.state(Draft { sending: text.clone(), open: d.open, phone: d.phone })
-            out.calls = [match start {
-                .Some(at) => roam.Call { to: "roam/new", args: roam.json(First { text, at: at.at.clone(), cwd: at.cwd.clone(), on: at.on.clone() }), then: "sent" }
-                .None => roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text }), then: "sent" }
-            }]
-            return out
+            if d.empty() { return roam.Answer {} }
+            let later = h.name == "later" || h.fields.contains("later")
+            if d.state() == "sent" { return send(d, s, start, later) }
+            // One that failed has to go first, so nobody thinks that it was sent.
+            if d.state() == "failed" { d.problem = "a file is missing. Remove it, or attach it again." } else { d.waits = if later { "later" } else { "now" } }
         }
     }
     roam.state(d)
+}
+
+/// How the files stand together: failed when one did, and else sending while one is on its way.
+fn Draft.state(d: Draft) -> str {
+    let out = "sent"
+    for f in d.files {
+        if f.state == "failed" { return "failed" }
+        if f.state == "sending" { out = "sending" }
+    }
+    out
+}
+
+/// What the page says of a file.
+fn Draft.heard(mut d: Draft, f: std.Map<str, str>) {
+    let key = f.lookup("key") ?? return
+    let state = f.lookup("state") ?? ""
+    let one = File { key: key.clone(), name: f.lookup("name") ?? "", size: std.num.parse_u64(f.lookup("size") ?? "") ?? 0, state: state.clone(), sent: std.num.parse_u64(f.lookup("sent") ?? "") ?? 0, file: f.lookup("file") ?? "", picture: !(f.lookup("picture") ?? "").is_empty(), why: f.lookup("why") ?? "" }
+    for old in mut d.files { if old.key == key {
+        old = one.clone()
+        return
+    } }
+    // One that was removed on its way stays out.
+    if state == "sending" && one.sent == 0 {
+        d.files.push(one)
+        d.problem = ""
+        d.open = true
+    }
+}
+
+/// Puts a name in place of the word before the cursor.
+fn Draft.put_name(mut d: Draft, m: roam.Mention) {
+    let old = word(d.before)
+    if !d.text.starts_with(d.before) || !old.starts_with("@") { return }
+    let head = "${d.before[0..d.before.len() - old.len()]}@${m.label}"
+    let rest = d.text[d.before.len()..d.text.len()].clone()
+    // A folder can go on, and after anything else comes the next word.
+    if !m.label.ends_with("/") && !rest.starts_with(" ") { head.push(" ") }
+    d.text = "$head$rest"
+    d.before = if m.label.ends_with("/") { "" } else { head.clone() }
+    d.cursor = units(head)
+    if !m.kind.is_empty() { d.mentions.push(m.clone()) }
+}
+
+/// How long the browser thinks a text is.
+fn units(text: str) -> u64 {
+    let out: u64 = 0
+    for c in text.chars() { out += if c >= 0x10000 { 2 } else { 1 } }
+    out
+}
+
+/// What was taken back stands before what was written meanwhile.
+fn Draft.take_back(mut d: Draft, b: Back) {
+    let text = b.text.clone()
+    if !d.text.trim().is_empty() { text = if text.trim().is_empty() { d.text.clone() } else { "$text\n\n${d.text}" } }
+    d.text = text
+    d.before = ""
+    for f in b.files { d.files.push(File { key: f.clone(), name: named(f), file: f.clone(), picture: is_picture(f), old: true }) }
+    for m in b.mentions { d.mentions.push(m.clone()) }
+    d.open = true
+}
+
+/// The name of a file as people know it, without the letters that the server put before it.
+fn named(file: str) -> str { let at = file.find("-") ?? return file.clone(); file[at + 1..file.len()].clone() }
+
+/// The names that still stand in the text, in the order in which they do.
+fn Draft.named(d: Draft) -> Vec<roam.Mention> {
+    let found: Vec<(u64, roam.Mention)> = []
+    let had: Vec<str> = []
+    for m in d.mentions {
+        let at = d.text.find("@${m.label}") ?? continue
+        let key = std.json.encode(m)
+        if had.contains(key) { continue }
+        had.push(key)
+        found.push((at, m.clone()))
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    let out: Vec<roam.Mention> = []
+    for f in found { out.push(f.1.clone()) }
+    out
+}
+
+fn send(d: Draft, s: roam.Session, start: Option<Start>, later: bool) -> roam.Answer {
+    let text = d.text.clone()
+    let mentions = d.named()
+    let files: Vec<str> = []
+    for f in d.files { files.push(f.file.clone()) }
+    let out = roam.state(Draft { sending: .Some(Sent { text: text.clone(), files: d.files.clone(), mentions: mentions.clone() }), open: d.open, phone: d.phone })
+    out.calls = [match start {
+        .Some(at) => roam.Call { to: "roam/new", args: roam.json(First { text, files, mentions, at: at.at.clone(), cwd: at.cwd.clone(), on: at.on.clone() }), then: "sent" }
+        .None => roam.Call { to: "roam/say", args: roam.json(Say { conversation: s.conversation.clone(), text, files, mentions, later }), then: "sent" }
+    }]
+    out
 }
 
 /// An answer as a quote, after what is written already, with room for the person's own words under it.
@@ -101,20 +288,53 @@ fn quoted(before: str, text: str) -> str {
 
 /// What the parts in `composer.menu` get.
 @derive(std.Json)
-struct Typed { pub text: str }
+struct Typing { pub text: str, pub word: str = "", pub at: str = "", pub cwd: str = "", pub on: str = "" }
 
 @derive(std.Json)
 struct Stop { pub conversation: str }
 
 @derive(std.Json)
-struct Say { pub conversation: str, pub text: str }
+struct Say { pub conversation: str, pub text: str, pub files: Vec<str>, pub mentions: Vec<roam.Mention>, pub later: bool }
 
 @derive(std.Json)
-struct First { pub text: str, pub at: str, pub cwd: str, pub on: str }
+struct First { pub text: str, pub files: Vec<str>, pub mentions: Vec<roam.Mention>, pub at: str, pub cwd: str, pub on: str }
 
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
 
 test "a quote comes after what was written" {
     assert quoted("", "one\n\ntwo") == "> one\n> \n> two\n\n" && quoted("mine\n", "x") == "mine\n\n> x\n\n"
+}
+
+test "a picked name goes where the cursor is, and goes along only while it stands there" {
+    let d = Draft { text: "é 😀 @re and more", before: "é 😀 @re" }
+    d.put_name(roam.Mention { kind: "files/file", label: "src/read me.md" })
+    assert d.text == "é 😀 @src/read me.md and more" && d.cursor == 20 && d.named().len() == 1
+    d.text = "@x @src/read me.md"
+    d.mentions.push(roam.Mention { kind: "a/b", label: "x" })
+    d.mentions.push(roam.Mention { kind: "a/b", label: "gone" })
+    assert d.named().len() == 2 && d.named()[0].label == "x"
+    let f = Draft { text: "@sr", before: "@sr" }
+    f.put_name(roam.Mention { kind: "files/file", label: "src/" })
+    assert f.text == "@src/" && word("a\n@b") == "@b"
+}
+
+test "a message with a file on its way waits for it, and one that failed doesn't go" {
+    let s = roam.Session { id: "1", title: "", conversation: "1.1", role: "editor" }
+    let d = Draft { text: "look" }
+    d.heard(fields("sending", ""))
+    let waits = drafted(happened(roam.Happened { name: "send" }, s, .None, d.clone()))
+    assert waits.waits == "now" && waits.text == "look"
+    let went = happened(roam.Happened { name: "file", fields: fields("sent", "ab-a.png") }, s, .None, waits.clone())
+    assert went.calls.len() == 1 && went.calls[0].args.encode().contains("\"files\":[\"ab-a.png\"]") && drafted(went).empty()
+    let failed = happened(roam.Happened { name: "file", fields: fields("failed", "") }, s, .None, waits)
+    assert failed.calls.is_empty() && happened(roam.Happened { name: "send" }, s, .None, drafted(failed)).calls.is_empty()
+}
+
+priv fn drafted(a: roam.Answer) -> Draft { roam.from<Draft>(a.state ?? .Null) ?? Draft {} }
+
+priv fn fields(state: str, file: str) -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for p in [("key", "7"), ("name", "a.png"), ("size", "5"), ("sent", "0"), ("state", state.clone()), ("file", file.clone())] { out.insert(p.0.clone(), p.1.clone()) }
+    out
 }

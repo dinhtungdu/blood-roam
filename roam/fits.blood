@@ -1,0 +1,48 @@
+/// How well a name fits what someone typed, on one scale for all lists, as in Pi: 100 the same, 80 it begins so, 60 its words do, 50 it has it somewhere,
+/// 1 to 20 it has the letters in their order, and 0 not at all. With nothing typed everything is 1. Something with a slash fits only paths.
+namespace roam
+
+priv fn letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b >= 128 }
+
+/// Both have to be in small letters. A list of thousands does that once.
+pub fn fits_lower(typed: str, name: str) -> u64 {
+    if typed.is_empty() { return 1 }
+    if typed.contains("/") && !name.contains("/") { return 0 }
+    if name == typed { return 100 }
+    if name.starts_with(typed) { return 80 }
+    let n = std.bytes.of_str(name)
+    let from: u64 = 0
+    let anywhere = false
+    while from < name.len() {
+        let at = name.find_from(typed, from) ?? break
+        if !letter(n[at - 1]) { return 60 }
+        anywhere = true
+        from = at + 1
+        while from < n.len() && n[from] >= 128 && n[from] < 192 { from += 1 }
+    }
+    if anywhere { return 50 }
+    // The letters in their order: 20 when they stand side by side, and less the further they are apart.
+    let t = std.bytes.of_str(typed)
+    let first: u64 = 0
+    let next: u64 = 0
+    let i: u64 = 0
+    while i < n.len() && next < t.len() {
+        if n[i] == t[next] {
+            if next == 0 { first = i }
+            next += 1
+        }
+        i += 1
+    }
+    if next < t.len() { return 0 }
+    let out = 20 * t.len() / (i - first)
+    if out == 0 { 1 } else { out }
+}
+
+pub fn fits(typed: str, name: str) -> u64 { fits_lower(std.text.lower(typed.trim()), std.text.lower(name)) }
+
+test "names fit as in Pi" {
+    let got: Vec<str> = []
+    for name in ["Readme", "readme.md", "The readme", "already", "r-e-a-d-m-e", "other"] { got.push("${fits("readme", name)}") }
+    assert std.text.join(got, " ") == "100 80 60 0 10 0"
+    assert fits("", "x") == 1 && fits("src/", "Anna") == 0 && fits("src/a", "src/app.ts") == 80 && fits("ead", "readme") == 50 && fits("é", "caféé") == 50
+}

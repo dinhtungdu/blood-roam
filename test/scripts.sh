@@ -53,7 +53,7 @@ run 'return await tools.computers__trust({ id: "1" })'; want "$(last)" "there is
 say 'RUN! {"name":"things__list","input":{}}'; rest
 want "$(last)" 'call it from a codemode script, as `await tools.things__list(args)`' "a direct call of a tool that is for scripts"
 run 'return "x".repeat(100000)'
-want "$(last)" "tokens truncated…" "a long output is cut"; file=$(last | sed -n 's/.*\[Full output: \(.*\)\]$/\1/p'); [ "$(wc -c < "$file" | tr -d ' ')" = 100000 ] || { echo "FAIL: the whole output: $file"; exit 1; }
+want "$(last)" "tokens truncated…" "a long output is cut"; file=$(last | sed -n 's/.*\[Full output: \(.*\) (read with offset\/limit)\]$/\1/p'); [ "$(wc -c < "$file" | tr -d ' ')" = 100000 ] || { echo "FAIL: the whole output: $file"; exit 1; }
 run 'const t = (await tools.bash({ command: "head -c 300000 /dev/zero | tr \"\\0\" a" })).output; return t.length'; want "$(last)" $'\n300000' "a script gets more than the model would"
 run 'image("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")'
 want "$(last)" "[Picture saved to $work/data/sessions/$id/images/" "a picture is a file"; [ -e "$(last | sed -n 's/.*saved to \(.*\) (image.*/\1/p')" ] || { echo "FAIL: no picture"; exit 1; }

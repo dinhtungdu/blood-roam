@@ -307,6 +307,51 @@ def levels():
     go(session)
 
 
+def messages():
+    """What goes into a message besides words, and one that waits: files, names, sending after the work, and what a stop gives back."""
+    field = "document.querySelector('#message').value"
+    key = lambda name, code, **more: [browser.send("Input.dispatchKeyEvent", type=t, key=name, windowsVirtualKeyCode=code, **more) for t in ("keyDown", "keyUp")]
+    browser.screen(1280, 800)
+    go(session)
+    folder = os.path.dirname(tempfile.mkdtemp())
+    with open(os.path.join(folder, "wood list.txt"), "w") as f:
+        f.write("oak\n")
+    root = browser.send("DOM.getDocument")["root"]["nodeId"]
+    browser.send("DOM.setFileInputFiles", files=[os.path.join(folder, "wood list.txt")], nodeId=browser.send("DOM.querySelector", nodeId=root, selector=".composer input[type=file]")["nodeId"])
+    until("document.querySelector('.attached .file')?.textContent === 'wood list.txt4 B'", "the file in the box")
+    picture = "(() => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' })); return d })()"
+    browser.run(f"document.querySelector('.log').dispatchEvent(new DragEvent('drop', {{ dataTransfer: {picture}, bubbles: true, cancelable: true }}))")
+    until("document.querySelector('.attached img')?.naturalWidth === 1", "a picture that was dropped on the chat")
+    browser.run("document.querySelector('#message').focus()")
+    browser.write("Read @wood")
+    until("[...document.querySelectorAll('.menu .name')].some((n) => n.textContent === 'wood list.txt')", "the file by its name")
+    browser.run("[...document.querySelectorAll('.menu button')].find((b) => b.textContent.startsWith('wood list.txt')).click()")
+    until(f"{field} === 'Read @wood list.txt '", "the name in the text")
+    key("Enter", 13)
+    until("document.querySelector('.theirs img')?.naturalWidth === 1 && document.querySelector('.sent-files .name')?.textContent === 'wood list.txt' && document.querySelector('.mentioned')?.textContent === '@wood list.txt'", "all of it in the chat")
+    until("!document.querySelector('.stop')", "the end of the turn")
+    # While the agent works.
+    say(session, 'RUN {"name":"bash","input":{"command":"echo first words; sleep 60"}}')
+    until("!!document.querySelector('.stop')", "the agent at work")
+    browser.run("document.querySelector('#message').focus()")
+    browser.write("soon")
+    key("Enter", 13)
+    until("document.querySelectorAll('.queued').length === 1", "a message that waits")
+    browser.write("after")
+    until(f"{field} === 'after'", "the next one")
+    key("Enter", 13, modifiers=1)
+    until("[...document.querySelectorAll('.queued > span')].map((e) => e.textContent).join() === 'At the next step,Once the work is done'", "one for after the work")
+    until("[...document.querySelectorAll('.quiet-line.wide')].at(-1)?.textContent.includes('Running')", "the command")
+    browser.run("[...document.querySelectorAll('.quiet-line.wide')].at(-1).click()")
+    until("[...document.querySelectorAll('.step pre')].at(-1)?.textContent === 'first words'", "what it prints while it runs")
+    browser.run("[...document.querySelectorAll('.queued')].at(-1).querySelector('button').click()")
+    until(f"{field} === 'after' && document.querySelectorAll('.queued').length === 1", "the last one back in the box")
+    browser.run("document.querySelector('.stop').click()")
+    until(f"{field} === 'soon\\n\\nafter' && !document.querySelector('.queued')", "a stop gives back the other")
+    want(not browser.run(SIDEWAYS), "nothing scrolls sideways")
+    browser.run("(() => { const m = document.querySelector('#message'); m.value = ''; m.dispatchEvent(new Event('input', { bubbles: true })) })()")
+
+
 def pick(words):
     """Presses what has these words in the menu or sheet that is open."""
     until(f"(() => {{ const one = [...document.querySelectorAll('dialog[open] :is(a, button)')].find((e) => e.textContent.trim() === {json.dumps(words)}); one?.click(); return !!one }})()", f"{words} in the menu")
@@ -476,7 +521,7 @@ def subagents():
     browser.screen(1280, 800)
     go(session)
     want(not browser.run("!!document.querySelector('.agents-chip')"), "no line without subagents")
-    say(session, spawn("scout", 'RUN {"name":"bash","input":{"command":"sleep 40"}}') + "\n" + spawn("poet", "a rhyme"))
+    say(session, spawn("scout", 'RUN {"name":"bash","input":{"command":"sleep 40"}}') + "\nTHEN\n" + spawn("poet", "a rhyme"))
     until(f"{chip} === 'Subagents · 1 running'", "how many work")
     click("document.querySelector('.agents-chip')")
     until(f"{rows} === 'scout,poet'", "the list, with who works first")
@@ -634,6 +679,7 @@ try:
     begin()
     reading()
     levels()
+    messages()
     around()
     subagents()
     desk()

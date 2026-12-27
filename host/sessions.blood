@@ -83,6 +83,9 @@ pub struct Begin {
     pub fork: bool = false
     /// Where the answer to the first message goes, as in `Said`.
     pub back: Option<Back> = Option.None
+    /// What the first message names and the files with it, as in `Said`.
+    pub mentions: Vec<roam.Mention> = []
+    pub files: Vec<str> = []
     /// Who the first message is from. Roam writes it in.
     pub from: roam.Who = roam.Who {}
 }
@@ -109,9 +112,10 @@ pub struct ConversationNow {
 pub struct Back { pub conversation: str, pub call: str = "", pub reply: bool = false, pub once: bool = false }
 
 /// What `host.say` and `host.add` put in a conversation. With a `key`, a second one with the same key changes nothing.
+/// `mentions` is what the text names, and `files` are attached ones, as `host/uploads.blood` calls them. With `later` a busy agent reads it once its work is done.
 /// With an `entry`, such as "added", it is an entry of a plugin's own, with `data`. The agent reads its `text`, and without one only the chat shows it.
 @derive(std.Json, roam.Shape)
-pub struct Said { pub text: str = "", pub key: str = "", pub entry: str = "", pub data: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {}, pub back: Option<Back> = Option.None }
+pub struct Said { pub text: str = "", pub key: str = "", pub entry: str = "", pub data: std.json.Value = std.json.Value.Null, pub by: roam.Who = roam.Who {}, pub back: Option<Back> = Option.None, pub mentions: Vec<roam.Mention> = [], pub files: Vec<str> = [], pub later: bool = false }
 
 /// What a list shows of a conversation, kept in its `facts.json` so that nobody has to read a whole log for it.
 /// `touched` is the time of its newest message or answer, `answered` of its newest answer, and `failed` says how its last turn ended.
@@ -140,6 +144,8 @@ struct Line {
     pub failed: bool = false
     pub seen: u64 = 0
     @std.Json(omit_empty: true) pub back: Option<Back> = Option.None
+    @std.Json(omit_empty: true) pub mentions: Vec<roam.Mention> = []
+    @std.Json(omit_empty: true) pub files: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -204,7 +210,10 @@ priv fn log_line(root: str, id: str, move l: Line) needs { std.sys.Clock, std.sy
     add_line("${conversation_dir(root, id)}/log.jsonl", "${std.json.encode(l)}\n")?
 }
 
-priv fn log_of(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } {
+/// The log without the messages that were taken back.
+priv fn log_of(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } { without_gone(lines_of(root, id)) }
+
+priv fn lines_of(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } {
     let out: Vec<Line> = []
     for line in (std.sys.Fs.read_text("${conversation_dir(root, id)}/log.jsonl") ?? "").lines() {
         if (try std.json.decode<Line>(line)).ok() is .Some(l) { out.push(l.clone()) }
@@ -312,7 +321,7 @@ pub fn doing_in(root: str, id: str) -> str needs { std.sys.Fs } {
         i -= 1
         let l = std.json.decode<Line>(lines[i]) ?? continue
         match l.kind {
-            "user" => return ""
+            "user" | "queued" => return ""
             "entry" => if !l.text.is_empty() { return "" }
             "error" => return roam.words_of(l.text)
             "waiting" => if l.waits is .Some(w) { if w.person { return roam.words_of("Waiting ${l.text}") } }
@@ -436,7 +445,7 @@ pub fn begin_in(root: str, b: Begin, id: str) -> Conversation needs { std.sys.Cl
     }?
 }
 
-priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
     let dir = conversation_dir(root, c.id)
     // One that a crash left half made begins anew.
     if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
@@ -452,24 +461,28 @@ priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { 
         })?
     }
     if !b.model.is_empty() { choose_in(root, c.id, b.model, b.level)? }
-    if !b.text.is_empty() { log_line(root, c.id, Line { kind: "user", text: b.text.clone(), by: who(b.from), back: b.back.clone() })? }
+    let says = !b.text.is_empty() || !b.files.is_empty()
+    bring_files(root, session_of(c.id), b.from, b.files)?
+    if says { log_line(root, c.id, Line { kind: "user", text: b.text.clone(), by: who(b.from), back: b.back.clone(), mentions: b.mentions.clone(), files: b.files.clone() })? }
     std.sys.Fs.write_atomic("$dir/conversation.json", std.bytes.of_str(std.json.encode(c)))?
-    if !b.text.is_empty() {
+    if says {
         touch(root, c.id)?
         wake(root, c.id)?
     }
     c
 }
 
-/// Puts a message or a plugin's entry in a conversation, and wakes its agent when there is something to read.
+/// Puts a message or a plugin's entry in a conversation, whose files are there already, and wakes its agent when there is something to read.
 pub fn say_in(root: str, id: str, m: Said) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     // One at a time, so two with the same key can't both find that it isn't there.
     std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) {
         if !m.key.is_empty() { for l in log_of(root, id) { if l.key == m.key && l.by.clone().map({ move w => w.id }) == .Some(m.by.id.clone()) { return } } }
-        log_line(root, id, Line { kind: if m.entry.is_empty() { "user" } else { "entry" }, text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) }, back: m.back.clone() })?
+        // Only an agent at work has something to do first.
+        let waits = m.later && std.sys.Fs.exists("${conversation_dir(root, id)}/working")?
+        log_line(root, id, Line { kind: if !m.entry.is_empty() { "entry" } else if waits { "queued" } else { "user" }, mentions: m.mentions.clone(), files: m.files.clone(), text: m.text.clone(), by: who(m.by), key: m.key.clone(), entry: m.entry.clone(), data: if m.data.is_null() { .None } else { .Some(m.data.clone()) }, back: m.back.clone() })?
     }?
     // What only the chat shows is no news of it, and one that was put away reads what comes once it is back.
-    if m.text.is_empty() || (conversation_in(root, id).map({ move c => c.archived }) ?? 0) > 0 { return }
+    if m.text.is_empty() && m.files.is_empty() || (conversation_in(root, id).map({ move c => c.archived }) ?? 0) > 0 { return }
     touch(root, id)?
     wake(root, id)?
 }
@@ -539,7 +552,7 @@ pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
     let out = ConversationNow { conversation: conversation_id(id), session: session_of(id), how: "new" }
     for l in log_of(root, id) {
         match l.kind {
-            "start" | "model" | "signal" => ()
+            "start" | "model" | "signal" | "gone" | "taken" => ()
             "entry" => if !l.text.is_empty() { out.how = "working" }
             "done" => {
                 out.how = "done"

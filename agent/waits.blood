@@ -125,7 +125,7 @@ priv fn ready(events: [Event], now: i64) -> Vec<Open> {
 
 /// Whether an agent that ends now would leave something it could do.
 priv fn has_more(events: [Event], now: i64) -> bool {
-    if open_calls(events).is_empty() { unfinished(events) && needs_reply(events) } else { !ready(events, now).is_empty() }
+    if open_calls(events).is_empty() { unfinished(events) && needs_reply(events) || has_later(events) } else { !ready(events, now).is_empty() }
 }
 
 /// When the first of the waiting calls goes on by itself. Far away when only a signal or a message can wake them.

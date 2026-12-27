@@ -44,7 +44,17 @@ priv fn end_group(mut out: Vec<Row>, mut group: Vec<roam.ItemLine>, kind: str) {
     group = []
 }
 
+/// What a person said meanwhile and the agent hasn't read stands below all that goes on.
 fn rows_of(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>) -> Vec<Row> {
+    let read: Vec<roam.ItemLine> = []
+    let queued: Vec<Row> = []
+    for i in items { if i.queued.is_empty() { read.push(i.clone()) } else { queued.push(one("item", i)) } }
+    let out = read_rows(read, level, busy, slots, started)
+    out.append_move(move queued)
+    out
+}
+
+priv fn read_rows(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>) -> Vec<Row> {
     let hidden = is_quiet(level) && has_voice(items, slots)
     let out: Vec<Row> = []
     let steps: Vec<roam.ItemLine> = []

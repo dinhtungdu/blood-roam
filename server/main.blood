@@ -5,7 +5,7 @@ namespace server
 struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
-struct NewSession { cwd: str = "", at: str = "roam", on: str = "", text: str = "" }
+struct NewSession { cwd: str = "", at: str = "roam", on: str = "", text: str = "", mentions: Vec<roam.Mention> = [], files: Vec<str> = [] }
 
 /// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
 @derive(std.Json)
@@ -16,7 +16,15 @@ struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conv
 struct Shown { at: i64 }
 
 @derive(std.Json)
-struct Say { text: str, key: str = "" }
+struct Say { text: str, key: str = "", mentions: Vec<roam.Mention> = [], files: Vec<str> = [], later: bool = false }
+
+/// The message that its sender takes back, by the number of its event.
+@derive(std.Json)
+struct Taking { message: str }
+
+/// A file that was sent and isn't in a message yet. `picture` says whether the browser can show it.
+@derive(std.Json)
+struct Uploaded { file: str, name: str, size: u64, picture: bool }
 
 /// A person's answer to what a tool call asks, or with an `id` and no call to what a plugin asks.
 @derive(std.Json)
@@ -66,6 +74,10 @@ const PRESSED: u32 = 40
 const REQUESTS: u32 = 41
 const PAST_REQUESTS: u32 = 42
 const ANSWERED: u32 = 43
+const UPLOAD: u32 = 50
+const UPLOADED: u32 = 51
+const ATTACHED: u32 = 52
+const TAKE: u32 = 53
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -94,24 +106,57 @@ priv fn picture(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
     file("$dir/images/$name", kind).with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
 }
 
-/// Any file of a computer, to look at or to download. The sandbox keeps a program in it from running as Roam.
-priv fn raw(data: str, on: Option<host.Computer>, path: str) -> http.Response needs { std.sys.Fs, std.sys.Process } {
-    let end = std.text.lower(std.path.extension(path) ?? "")
-    let kind = match end {
-        "png" | "gif" | "webp" | "avif" => "image/$end"
+/// The type of a picture that every browser shows, by its name. Empty for anything else.
+priv fn picture_kind(path: str) -> str {
+    match std.text.lower(std.path.extension(path) ?? "") {
+        "png" => "image/png"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
         "jpg" | "jpeg" => "image/jpeg"
         "svg" => "image/svg+xml"
-        _ => "application/octet-stream"
+        _ => ""
     }
+}
+
+/// A file that someone looks at or downloads. The sandbox keeps a program in it from running as Roam.
+priv fn as_file(move found: http.Response, kind: str) -> http.Response {
+    let out = found.with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
+    if kind.is_empty() { out.with_header("Content-Disposition", "attachment") } else { out }
+}
+
+/// Any file of a computer, to look at or to download.
+priv fn raw(data: str, on: Option<host.Computer>, path: str) -> http.Response needs { std.sys.Fs, std.sys.Process } {
+    let kind = picture_kind(path)
+    let named = if kind.is_empty() { "application/octet-stream" } else { kind.clone() }
     let found = match on {
         .Some(c) => {
             let bytes = host.read_there(data, c, path) catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
-            http.Response.bytes(200, bytes).with_content_type(kind).with_header("Cache-Control", "no-cache")
+            http.Response.bytes(200, bytes).with_content_type(named).with_header("Cache-Control", "no-cache")
         }
-        .None => file(path, kind)
+        .None => file(path, named)
     }
-    let out = found.with_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'").with_header("X-Content-Type-Options", "nosniff")
-    if kind == "application/octet-stream" { out.with_header("Content-Disposition", "attachment") } else { out }
+    as_file(found, kind)
+}
+
+/// A file of a message, whose name says that it never changes.
+priv fn attached(dir: str, name: str) -> http.Response needs { std.sys.Fs } {
+    let file = ""
+    std.enc.push_percent_decode(mut file, name) ?? ()
+    if !host.is_file_name(file) { return http.Response.status(404) }
+    let kind = picture_kind(file)
+    let bytes = std.sys.Fs.read("$dir/$file") ?? return http.Response.status(404)
+    as_file(http.Response.bytes(200, bytes).with_content_type(if kind.is_empty() { "application/octet-stream" } else { kind.clone() }).with_header("Cache-Control", "private, max-age=31536000, immutable"), kind)
+}
+
+/// Keeps a file that someone attaches until its message is sent.
+priv fn take_upload(data: str, a: world.Asker, req: http.Request) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { host.Refused, std.sys.IoError, std.Malformed } {
+    let name = ""
+    std.enc.push_percent_decode(mut name, req.param(0) ?? "")?
+    let letters = ""
+    std.enc.push_hex_in(mut letters, (std.sys.Random.bytes(4) catch { std.os.Errno { .. } => fail host.Refused { message: "the system gave no random numbers" } }).view_of(), 4, .Lower)
+    let file = host.upload(data, a.who.id, name, letters, req.body_bytes())?
+    http.Response.json(201, Uploaded { file: file.clone(), name: host.name_of_upload(file), size: req.body_bytes().len(), picture: !picture_kind(file).is_empty() })
 }
 
 /// The log from byte `from` on. The page asks again whenever it hears the log grew, so it never misses an event.
@@ -216,8 +261,13 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
             if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
         }
         let last = last_choice(setup.data)
-        let made = world.begin(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), at: asked.at.clone(), by: a.who.id.clone(), on: asked.on.clone(), from: a.who.clone() }, a.who)?
+        let made = world.begin(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), at: asked.at.clone(), by: a.who.id.clone(), on: asked.on.clone(), from: a.who.clone(), mentions: asked.mentions.clone(), files: asked.files.clone() }, a.who)?
         return http.Response.json(201, world.session(setup.data, made.id)?)
+    }
+    if req.route_id == UPLOADED { return attached(host.uploads_dir(setup.data, a.who.id), req.param(0) ?? "") }
+    if req.route_id == UPLOAD {
+        need(a, asked_at(req), "participant")?
+        return take_upload(setup.data, a, req)?
     }
     if req.route_id == REQUESTS || req.route_id == PAST_REQUESTS { return http.Response.json(200, world.requests_for(setup.data, a.who, req.route_id == PAST_REQUESTS)?).with_header("Cache-Control", "no-store") }
     if req.route_id == ANSWERED {
@@ -237,9 +287,15 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     let s = world.session(setup.data, id) catch { world.No { .. } => return http.Response.status(404) }
     let c = host.conversation_in(setup.data, id) ?? return http.Response.status(404)
     let dir = host.conversation_dir(setup.data, id)
-    need(a, s.id, if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
+    need(a, s.id, if req.route_id == LOG || req.route_id == PICTURE || req.route_id == ATTACHED || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
     if req.route_id == PICTURE { return picture(host.session_dir(setup.data, s.id), req.param(1) ?? "") }
+    if req.route_id == ATTACHED { return attached("${host.session_dir(setup.data, s.id)}/files", req.param(1) ?? "") }
+    if req.route_id == TAKE {
+        let n = std.num.parse_u64(req.json<Taking>()?.message) ?? return http.Response.status(400)
+        try { host.take_in(setup.data, id, n, a.who)? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") }
+        return http.Response.no_content()
+    }
     if req.route_id == DOING { return http.Response.json(200, host.doing_in(setup.data, id)) }
     if req.route_id == READ {
         host.mark_read(setup.data, id, a.who.id, req.json<Shown>()?.at)?
@@ -260,11 +316,11 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         return http.Response.no_content()
     }
     let say = req.json<Say>()?
-    if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
+    if say.text.trim().is_empty() && say.files.is_empty() { return http.Response.text(400, "the message is empty") }
     if s.archived > 0 { return http.Response.text(400, "This chat is in the archive. Restore it first.") }
     // Whoever writes to a helper that was put away wants it back.
     if c.archived > 0 { try { host.adjust_in(setup.data, host.Adjust { conversation: id.clone(), what: "restore" })? } catch { host.Refused { message } => return http.Response.text(409, message.clone()), std.sys.IoError { kind, path } => return http.Response.text(500, "$kind: $path") } }
-    world.say(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: a.who.clone() })?
+    world.say(setup.data, id, host.Said { text: say.text.clone(), key: say.key.clone(), by: a.who.clone(), mentions: say.mentions.clone(), files: say.files.clone(), later: say.later })?
     start_agent(setup, s, id)?
     http.Response.no_content()
 }
@@ -365,7 +421,7 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         let data = setup.data.clone()
         let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
-        if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
+        if meta.route_id == NEW || meta.route_id == RAW || meta.route_id == UPLOAD { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
         let at = asked_at(req)
         // Each method of a plugin has a lowest role of its own, which is checked below.
         need(a, at, "viewer") catch { http.Answered { answer } => return .Reply(answer.clone()) }
@@ -421,6 +477,10 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Get, "/api/sessions/{id}/log/{from}", LOG)?
         b.add(.Get, "/api/sessions/{id}/images/{name}", PICTURE)?
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
+        b.add_with_plan(.Post, "/api/uploads/{name}", UPLOAD, http.BodyPlan.Worker { max_bytes: .Some(host.MOST_UPLOAD) })?
+        b.add(.Get, "/api/uploads/{name}", UPLOADED)?
+        b.add(.Get, "/api/sessions/{id}/files/{name}", ATTACHED)?
+        b.add(.Post, "/api/sessions/{id}/take", TAKE)?
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
         b.add(.Post, "/api/sessions/{id}/answer", PRESSED)?
         b.add(.Get, "/api/requests", REQUESTS)?
@@ -551,7 +611,7 @@ pub fn main() -> u8 {
             provide { world.Kept(data), http.SseHub.Memory(http.SseHubConfig {}), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
-                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500 })?
+                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500, config: http.Config { max_body: host.MOST_UPLOAD } })?
                 defer handle.release()
                 // Says that this version is up, and where.
                 std.sys.Fs.write_atomic("$data/run/server", std.bytes.of_str("$root\n${handle.port()}\n")) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$kind: $path") }

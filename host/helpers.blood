@@ -23,7 +23,10 @@ fn before_turn(log: str) -> str {
     for i in 0..lines.len() {
         let l = std.json.decode<Line>(lines[i]) ?? continue
         match l.kind {
-            "user" | "entry" => if !l.text.is_empty() { inputs.push(i) }
+            "user" => inputs.push(i)
+            "entry" => if !l.text.is_empty() { inputs.push(i) }
+            // What waits there for the end of the work is nothing for the copy.
+            "queued" => lines[i] = std.json.encode(Line { kind: "gone" })
             "assistant" => seen = l.seen
             "done" | "error" | "stopped" => {
                 end = i + 1

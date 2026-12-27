@@ -45,6 +45,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | you to know something, or to work in some way, in every chat | nothing: write it down as instructions, as your own instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
 | you to always or never do something, whatever you are told | a hook on the server side |
 | something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
+| something of yours to be named with `@` in a message | an entry in the place `mentions@1/types`, as described under "Names in a message" |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
 
 ## A plugin's folder
@@ -107,6 +108,9 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `on-click`, `on-contextmenu`, `on-input`, `on-change`, `on-submit`, `on-focusout`, `on-close` | something happened, with this name. `a.happened.value` is the field's value, or `data-value` when the element has it. For a form, `a.happened.fields` has every field by its `name` |
 | `value`, `selected`, `checked` | drawn from the state, they follow it. A field without them keeps what the person typed |
 | `enter-sends` | on a textarea: Enter sends its form. Under a finger it is a new line |
+| `on-hold` | on a button: a second way, for who holds it for a moment, presses it with the right button, or presses Alt+Enter in its form. `title` should say what it does |
+| `takes-files` | on an element with an `<input type="file">`: files that are chosen, pasted in it or dropped near it are sent to Roam at once, and this name is told how each goes. `a.happened.fields` has its `key`, `name`, `size` and `state`: sending (`sent` is the percentage), sent (`file` is what `roam/say` takes, at `/api/uploads/FILE` until then, and `picture` isn't empty when a browser can show it) or failed (`why`) |
+| `cursor` | on a textarea with a `value`: where the cursor goes after you changed the text, as the browser counts letters. `a.happened.fields` of `on-input` has the text up to the cursor in `before` |
 | `keep-end` | on something that scrolls and holds everything in one element: stays at the end while it grows. Further up, what the person reads stays where it is |
 | `on-keys` | on a textarea: it keeps nothing and tells every key, for a game, an editor or a terminal. `a.happened.fields` has `key` (the browser's name, with `ctrl`, `alt` and `shift` when they are held), `text` or `paste` |
 | `picks` | on a list of buttons in a form: the arrow keys go through them while the person types in the form's field, Enter or Tab presses the marked one, and Escape hides the list until it is drawn again |
@@ -137,6 +141,7 @@ A part that offers something where nobody draws it answers `gives` instead of `h
 
 `roam.slot(name, key, given)` makes a place for other plugins. `roam.slot_from(name, key, data)` gives its parts one piece of data and
 draws only them again when that changes. The data can end in an argument, as in `"files/list/$path"`, which the server side gets as one text.
+In a search that changes with each letter, put `keeps` on the `<roam-slot>`: what is there stays until the next answer came.
 When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": true` never changes, so it isn't asked for again. `roam.built_in("chat/reply", a.given)` draws the part you replaced, to put something around it.
 
 ### Places
@@ -182,7 +187,8 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | `subagents/bar` (50) |
 | `composer` | the box to write in. With `{"start":{"at":"roam","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
-| `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
+| `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far, and in `word` the word at the cursor, such as `@rea` | `mentions/menu`, `prompt/menu` |
+| `mentions.list` | the list under `@`, with what was found as `a.given` | `mentions/list` |
 | `composer.controls` | next to Send | |
 | `composer.below` | under the box | `models/model` |
 
@@ -275,14 +281,15 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `to` | `args` |
 | --- | --- |
 | `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
-| `roam/say` | `conversation`, `text`: sends a message |
+| `roam/say` | `conversation`, `text`: sends a message. `files` are attached ones, `mentions` what the text names (`roam.Mention`), and with `later` an agent at work reads it when it is done |
+| `roam/take` | `conversation`, `message` (an item's `id`): takes back a message that the agent hasn't read, which only who wrote it can. With `edit` it goes back into the box |
 | `roam/stop` | `conversation` |
 | `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. For what a plugin asks on its own `conversation` is empty and `call` the request's `id`. The usual card does this |
-| `roam/new` | `text` (the first message), `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
+| `roam/new` | `text` (the first message, with `files` and `mentions` as in `roam/say`), `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/done` | `said`, and `undo`: another call, as `{ to, args }`. Says for seven seconds in the bar what a press did, with Undo |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
-| `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
+| `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, `name` with a `roam.Mention` for the word at the cursor, `back` with a message as `{text, files, mentions}`, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
 | `roam/go` | `to`: an address from `roam.link` |
 | `roam/run` | `command`: does a command, by its full name such as `commands/open` |
 | `roam/copy` | `text`: to the clipboard |
@@ -489,8 +496,19 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall`, with the tool's full name, and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
+  `mentions` is what the message names and `files` has the paths of the attached ones. What you should read after the message goes in `pieces`, each a text or a picture in the session's folder of pictures. `plugins/mentions/server` does that.
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
+
+### Names in a message
+
+With `@` a person names a file, a chat, a project, a person, a skill or any thing that isn't a setting, and you read what it is in a `<mention>` block after the message. Things of every kind are in that list by themselves, and you get their id and name.
+A plugin says more in `about()`, with `adds: [roam.Add { to: "mentions@1/types", value: roam.json(roam.MentionType { kind: "page", expand: "expand" }) }]`:
+
+- `kind` is the name of one of its kinds of things, or of something else that it has. For something else give `search` too: a method that takes a `roam.Find` and answers `Vec<roam.Found>`. `people: "viewer"` lets everybody who looks at the chat find them. `roam.fits(typed, name)` says how well a name fits.
+- `expand` is a method that takes a `roam.Expand` and answers a `roam.Expanded`: the text, a picture, or why there is none. It is asked as the agents of the chat, so it needs `agents: "viewer"`. Of a thing, `of` is `{"thing": ID}`. Keep to `bytes` and `lines`, and say in `cut` how to get the rest.
+
+`roam/mention.blood` has these shapes, and `plugins/files/server` both methods.
 
 ### A tool that answers more than text
 
@@ -569,6 +587,8 @@ To draw it yourself, make a part in the slot `chat.entry.PLUGIN/added`. It gets 
 So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times at once, in one script or in several of one reply, the helpers work at the same time.
 A helper has the same tools, so it could start helpers too. To forbid that, give the method `main: true`.
 On the page, `roam.chat(id)` in a part shows the chat of another conversation of the session with a message box of its own, next to the main one.
+
+`host.add` can also send files that are in the session's folder `files` already, and `later: true` has an agent at work read it when it is done.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 

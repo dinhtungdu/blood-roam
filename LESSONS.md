@@ -65,7 +65,9 @@ Then on both, the last line in the clone of this repo:
 - A method of a layer can't pass a closure to a function that needs a service, such as `host.change_thing`. The compiler only says that a closure is second-class. Put that call in a named `fn`.
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
-- A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`.
+- A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`, in `how_in` of `host/sessions.blood`, and in `take` of `server/web/app.js`. One that says nothing of the work itself goes in `is_aside`.
+- The calls of one reply run at the same time. So a file that a tool writes for itself needs the call's id in its name. Two requests to a provider once shared one, and each sent the other's.
+- `ai`, `host` and `roam` are built into each plugin a person has. A package from Blood in one of them makes every plugin fetch and build it. What only the agent needs belongs in `agent/`.
 - C sources go in `ffi: Ffi { common: Link { c_sources: [...] } }`, with their own `-O2` in `c_flags`. `--dev` doesn't change those.
 - A struct that holds a child program (`std.sys.IoChild`) has to be given back on every way out, also when something fails. Do what can fail in a function that takes it as `mut`, and close it after.
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
@@ -111,6 +113,7 @@ Use what works on both, and don't ask which system it is.
 - **A new version starts, then the old one ends.** The old one stops taking calls and finishes its own first, so the two never work side by side. If the new one crashes in its first seconds, the version before it comes back.
 - **Roam rebuilds itself from a copy** in `core/source`. The shipped code stays untouched, for `roam undo` and `/safe`. One measured swap was 0.12 seconds.
 - **The session's log is the truth.** A tool call is written before it runs, so after a crash the agent knows what was cut off and doesn't run a command twice. The server keeps no session in memory.
+- **A message is taken back by the log.** The agent writes what it was given before it asks the model, under the same lock as whoever takes a message back. So both always agree on whether it was read, also after a crash.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
 - **What a chat asks is only in its log.** The inbox reads it from there and keeps how far it read. A second list would have to be kept the same as the log across every crash and Stop.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
@@ -144,6 +147,7 @@ Use what works on both, and don't ask which system it is.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
+- A test whose calls depend on each other puts `THEN` between them, because those of one reply run together.
 - Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. Look for a name in `plugins/*/page` before you take it.
 - What a parent draws can come as slots, so `.list > a` misses it. Use `.list a` where other plugins add rows.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
@@ -158,6 +162,7 @@ Use what works on both, and don't ask which system it is.
 
 - **Redrawing can turn one button into another.** The page changes an element into the next one of its kind when neither has a `key`. So whatever a press still needs of its button is read before the redraw.
 - **An iPhone brings its keyboard only for a field that gets the focus inside the press.** So the field is always on the page, out of sight and not hidden, and the box is drawn before the focus.
+- **A field for files has to stay on the page while the system's own list of files is open.** On a phone that takes the focus away, and the box around it then rests. So it is always drawn, and only out of sight.
 - **A list that is held at its end or at a row** has to know whether the person scrolled. The browser tells of a scroll only with the next frame, so the page compares before it draws. After it drew, a shorter list has moved by itself, and that looks the same.
 - A `ResizeObserver` looks at the content's box. For one that also has padding which changes, ask for `border-box`.
 - What came and what went can have the same height. No observer tells of that, so the place is also checked after each draw.

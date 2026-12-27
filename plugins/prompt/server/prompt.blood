@@ -190,6 +190,17 @@ fn filled(docs: [Doc], text: str) -> str {
     out
 }
 
+/// The skills whose name fits, for the list under `@`. A name with a space in it couldn't be found in a message again.
+fn skills(docs: [Doc], text: str) -> Vec<roam.Found> {
+    let out: Vec<roam.Found> = []
+    for d in docs {
+        if d.kind != "skill" || !d.why.is_empty() || std.text.split_whitespace(d.name).len() != 1 { continue }
+        let score = roam.fits(text, d.name)
+        if score > 0 { out.push(roam.Found { label: d.name.clone(), score, about: d.about.clone(), icon: roam.icons.MENU_BOOK }) }
+    }
+    out
+}
+
 fn is_end(word: str, name: str) -> bool {
     if !word.starts_with("@$name") { return false }
     for b in std.bytes.of_str(word[name.len() + 1..word.len()]) { if !(b == '.' || b == ',' || b == ':' || b == ';' || b == '!' || b == '?' || b == ')') { return false } }
@@ -249,6 +260,10 @@ layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } {
                 "null"
             }
             "text" => std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Text {}))
+            "skills" => {
+                let f = std.json.decode<roam.Find>(c.input) catch { std.json.Bad { .. } => fail no("that is no search") }
+                std.json.encode(skills(if c.session.is_empty() { look(host.computer_with(c.from(), f.on, false)?, f.cwd, held(c.from())?.off())? } else { look_for(c, held(c.from())?)? }, f.text))
+            }
             "prompt" => {
                 let h = held(c.from())?
                 let places = places(c.session)
@@ -307,7 +322,7 @@ fn files_kind(what: str, about: str) -> roam.Kind {
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, tools: "What agents are told in a place: instructions, AGENTS.md files, skills and saved prompts. Read it, write it, or turn a part off.", hooks: ["prompt", "message"], kinds: [
+    roam.About { version: 2, tools: "What agents are told in a place: instructions, AGENTS.md files, skills and saved prompts. Read it, write it, or turn a part off.", hooks: ["prompt", "message"], adds: [roam.Add { to: "mentions@1/types", value: roam.json(roam.MentionType { kind: "skill", search: "skills" }) }], kinds: [
         roam.Kind { name: "instructions", title: "Instructions", icon: roam.icons.EDIT_SQUARE, sets: true, takes: roam.shape<Text>(), tool: "Make one more text of instructions for the agents in a place, with a name of its own. To change what a place has already, use `prompt__write`." }
         files_kind("agents", "Give a place its own setting for which AGENTS.md files agents get. `prompt__set` does the same and also changes it.")
         files_kind("skill", "Give a place its own setting for which skills agents get. `prompt__set` does the same and also changes it.")
@@ -316,6 +331,7 @@ fn about() -> roam.About {
         roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer", agents: "viewer", tool: "What agents are told in this chat and by which files, why a file isn't used, and which place says which files are used.", safe: true }
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "editor", agents: "admin", at: "input", tool: "Write the instructions that agents get in a place, from their next step on: in all chats, a project or one chat.", safe: true }
         roam.Method { name: "set", takes: roam.shape<Set>(), people: "editor", agents: "admin", at: "input", tool: "Say which AGENTS.md files, skills or saved prompts are used in a place and below: those of the home folder, those of the project, both or none. To go back to what holds further up, delete the thing that `prompt__here` names.", safe: true }
+        roam.Method { name: "skills", takes: roam.shape<roam.Find>(), answers: roam.shape<Vec<roam.Found>>(), people: "viewer", people_only: "agents are told of the skills in their instructions" }
         roam.Method { name: "text", takes: roam.shape<Which>(), answers: roam.shape<Text>(), people: "viewer", agents: "viewer", kind: "instructions", tool: "Read one of the instructions, also of another place.", safe: true }
     ] }
 }
@@ -332,6 +348,12 @@ test "instructions add up from far to near, and what isn't used is left out" {
     // A skill that is only used when it is named, and one at the end of a sentence.
     let said = filled(docs, "Use @b, then @a. Mail a@a.com, not @ab")
     assert said.starts_with("Use @b, then @a. Mail a@a.com, not @ab\n\n<skill name=\"b\"") && said.contains("MORE") && said.contains("STEPS")
+}
+
+test "the list under @ has the skills that can be used" {
+    let docs: Vec<Doc> = [Doc { kind: "skill", from: "home", path: "/a", name: "prerelease" }, Doc { kind: "skill", from: "home", path: "/b", name: "release" }, Doc { kind: "skill", from: "home", path: "/c", name: "release it" }, Doc { kind: "template", from: "home", path: "/d", name: "release" }, Doc { kind: "skill", from: "home", path: "/e", name: "releases", why: "no" }]
+    let got = skills(docs, "Rel")
+    assert got.len() == 2 && got[0].score < got[1].score && got[1].label == "release" && skills(docs, "x").is_empty()
 }
 
 test "a file of the home folder counts when the nearer one with its name isn't used" {

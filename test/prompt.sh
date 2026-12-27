@@ -10,7 +10,7 @@ export HOME=$work/home ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:
 repo="$work/it's a repo"
 mkdir -p "$HOME/.config/pi/prompts" "$HOME/.agents/skills/tidy" "$repo/.git" "$repo/app/.pi/prompts" "$repo/.agents/skills/release" "$work/.agents/skills/outside"
 echo 'HOME-RULES' > "$HOME/.config/pi/AGENTS.md"
-echo 'TOP-RULES é' > "$repo/AGENTS.md"; echo 'not read' > "$repo/CLAUDE.md"; echo 'APP-RULES' > "$repo/app/CLAUDE.md"
+echo 'TOP-RULES é' > "$repo/AGENTS.md"; echo 'SECOND-RULES' > "$repo/CLAUDE.md"; echo 'APP-RULES' > "$repo/app/CLAUDE.md"
 printf -- '---\nname: release\ndescription: Cut a release\n---\nSTEP-ONE\n' > "$repo/.agents/skills/release/SKILL.md"
 printf -- '---\ndescription: OUTSIDE-SKILL\n---\nx\n' > "$work/.agents/skills/outside/SKILL.md"
 printf -- '---\ndescription: Tidy up\ndisable-model-invocation: true\n---\nTIDY-STEPS\n' > "$HOME/.agents/skills/tidy/SKILL.md"
@@ -36,7 +36,7 @@ last() { sent | jq -r '.messages[-1].content | if type=="array" then map(.text /
 say hello
 got=$(system)
 want "$(grep -oE 'HOME-RULES|TOP-RULES é|APP-RULES' <<< "$got" | tr '\n' ' ')" "HOME-RULES TOP-RULES é APP-RULES" "AGENTS.md files, the nearest last"
-lacks "$got" "not read" "one file for each folder"
+lacks "$got" "SECOND-RULES" "one file for each folder"
 want "$got" "<description>Cut a release</description>" "a skill"; want "$got" "it's a repo/.agents/skills/release/SKILL.md</location>" "and where it is"
 lacks "$got" "STEP-ONE" "its text is only read when it is needed"; lacks "$got" "Tidy up" "a skill for people isn't offered"; lacks "$got" "OUTSIDE-SKILL" "nothing from above the repository"
 

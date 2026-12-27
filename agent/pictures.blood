@@ -1,0 +1,118 @@
+/// Pictures that are too large for a model, such as photos from a phone.
+namespace agent
+
+/// The picture in a file as a model takes it, and none when the file is something else. Of one that is too large, such as a photo from a phone, it is a smaller copy.
+pub fn fitted_picture(path: str) -> Option<ai.Block> needs { std.sys.Fs } fails { ai.CallFailed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail ai.CallFailed { message: "could not read $path" } }
+    let mime = ai.picture_type(bytes.view_of())
+    if mime.is_empty() { return .None }
+    let size = (try image.inspect(bytes.view_of(), image.Caps.default())).ok()
+    let wide = if size is .Some(h) { h.w > LONGEST_SIDE || h.h > LONGEST_SIDE } else { false }
+    if bytes.len() <= ai.MAX_PICTURE && !wide { return .Some(ai.Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) }) }
+    let small = smaller(bytes.view_of(), mime) catch { _ => fail ai.CallFailed { message: "$path is ${bytes.len() / 1000} kB, which is too much for a model, and it could not be made smaller" } }
+    .Some(ai.Block { kind: "image", mime: "image/jpeg", text: std.enc.base64_str(small.view_of(), .Standard) })
+}
+
+/// Models refuse a picture with a longer side than this, and make a large one smaller themselves. So nothing is lost with a side of 2000, as in Pi.
+const LONGEST_SIDE: u32 = 8_000
+const SMALL_SIDE: u32 = 2_000
+
+priv fn smaller(bytes: [u8], mime: str) -> Vec<u8> fails { image.Error } {
+    let caps = image.Caps.default()
+    let h = image.inspect(bytes, caps)?
+    let long = if h.w > h.h { h.w } else { h.h }
+    // A photo is read at half its size where that is enough, which is several times faster.
+    let all = if mime == "image/jpeg" { image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: if long >= SMALL_SIDE * 4 { 2 } else if long >= SMALL_SIDE * 2 { 4 } else { 8 } })? } else { image.flatten_rgba(image.decode(bytes, caps)?, 0xffffff)? }
+    let most = if all.w > all.h { all.w } else { all.h }
+    if most > SMALL_SIDE {
+        all = image.resample(all, fit(all.w, most), fit(all.h, most), .Box)?
+    }
+    image.jpeg_encode_420(turned(all, if mime == "image/jpeg" { turn_of(bytes) } else { 1 }), 85)?
+}
+
+priv fn fit(side: u32, most: u32) -> u32 {
+    let out = side.to_u64() * SMALL_SIDE.to_u64() / most.to_u64()
+    if out == 0 { 1 } else { out.to_u32() }
+}
+
+/// How a camera was held, from 1 to 8, as a photo says it in its Exif part. 1 is upright.
+priv fn turn_of(b: [u8]) -> u64 {
+    let at: u64 = 2
+    while at + 4 < b.len() && b[at] == 0xff {
+        let size = b[at + 2].to_u64() * 256 + b[at + 3].to_u64()
+        if b[at + 1] == 0xe1 && at + 18 < b.len() && std.bytes.starts_with(b[at + 4..b.len()], std.bytes.of_str("Exif\0\0")) {
+            let t = b[at + 10..(if at + 2 + size < b.len() { at + 2 + size } else { b.len() })]
+            let little = t.len() > 8 && t[0] == 'I'
+            let first = number_at(t, 4, 4, little)
+            let count = number_at(t, first, 2, little)
+            for i in 0..(if count > 200 { 200 } else { count }) {
+                let entry = first + 2 + i * 12
+                if number_at(t, entry, 2, little) == 0x0112 {
+                    let how = number_at(t, entry + 8, 2, little)
+                    return if how >= 1 && how <= 8 { how } else { 1 }
+                }
+            }
+            return 1
+        }
+        if b[at + 1] == 0xda { return 1 }
+        at += 2 + size
+    }
+    1
+}
+
+priv fn number_at(b: [u8], at: u64, bytes: u64, little: bool) -> u64 {
+    if at + bytes > b.len() { return 0 }
+    let out: u64 = 0
+    for i in 0..bytes { out = out * 256 + b[at + (if little { bytes - 1 - i } else { i })].to_u64() }
+    out
+}
+
+/// The picture upright, because what makes it smaller drops what the camera said.
+priv fn turned(p: image.Image, how: u64) -> image.Image {
+    if how == 1 { return p.clone() }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let lies = how >= 5
+    let out = image.Image { w: if lies { p.h } else { p.w }, h: if lies { p.w } else { p.h }, pixels: Vec.with_capacity(p.pixels.len()) }
+    for y in 0..out.h.to_u64() { for x in 0..out.w.to_u64() {
+        // Where this pixel is in what the camera wrote.
+        let (from_x, from_y) = match how {
+            2 => (w - 1 - x, y)
+            3 => (w - 1 - x, h - 1 - y)
+            4 => (x, h - 1 - y)
+            5 => (y, x)
+            6 => (y, h - 1 - x)
+            7 => (w - 1 - y, h - 1 - x)
+            _ => (w - 1 - y, x)
+        }
+        let at = (from_y * w + from_x) * 4
+        for i in at..at + 4 { out.pixels.push(p.pixels[i]) }
+    } }
+    out
+}
+
+test "a photo is turned upright" {
+    // Two pixels beside each other, red and green.
+    let p = image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 255, 0, 255] }
+    let six = turned(p, 6)
+    assert six.w == 1 && six.h == 2 && six.pixels[0] == 255 && turned(p, 8).pixels[1] == 255 && turned(p, 3).pixels[1] == 255 && turned(p, 1).pixels[0] == 255
+    let exif: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert turn_of(exif) == 6 && turn_of([0xff, 0xd8, 0xff, 0xdb, 0, 4, 1, 1, 0xff, 0xda, 0, 0]) == 1
+}
+
+/// Makes the pictures smaller that a plugin wants the agent to see.
+priv fn fit_pieces(s: Settings, mut all: Vec<roam.Piece>) needs { std.sys.Fs, std.sys.Random } {
+    for p in mut all {
+        if p.image.is_empty() { continue }
+        let path = "${s.files}/images/${p.image}"
+        if (try ai.picture(path)) is .Ok(_) { continue }
+        match (try fitted_picture(path)) {
+            .Ok(.Some(b)) => p.image = ai.keep_picture(s.files, "smaller", b) ?? ""
+            .Ok(.None) => p.image = ""
+            .Err(ai.CallFailed { message }) => {
+                p.image = ""
+                p.text.push("\n$message")
+            }
+        }
+    }
+}

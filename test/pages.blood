@@ -20,7 +20,8 @@ fn about() -> roam.About {
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "participant", agents: "participant", kind: "page", tool: "Write a page." }
         roam.Method { name: "rules", answers: roam.shape<Vec<str>>(), people: "viewer", agents: "viewer", tool: "The rule that holds here." }
         roam.Method { name: "told", people: "viewer" }
-    ] }
+        roam.Method { name: "expand", takes: roam.shape<roam.Expand>(), answers: roam.shape<roam.Expanded>(), agents: "viewer" }
+    ], adds: [roam.Add { to: "mentions@1/types", value: roam.json(roam.MentionType { kind: "page", expand: "expand" }) }] }
 }
 
 fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
@@ -38,6 +39,7 @@ layer Pages: host.Plugin needs { host.Reach } {
         if c.method == "told" { return std.json.encode(std.sys.Fs.read_text("told") ?? "") }
         if c.method == "rules" { return std.json.encode(rules(host.in_effect(c.from())?)) }
         if c.method == "read" { return std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Page {})) }
+        if c.method == "expand" { return std.json.encode(roam.Expanded { text: host.thing((std.json.decode<Which>((std.json.decode<roam.Expand>(c.input) ?? roam.Expand { of: .Null }).of.encode()) ?? Which { thing: "" }).thing, Page {}).text.clone() }) }
         let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
         write(w)?
         "null"

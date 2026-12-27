@@ -56,6 +56,12 @@ THEN
 RUN {"name":"pages__make_page","input":{"name":"x","at":"'$shop'","input":{"text":"hello"}}}
 THEN
 RUN {"name":"things__rename","input":{"thing":"'$chat'","name":"Named by its agent"}}'
+# In a message they can be named, and the agent reads what it may of each.
+want "$(ask "$chat" mentions/search '{"text":"o"}' | jq -c '[.rows[]|select(.kind|startswith("pages/"))|.kind+" "+.label]|sort')" '["pages/page Opening hours"]' "things by name"
+hidden=$(ask "$other" pages/make-page '{"name":"Far","input":{"text":"secret"}}' | jq -r .)
+me -d "{\"text\":\"Look\",\"mentions\":[{\"kind\":\"pages/page\",\"label\":\"Opening hours\",\"of\":{\"thing\":\"$page\"}},{\"kind\":\"pages/plain\",\"label\":\"In a chat\",\"of\":{\"thing\":\"$plain\"}},{\"kind\":\"pages/page\",\"label\":\"Far\",\"of\":{\"thing\":\"$hidden\"}}]}" $url/api/sessions/$chat/say; soon 60 [ ! -e "$work/data/sessions/$chat/1/working" ]
+got=$(jq -r '.messages[-1].content[].text' "$work/data/sessions/$chat/1/request.json"); want "$got" $'label="Opening hours">\nten to six\n</mention>' "a page from above, as its plugin says it"
+want "$got" 'type="pages__plain" thing="'$plain'" name="In a chat"' "a thing that says nothing of itself"; want "$got" 'thing="'$hidden'" label="Far" available="false"' "one that the agent may not see"; [[ $got != *secret* ]] || { echo "FAIL: it saw what is in it"; exit 1; }
 want "$(results)" '"name":"By the agent"' "the agent makes a page in its chat"
 want "$(results)" "There is nothing there that the agents of this chat can see" "and none where it has no role"
 want "$(ask roam things/list "{\"at\":\"$till\"}")" "Named by its agent" "it names its own chat"

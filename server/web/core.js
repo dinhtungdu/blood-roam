@@ -37,7 +37,12 @@ async function load(bytes) {
 
 // What the person sees of these is a property, which stops following the attribute once they touched the field.
 function follow(el, name, value) {
-  if (name === "value" && el.value !== undefined && el.value !== value) el.value = value ?? ""
+  if (name === "value" && el.type !== "file" && el.value !== undefined && el.value !== value) {
+    el.value = value ?? ""
+    // Where the cursor goes when a part wrote in the middle of a text.
+    const at = el.getAttribute("cursor")
+    if (at && document.activeElement === el) setTimeout(() => el.value === value && el.setSelectionRange(Number(at), Number(at)))
+  }
   if (name === "selected") el.selected = value !== null
   if (name === "checked") el.checked = value !== null
 }
@@ -145,7 +150,7 @@ const DEEPEST = 60 // boxes inside each other. More than this means a part draws
 // `report(plugin, error)` tells the server what broke, so the agent can read it.
 // `older(version, name, value)` turns something Roam gives into what it was in an older version, and `newer` what an older plugin asks into today's.
 // `atEnd()` is told when the person is at the end of what they read.
-export function createPage(root, { call, need, report, saved, version: today, older, newer, atEnd }) {
+export function createPage(root, { call, need, report, saved, version: today, older, newer, atEnd, upload }) {
   const plugins = new Map() // name -> { ask, version, parts, knows }
   const states = new Map(saved) // place of a part -> its state. It outlives the part's code.
   const data = {}
@@ -344,6 +349,10 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       next.content.firstChild.textContent = `${box.entry.full} crashed. The rest of the page still works.`
     }
     for (const el of next.content.querySelectorAll("textarea[value]")) el.value = el.getAttribute("value")
+    // While what comes in place of a list is on its way, the list stays.
+    const late = box.given === null && box.parentNode.hasAttribute("keeps") && Boolean(box.firstChild)
+    box.parentNode.toggleAttribute("data-now-late", late)
+    if (late) return
     if (!now && holdsStill(box, next.content)) return
     for (const el of next.content.querySelectorAll("time[at]")) el.textContent = when(Number(el.getAttribute("at")))
     morph(box, next.content)
@@ -755,6 +764,9 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
     if (kind === "submit" || kind === "contextmenu") event.preventDefault()
     const fields = kind === "submit" ? Object.fromEntries([...new FormData(el)].filter(([, v]) => typeof v === "string")) : {}
+    if (kind === "change" && el.type === "file") return
+    // What stands before the cursor, for a list of names that fit the word there.
+    if (kind === "input" && el.selectionStart != null) fields.before = el.value.slice(0, el.selectionStart)
     happened(box, { name: el.getAttribute(`on-${kind}`), value: el.getAttribute("data-value") ?? String(el.value ?? ""), fields })
   }
   // A dialog tells only itself that it closed, so that is caught on the way down.
@@ -817,17 +829,121 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     const at = all.findIndex((el) => el.hasAttribute("aria-selected"))
     if (event.key === "ArrowDown") mark(list, (at + 1) % all.length)
     else if (event.key === "ArrowUp") mark(list, (at || all.length) - 1)
-    else if (event.key === "Enter" || event.key === "Tab") all[at].click()
+    // One for what was typed before is no answer to what stands there now.
+    else if (event.key === "Enter" || event.key === "Tab") list.closest("[data-now-late]") || all[at].click()
     else if (event.key === "Escape") list.hidden = true
     else return
     event.preventDefault()
     event.stopImmediatePropagation()
   })
   root.addEventListener("keydown", (event) => {
-    // Under a finger it is a new line, and Send is beside it.
+    // Under a finger it is a new line, and Send is beside it. With Alt it goes as a hold on Send does.
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || !event.target.hasAttribute("enter-sends") || matchMedia("(pointer: coarse)").matches) return
     event.preventDefault()
-    event.target.form.requestSubmit()
+    const held = event.altKey && event.target.form.querySelector("[on-hold]")
+    if (held) holds(held)
+    else event.target.form.requestSubmit()
+  })
+
+  // A button with `on-hold` has a second way: held for a moment, or pressed with the right button. Who leaves it before that does nothing.
+  const HOLD = 450
+  const holds = (el) => happened(el.closest("roam-part"), { name: el.getAttribute("on-hold") })
+  let holding = null
+  function letGo() {
+    clearTimeout(holding?.timer)
+    holding?.el.removeAttribute("data-now-held")
+    holding = null
+  }
+  root.addEventListener("pointerdown", (event) => {
+    const el = event.button === 0 && event.target.closest("[on-hold]:not(:disabled)")
+    if (!el) return
+    el.setAttribute("data-now-held", "")
+    let done = false
+    const timer = setTimeout(() => {
+      done = true
+      el.removeAttribute("data-now-held")
+      holds(el)
+    }, HOLD)
+    holding = { el, timer, done: () => done }
+  })
+  for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, () => {
+    // The press that ends a hold is no press of its own.
+    if (holding?.done()) addEventListener("click", (event) => { event.preventDefault(); event.stopImmediatePropagation() }, { capture: true, once: true, signal: AbortSignal.timeout(50) })
+    letGo()
+  })
+  root.addEventListener("pointerout", (event) => holding && event.target === holding.el && !holding.el.contains(event.relatedTarget) && !holding.done() && letGo())
+  root.addEventListener("contextmenu", (event) => {
+    const el = event.target.closest("[on-hold]:not(:disabled)")
+    if (!el) return
+    event.preventDefault()
+    // A long press on Android tells of both.
+    if (holding) return
+    holds(el)
+  })
+
+  // ---- Files. An element with `takes-files` gets those that are pasted in it, chosen by a file field in it, or dropped on what is around it. Each is sent at once,
+  // and the part is told with that name what became of it: `fields` has a `key` for each file, its `name` and `size`, and its `state`, which is sending (with how
+  // much of it is there in `sent`, in percent), sent (with what the server calls it in `file`, and `picture` when a browser can show it) or failed (with the reason in `why`).
+  function takeFiles(el, files) {
+    const { place } = el.closest("roam-part")
+    const name = el.getAttribute("takes-files")
+    // The part can be drawn anew meanwhile, or be away while its state goes on.
+    const last = el.closest("roam-part")
+    const tell = (fields) => happened(boxes().find((box) => box.place === place) ?? last, { name, fields })
+    for (const file of files) {
+      const key = String(crypto.getRandomValues(new Uint32Array(1))[0])
+      const base = { key, name: file.name || "file", size: String(file.size) }
+      let told = performance.now()
+      tell({ ...base, state: "sending", sent: "0" })
+      upload(file, (share) => {
+        if (share >= 1 || performance.now() - told < 250) return
+        told = performance.now()
+        tell({ ...base, state: "sending", sent: String(Math.floor(share * 100)) })
+      }).then((got) => tell(got.problem ? { ...base, state: "failed", why: got.problem } : { ...base, state: "sent", file: got.file, picture: got.picture ? "yes" : "" }))
+    }
+  }
+  // The nearest one to an element: around it, or else in what is around it.
+  function takerFor(target) {
+    for (let el = target; el && el !== document; el = el.parentNode) {
+      const found = el.matches?.("[takes-files]") ? el : el.querySelector?.("[takes-files]")
+      if (found?.checkVisibility()) return found
+    }
+  }
+  root.addEventListener("change", ({ target }) => {
+    const el = target.type === "file" && target.closest("[takes-files]")
+    if (!el) return
+    takeFiles(el, [...target.files])
+    target.value = "" // so the same one can be chosen again
+  })
+  root.addEventListener("paste", (event) => {
+    const el = event.target.closest("[takes-files]")
+    const files = [...(event.clipboardData?.files ?? [])]
+    // Words copied from an office program come with a picture of them.
+    if (!el || !files.length || event.clipboardData.getData("text/plain")) return
+    event.preventDefault()
+    takeFiles(el, files)
+  })
+  const drops = (event) => event.dataTransfer?.types.includes("Files")
+  function dropsOn(el) {
+    for (const old of root.querySelectorAll("[data-now-dropping]")) if (old !== el) old.removeAttribute("data-now-dropping")
+    if (el && !el.hasAttribute("data-now-dropping")) el.setAttribute("data-now-dropping", "")
+  }
+  // Without this the browser would leave the page and open the file.
+  addEventListener("dragover", (event) => {
+    if (!drops(event)) return
+    event.preventDefault()
+    const el = takerFor(event.target)
+    event.dataTransfer.dropEffect = el ? "copy" : "none"
+    dropsOn(el)
+  })
+  addEventListener("dragleave", (event) => event.relatedTarget || dropsOn(null))
+  addEventListener("drop", (event) => {
+    if (!drops(event)) return
+    event.preventDefault()
+    dropsOn(null)
+    const el = takerFor(event.target)
+    // A folder has no type and can't be read as a file.
+    if (el) takeFiles(el, [...event.dataTransfer.items].filter((one) => one.kind === "file" && !one.webkitGetAsEntry?.()?.isDirectory).map((one) => one.getAsFile()))
   })
 
   // A field with `on-keys` gives every key, typed text and paste to its part and keeps nothing itself.
@@ -997,6 +1113,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (box) happened(box, what)
       return Boolean(box)
     },
+    has: (part, scope = "") => boxes().some((box) => box.scope === scope && (box.entry.full === part || box.entry.replaces === part)),
     // Scrolls to one item of the chat, as soon as it is drawn.
     reveal(key) {
       revealing = key

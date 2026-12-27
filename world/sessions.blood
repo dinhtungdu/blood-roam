@@ -62,11 +62,11 @@ fn awake(root: str, id: str) -> host.Conversation needs { World, std.sys.Fs } fa
 /// Puts a message or a plugin's entry in a conversation. The first message names a session that has no name yet.
 pub fn say(root: str, id: str, m: host.Said) needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
     let c = awake(root, id)?
-    host.say_in(root, c.id, m)?
+    host.say_with(root, c.id, m)?
     if !m.entry.is_empty() || !c.parent.is_empty() { return }
     let at = host.session_of(id)
     if look({ t => t.get(at).map({ move x => x.name }) })? != .Some(host.NO_TITLE) { return }
-    let name = host.title_of(m.text)
+    let name = host.title_for(m.text, m.files)
     change<()>({ mut t => try t.rename(roam.Who { kind: "roam" }, at, name) })?
 }
 
@@ -75,7 +75,7 @@ pub fn say(root: str, id: str, m: host.Said) needs { World, std.sys.Clock, std.s
 pub fn begin(root: str, b: host.Begin, by: roam.Who) -> host.Conversation needs { World, std.sys.Clock, std.sys.Fs } fails { No, host.Refused, std.sys.IoError } {
     if !b.parent.is_empty() { return host.begin_in(root, b, "")? }
     let now = std.sys.Clock.wall().ns / 1_000_000
-    let name = if b.title.trim().is_empty() { host.title_of(b.text) } else { b.title.clone() }
+    let name = if b.title.trim().is_empty() { host.title_for(b.text, b.files) } else { b.title.clone() }
     let one = change({ mut t => try t.add(SESSION, name, b.at, by, now, "making") })?
     let made = try { host.begin_in(root, b, one.id)? } catch { e => {
         change<()>({ mut t => .Ok({ let _ = t.sweep(one.id) }) })?

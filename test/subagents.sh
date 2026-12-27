@@ -42,6 +42,7 @@ want "$(callable 1)" "subagents__spawn" "the main agent can start some"
 
 # Two at once. Both answer while the main agent is still at its own work.
 say "$(spawn one "$(bash_task 'sleep 1; echo first')")
+THEN
 $(spawn two "$(bash_task 'sleep 1; echo second')")
 THEN
 $(bash_task 'sleep 6; echo mine')"
@@ -61,6 +62,7 @@ want "$(others | jq -c 'select(.name=="one") | [.state, .since > 0, .touched > .
 can=$(callable 2); want "$can" "subagents__send" "a subagent can write"
 [[ $can != *subagents__spawn* && $can != *subagents__stop* ]] || { echo "FAIL: a subagent got the main agent's tools"; exit 1; }
 tell $id.2 "$(spawn three x)
+THEN
 $(bash_task "plugin ask subagents spawn '{\"name\":\"three\",\"task\":\"x\"}'")"; rest 2
 want "$(log $id.2)" "there is no tool subagents__spawn" "a subagent that calls it anyway"
 want "$(results $id.2)" "Only the main agent of a chat can use spawn" "and in its shell"
@@ -75,20 +77,24 @@ RUN {\"name\":\"reply\",\"input\":{\"n\":4}}" "{\"once\":true,\"schema\":$shape}
 $(spawn words "$(bash_task 'sleep 2')" "{\"once\":true,\"schema\":$shape}")
 $(spawn plain "$(bash_task 'sleep 2; echo waited')" '{"wait":true}')"
 comes 'log | tail -1' '"waiting"' "the calls wait"; say 'a word meanwhile'; rest
-got=$(results | tail -3)
+got=$(results | tail -3); named() { others | jq -r --arg name "$1" 'select(.name==$name).id' | tail -1 | cut -d. -f2; }; count=$(named count); words=$(named words); plain=$(named plain)
 want "$got" '{"result":{"n":4}}' "an answer in a shape"; want "$got" '{"error":"It answered without calling reply: Done' "one that only has words"; want "$got" "waited" "and one that waited without a shape"
-want "$(results $id.4)" 'that doesn'"'"'t fit: `n` must be an integer' "a wrong shape is told"
-want "$(log $id.5 | jq -r 'select(.key=="reply").text')" "Call the reply tool" "words are asked for the shape once"
-want "$(log $id.5 | jq -r 'select(.key=="reply").text' | lines)" 1 "and only once"
-want "$(for n in 4 5 6; do log $id.$n | jq -r 'select(.kind=="call" and .tool=="bash").at'; done | sort -n | tail -1 | xargs -I{} expr $(for n in 4 5 6; do log $id.$n | jq -r 'select(.kind=="result" and .tool=="bash").at'; done | sort -n | head -1) \> {})" 1 "they worked at the same time"
-want "$(others | jq -r 'select(.archived>0).name' | tr '\n' ' ')" "count words " "once: put away when they answered"
+want "$(results $id.$count)" 'that doesn'"'"'t fit: `n` must be an integer' "a wrong shape is told"
+want "$(log $id.$words | jq -r 'select(.key=="reply").text')" "Call the reply tool" "words are asked for the shape once"
+want "$(log $id.$words | jq -r 'select(.key=="reply").text' | lines)" 1 "and only once"
+want "$(for n in $count $words $plain; do log $id.$n | jq -r 'select(.kind=="call" and .tool=="bash").at'; done | sort -n | tail -1 | xargs -I{} expr $(for n in $count $words $plain; do log $id.$n | jq -r 'select(.kind=="result" and .tool=="bash").at'; done | sort -n | head -1) \> {})" 1 "they worked at the same time"
+want "$(others | jq -r 'select(.archived>0).name' | sort | tr '\n' ' ')" "count words " "once: put away when they answered"
 want "$(reports | lines)" 2 "a call that waits is told once"
 
 # Only the tools it was given.
 say "$(spawn reader "$(bash_task 'echo no')" '{"wait":true,"tools":["read"]}')
+THEN
 $(spawn none "$(bash_task 'echo no')" '{"wait":true,"tools":[]}')
+THEN
 $(spawn wrong x '{"tools":["reed"]}')
+THEN
 $(spawn one x)
+THEN
 $(spawn main x)"; rest
 want "$(tools_of "$(number reader)")" "read codemode" "one tool, and scripts"; want "$(callable "$(number reader)")" "read subagents__send subagents__answer subagents__list" "one tool, and those to talk with"
 want "$(asked "$(number none)" | jq -c '.tools // []')" "[]" "none at all"
@@ -99,13 +105,17 @@ got=$(results | tail -5); want "$got" "There is no tool reed to give" "a tool th
 say 'the word is plum'; rest
 say "secret question
 $(spawn away "$(bash_task pwd)" "{\"wait\":true,\"location\":{\"folder\":\"$work/other\"}}")
+THEN
 $(spawn copy "what was the word" '{"wait":true,"context":"fork"}')
+THEN
 $(spawn lost x '{"location":{"folder":"/no/such"}}')"; rest
 want "$(results $id.$(number away))" "$work/other" "it works in its own folder"; want "$(results | tail -3)" "There is no folder /no/such" "one that isn't there"
 copy=$(asked "$(number copy)"); want "$copy" "the word is plum" "a copy knows what was said"; [[ $copy != *"secret question"* ]] || { echo "FAIL: a copy has the turn under way"; exit 1; }
 want "$(others | jq -c 'select(.name=="copy").forked')" true "lists say that it is a copy"
 say "$(run update "{\"name\":\"away\",\"location\":null,\"tools\":[\"bash\"]}")
+THEN
 $(run update '{"name":"away","model":"anthropic/none"}')
+THEN
 $(run list '{}')"; rest
 want "$(results | tail -3)" "There is no chat model called anthropic/none" "a model that isn't there"
 want "$(last | jq -c '.agents[] | select(.name=="away") | [.folder, .tools[0], .state]')" "[\"$work\",\"bash\",\"idle\"]" "what the agent changed"
@@ -117,6 +127,7 @@ THEN
 $(run answer '{"name":"two"}')"; rest
 want "$(results | tail -2)" '{"text":"Done: again' "a message that waits for its answer"; want "$(last)" '"state":"idle","text":"Done: again' "the answer is there to read"
 tell $id.2 "$(run send '{"to":"main","message":"a note"}')
+THEN
 $(run send '{"to":"two","message":"from one"}')"
 comes "log | jq -c 'select(.text==\"a note\").by'" '{"kind":"conversation","id":"'$id'.2","name":"one"}' "one writes to main"
 comes "log $id.2 | jq -r 'select(.by.kind==\"subagent\") | .by.name + \": \" + .text'" "two: Done: from one" "another's answer comes to the one who asked"
@@ -131,6 +142,7 @@ want "$(others | jq -c 'select(.name=="bad") | [.state, .why]')" '["failed","' "
 
 # A crash and a restart while they work. Each still reports once.
 say "$(spawn cut "$(bash_task "sleep 5.$port; echo again")")
+THEN
 $(spawn long "$(bash_task "sleep 7.$port; echo outlived")")"
 soon 30 pgrep -f "^sleep 7.$port" > /dev/null; soon 30 pgrep -f "^sleep 5.$port" > /dev/null
 end_session "$(cat "$work/data/sessions/$id/$(number cut)/pid")"

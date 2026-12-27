@@ -8,7 +8,26 @@ const STYLE: str = """
 .composer:is(:hover, :focus-within) { box-shadow: 0 0 0 1px light-dark(rgb(22 22 20 / 0.12), rgb(255 255 255 / 0.15)), 0 2px 4px light-dark(rgb(22 22 20 / 0.04), rgb(0 0 0 / 0.3)), 0 10px 30px light-dark(rgb(22 22 20 / 0.08), rgb(0 0 0 / 0.4)) }
 .composer > textarea { display: block; min-height: 36px; padding: 6px 11px; background: none; outline: 0; line-height: 24px }
 .composer > .acts { display: flex; align-items: center; justify-content: end; gap: 8px; margin-top: 4px }
-.composer .send { border-radius: 50% }
+.composer .send { border-radius: 50%; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none }
+.composer .send[data-now-held] { scale: 0.86; transition: scale 450ms }
+/* The field for files is there for the keyboard and out of sight. */
+.composer .add { position: relative; margin: 0 }
+.composer .add > input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none }
+.composer .add:has(:focus-visible) { outline: 2px solid var(--studio-blue); outline-offset: 2px }
+.composer[data-now-dropping] { box-shadow: 0 0 0 2px var(--studio-blue), var(--studio-lift) }
+.attached { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 6px 6px 8px }
+.attached > .one { position: relative; display: flex; max-width: 100% }
+.attached img { display: block; width: 72px; height: 72px; border-radius: var(--studio-corner); object-fit: cover; box-shadow: var(--studio-edge) }
+.attached .file { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 260px; min-height: 36px; padding: 0 12px; border-radius: var(--studio-corner); background: var(--semantic-color-background-fill-secondary); color: var(--studio-ink); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.attached .file { padding-right: 36px }
+.attached .file > .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.attached .file > :is(small, .icon) { flex: none; color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums }
+.attached .file > .icon { width: 16px; height: 16px }
+.attached .bad { color: var(--studio-failed) }
+.attached .drop { position: absolute; top: 4px; right: 4px; width: 28px; min-height: 28px; border-radius: 50% }
+.attached .drop .icon { width: 16px; height: 16px }
+.attached img + .drop { background: var(--studio-raised); box-shadow: var(--studio-lift); width: 24px; min-height: 24px }
+.attached .drop::after { content: ''; position: absolute; inset: -8px }
 .composer .send:disabled { background: none; color: var(--studio-ink) }
 .composer .write { display: none }
 .below { display: flex; flex: none; align-items: center; gap: 8px; width: min(100% - 24px, 802px); min-height: 28px; margin: -4px auto 8px; padding: 0 5px }
@@ -17,7 +36,8 @@ const STYLE: str = """
 @media (width < 48rem) and (pointer: coarse) {
   .chat-foot > * > * > .composer { width: 100%; margin: 0 }
   /* Each has 44 to press, by reaching out at the side away from the other. */
-  .composer .acts > :is(.stop, .send)::after { inset: -4px 0 }
+  .composer .acts > :is(.add, .stop, .send)::after { content: ''; position: absolute; inset: -4px 0 }
+  .composer .add::after { left: -8px }
   .composer .stop::after { left: -8px }
   .composer .send::after { right: -8px }
   /* Empty and left, it is a pill in one row with the others. Its field is out of sight and not gone. */
@@ -29,6 +49,7 @@ const STYLE: str = """
   .rests .acts .sign::after { content: none }
   .rests .write { display: inline-flex }
   .rests .send { display: none }
+  .rests .add { position: absolute; opacity: 0; pointer-events: none }
   /* Stop comes first, away from what is for talking. */
   .rests .stop { order: -1; margin-right: 8px }
   /* The box grows out of the pill. Only its ground moves: the field is there whole from the first moment, as an iPhone wants it for its keyboard. */

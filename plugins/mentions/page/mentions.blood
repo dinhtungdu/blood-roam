@@ -1,0 +1,128 @@
+/// The list that comes up while someone types `@` in a message: people, chats, projects, things, skills and files in one, the best first.
+/// Chats and projects are on the page already. The rest comes from the server side, which asks each plugin that has something to name.
+namespace mentions.page
+
+@derive(std.Json)
+struct Row { pub kind: str, pub label: str, pub of: std.json.Value = std.json.Value.Null, pub score: u64 = 1, pub about: str = "", pub icon: str = "" }
+
+@derive(std.Json)
+struct Rows { pub text: str, pub rows: Vec<Row> = [] }
+
+/// What the message box gives.
+@derive(std.Json)
+struct Typing { pub text: str = "", pub word: str = "", pub cwd: str = "", pub on: str = "" }
+
+@derive(std.Json)
+struct Find { pub text: str, pub cwd: str, pub on: str }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str }
+
+@derive(std.Json)
+struct Session { pub session: str }
+
+@derive(std.Json)
+struct In { pub place: str }
+
+const STYLE: str = """
+.menu button.names { display: flex; align-items: center; justify-content: flex-start; gap: 8px }
+.names > .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.names > .name { flex: none; max-width: 78%; overflow: hidden; text-overflow: ellipsis; font-weight: 500 }
+.names > small { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; color: var(--semantic-color-text-secondary) }
+"""
+
+/// How many the list has, and how many of one kind while nothing is typed.
+const MOST: u64 = 12
+const FEW: u64 = 3
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "menu", slot: "composer.menu" },
+        roam.Part { name: "list", slot: "mentions.list", reads: ["sessions", "me", "session"] },
+        roam.Part { name: "style", slot: "over" },
+    ] } }
+    if a.part == "style" { return roam.Answer { html: "<style>$STYLE</style>" } }
+    if a.part == "menu" {
+        let t = roam.from<Typing>(a.given) ?? Typing {}
+        if !t.word.starts_with("@") { return roam.Answer {} }
+        // The last answer stays until the next one is there, so the list doesn't blink with each letter.
+        return roam.Answer { html: roam.slot_with("mentions.list", "", "mentions/search", roam.json(Find { text: t.word[1..t.word.len()].clone(), cwd: t.cwd.clone(), on: t.on.clone() })).replace("<roam-slot ", "<roam-slot keeps ") }
+    }
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: "composer/composer", name: "name", value: a.happened.value.clone() }) }] } }
+    let got = roam.from<Rows>(a.given) ?? return roam.Answer {}
+    let here = (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).id.clone()
+    let all = near(got.text, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects, here)
+    for r in got.rows { all.push(r.clone()) }
+    roam.Answer { html: list(all, got.text) }
+}
+
+/// The chats and projects that fit. Their list is the newest first already.
+fn near(text: str, sessions: [roam.Session], projects: [roam.Project], here: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for s in sessions { if s.id != here {
+        let score = roam.fits(text, s.title)
+        if score > 0 { out.push(Row { kind: "mentions/chat", label: s.title.clone(), of: roam.json(Session { session: s.id.clone() }), score, about: "Chat", icon: roam.creature(s.id, roam.mood(s), 16) }) }
+    } }
+    for p in projects {
+        let score = roam.fits(text, p.name)
+        if score > 0 { out.push(Row { kind: "mentions/place", label: p.name.clone(), of: roam.json(In { place: p.id.clone() }), score, about: "Project", icon: roam.icons.FOLDER }) }
+    }
+    out
+}
+
+fn list(all: Vec<Row>, text: str) -> str {
+    // Of the same score the order stays, so what stands first there comes first here.
+    let order: Vec<(u64, u64)> = []
+    for i in 0..all.len() { order.push((i, all[i].score)) }
+    order.sort_by({ a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
+    let out = ""
+    let shown: u64 = 0
+    let kinds: std.Map<str, u64> = std.Map.new()
+    for o in order {
+        let r = all[o.0]
+        let n = kinds.lookup(r.kind) ?? 0
+        if shown == MOST || text.is_empty() && n == FEW { continue }
+        kinds.insert(r.kind.clone(), n + 1)
+        shown += 1
+        // A path says its last name first, because that is what was typed.
+        let (name, about) = if r.kind == "files/file" { parted(r.label) } else { (r.label.clone(), r.about.clone()) }
+        let sign = if r.icon.starts_with("<") { r.icon.clone() } else if r.icon.is_empty() { roam.icon(roam.icons.SHAPES) } else { roam.icon(r.icon) }
+        out.push("<button type=\"button\" role=\"option\" class=\"names\" keep-focus on-click=\"pick\" key=\"${roam.safe("${r.kind} ${r.label} ${r.of.encode()}")}\" data-value=\"${roam.safe(std.json.encode(roam.Mention { kind: r.kind.clone(), label: r.label.clone(), of: r.of.clone() }))}\">$sign<span class=\"name\">${roam.safe(name)}</span>${if about.is_empty() { "" } else { "<small>${roam.safe(about)}</small>" }}</button>")
+    }
+    if out.is_empty() { "" } else { "<div class=\"menu\" role=\"listbox\" aria-label=\"What to name\" picks>$out</div>" }
+}
+
+fn parted(path: str) -> (str, str) {
+    let b = std.bytes.of_str(path)
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    let from = end
+    while from > 0 && b[from - 1] != '/' { from -= 1 }
+    (path[from..path.len()].clone(), if from == 0 { "" } else { path[0..from - 1].clone() })
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "the list has the best of all kinds first, and a few of each before anything is typed" {
+    let s = [roam.Session { id: "1", title: "Report <b>" }, roam.Session { id: "2", title: "My report" }, roam.Session { id: "3", title: "Here" }]
+    let all = near("rep", s, [roam.Project { id: "9", name: "Reports", role: "admin" }], "3")
+    all.push(Row { kind: "files/file", label: "src/rep.ts", score: 80 })
+    let html = list(all, "rep")
+    let at = in_order(html, ["Report &lt;b&gt;", "Reports", "rep.ts", "My report"])
+    assert at && html.contains("<small>src</small>") && html.contains("&quot;session&quot;:&quot;1&quot;")
+    let many: Vec<Row> = []
+    for i in 0..9 { many.push(Row { kind: "files/file", label: "f$i" }) }
+    assert list(many, "").split("<button").len() == 4 && list(many, "f").split("<button").len() == 10 && list([], "x").is_empty()
+    assert parted("a/b/").0 == "b/" && parted("a/b/").1 == "a" && parted("x").1.is_empty()
+}
+
+/// Whether these stand in this order.
+priv fn in_order(html: str, words: [str]) -> bool {
+    let last: u64 = 0
+    for w in words {
+        let at = html.find("<span class=\"name\">$w</span>") ?? return false
+        if at < last { return false }
+        last = at
+    }
+    true
+}

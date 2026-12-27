@@ -1,4 +1,4 @@
-/// The Instructions pane next to a chat, and the list that comes up while a message begins with `/` or names a skill with `@`.
+/// The Instructions pane next to a chat, and the list of saved prompts that comes up while a message begins with `/`. Skills are in the list of the plugin `mentions`.
 namespace prompt.page
 
 @derive(std.Json)
@@ -206,29 +206,22 @@ fn section(h: Here, s: roam.Session, projects: [roam.Project], look: Look, kind:
     "<section key=\"$kind\"><div class=\"head\"><h3>$name</h3></div><p class=\"note\">${help(kind)}</p>$boxes<p class=\"note\">$from$back</p>${said(look, kind)}$empty<ul>$list</ul></section>"
 }
 
-/// The skills or saved prompts that fit what is being typed. Each button's value is the whole message with that name in it.
+/// The saved prompts that fit what is being typed. Each button's value is the whole message with that name in it.
 fn menu(h: Here, text: str) -> str {
-    let b = std.bytes.of_str(text)
-    let from = b.len()
-    while from > 0 && !std.bytes.is_space(b[from - 1]) { from -= 1 }
-    let word = text[from..text.len()].clone()
-    let kind = if word.starts_with("/") && from == 0 { "template" } else if word.starts_with("@") { "skill" } else { return "" }
-    let typed = std.text.lower(word[1..word.len()])
-    // Names that begin with it come before names that only have it in them.
-    let first: Vec<Doc> = []
-    let second: Vec<Doc> = []
+    if !text.starts_with("/") || std.text.split_whitespace(text).len() != 1 || text.trim() != text { return "" }
+    // Of the same score the order stays.
+    let all: Vec<(u64, Doc)> = []
     for d in h.docs {
-        if d.kind != kind || !d.why.is_empty() || std.text.split_whitespace(d.name).len() != 1 { continue }
-        let name = std.text.lower(d.name)
-        if name.starts_with(typed) { first.push(d.clone()) } else if name.contains(typed) { second.push(d.clone()) }
+        if d.kind != "template" || !d.why.is_empty() || std.text.split_whitespace(d.name).len() != 1 { continue }
+        let score = roam.fits(text[1..text.len()], d.name)
+        if score > 0 { all.push((score, d.clone())) }
     }
-    for d in second { first.push(d.clone()) }
-    if first.is_empty() { return "" }
-    let before = text[0..from].clone()
-    let out = "<div class=\"menu\" role=\"listbox\" aria-label=\"${if kind == "skill" { "Skills" } else { "Saved prompts" }}\" picks>"
-    for d in first {
-        let sign = word[0..1].clone()
-        out.push("<button type=\"button\" role=\"option\" keep-focus on-click=\"pick\" key=\"${roam.safe(d.path)}\" data-value=\"${roam.safe(before)}$sign${roam.safe(d.name)} \"><strong>$sign${roam.safe(d.name)}</strong> <small>${roam.safe(if d.hint.is_empty() { d.about.clone() } else { "${d.hint} · ${d.about}" })}</small></button>")
+    if all.is_empty() { return "" }
+    all.sort_by({ a, b => b.0.cmp(a.0) })
+    let out = "<div class=\"menu\" role=\"listbox\" aria-label=\"Saved prompts\" picks>"
+    for one in all {
+        let d = one.1
+        out.push("<button type=\"button\" role=\"option\" keep-focus on-click=\"pick\" key=\"${roam.safe(d.path)}\" data-value=\"/${roam.safe(d.name)} \"><strong>/${roam.safe(d.name)}</strong> <small>${roam.safe(if d.hint.is_empty() { d.about.clone() } else { "${d.hint} · ${d.about}" })}</small></button>")
     }
     "$out</div>"
 }
@@ -236,9 +229,9 @@ fn menu(h: Here, text: str) -> str {
 @export("part")
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
 
-test "the list has what fits the last word" {
-    let h = Here { session: "1", docs: [Doc { kind: "skill", from: "home", path: "/a", name: "prerelease" }, Doc { kind: "skill", from: "home", path: "/b", name: "release" }, Doc { kind: "template", from: "home", path: "/c", name: "review" }] }
-    let at = menu(h, "Then <b> @REL")
-    assert at.contains("data-value=\"Then &lt;b&gt; @release \"") && (at.find("@release") ?? 9999) < (at.find("@prerelease") ?? 0) && !at.contains("review")
-    assert menu(h, "/r").contains("/review ") && menu(h, "a /r").is_empty() && menu(h, "/review x").is_empty() && menu(h, "me@rel").is_empty() && menu(h, "@none").is_empty()
+test "the list has the saved prompts that fit" {
+    let h = Here { session: "1", docs: [Doc { kind: "skill", from: "home", path: "/a", name: "review" }, Doc { kind: "template", from: "home", path: "/b", name: "a-review" }, Doc { kind: "template", from: "home", path: "/c", name: "review" }] }
+    let at = menu(h, "/REV")
+    assert at.contains("data-value=\"/review \"") && (at.find("/review ") ?? 9999) < (at.find("/a-review ") ?? 0) && at.split("<button").len() == 3
+    assert menu(h, "a /r").is_empty() && menu(h, "/review x").is_empty() && menu(h, "/review ").is_empty() && menu(h, "/none").is_empty() && menu(h, "@rev").is_empty()
 }

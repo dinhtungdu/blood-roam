@@ -3,7 +3,9 @@ namespace agent
 
 /// The most that the model gets of a long output.
 const MAX_OUTPUT: u64 = 50_000
-const BASH_TIMEOUT_NS: u64 = 600_000_000_000
+/// How long a command may run when the agent says nothing else, and the longest it can ask for, in seconds.
+const BASH_SECONDS: i64 = 600
+const LONGEST_BASH: i64 = 86_400
 
 pub struct ToolFailed { message: str }
 
@@ -21,7 +23,10 @@ priv fn field(input: str, name: str) -> str fails { ToolFailed } {
 }
 
 /// Where a tool works: this computer when `on` is none. `conversation` is the one it works for, and `most` how much of a long output counts.
-struct Spot { root: str, on: Option<host.Computer>, cwd: str, conversation: str = "", most: u64 = MAX_OUTPUT }
+/// `log` is where a command tells what it prints, under its `call` and, in a script, the call `of` that.
+struct Spot { root: str, on: Option<host.Computer>, cwd: str, conversation: str = "", most: u64 = MAX_OUTPUT, log: str = "", call: str = "", of: str = "" }
+
+fn failed(message: str) -> ToolFailed { ToolFailed { message: message.clone() } }
 
 priv fn read_file(at: Spot, path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     try {
@@ -53,41 +58,229 @@ struct Ran { pub output: str, pub code: Option<i64> }
 
 priv fn done<T: std.Json>(text: str, data: T) -> Event { Event { kind: "result", text: text.clone(), data: .Some(roam.json(data)) } }
 
-pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+// ---- Read
+
+/// The most lines that the model gets of a file at once.
+const MOST_LINES: u64 = 2_000
+
+/// `offset` is the first line, from 1.
+@derive(std.Json)
+struct ReadArgs { pub path: str, pub offset: Option<i64> = Option.None, pub limit: Option<i64> = Option.None }
+
+/// The lines of a text that a read gives, and how to go on when there are more.
+priv fn lines_of(text: str, path: str, a: ReadArgs, most: u64) -> str fails { ToolFailed } {
+    let from: u64 = if (a.offset ?? 1) > 1 { ((a.offset ?? 1) - 1).to_u64() } else { 0 }
+    // A script gets a long text whole, because it reads it itself.
+    let few = if most > MAX_OUTPUT { 9_999_999_999 } else { MOST_LINES }
+    if a.limit is .Some(n) { if n < 1 { fail failed("limit must be 1 or more") }; if n.to_u64() < few { few = n.to_u64() } }
+    let b = std.bytes.of_str(text)
+    let all: u64 = if b.is_empty() || b[b.len() - 1] == '\n' { 0 } else { 1 }
+    for c in b { if c == '\n' { all += 1 } }
+    if from > 0 && from >= all { fail failed("offset ${from + 1} is beyond the end of $path, which has $all lines") }
+    let start: u64 = 0
+    let line: u64 = 0
+    while line < from {
+        if b[start] == '\n' { line += 1 }
+        start += 1
+    }
+    // The last whole line that still fits.
+    let end = start
+    let at = start
+    while at < b.len() && line - from < few && at - start < most {
+        if b[at] == '\n' || at + 1 == b.len() {
+            line += 1
+            end = at + 1
+        }
+        at += 1
+    }
+    if line >= all { return text[start..b.len()].clone() }
+    if end == start {
+        let cut = text.floor_char_boundary(start + most)
+        return "${text[start..cut]}\n\n[Line ${from + 1} is longer than ${most / 1000} kB, and this is its beginning. bash can show another part of it, with cut or head -c.]"
+    }
+    "${text[start..end]}\n[Lines ${from + 1} to $line of $all. Go on with offset ${line + 1}.]"
+}
+
+// ---- Edit
+
+@derive(std.Json)
+struct Edit { pub oldText: str, pub newText: str }
+
+/// The changes that a call names. Models send some other forms too: the list as a text, one change alone, or one beside the path. Earlier versions of this tool
+/// had `old` and `new`, which are still in the chats of then.
+priv fn edits_in(input: str) -> Vec<Edit> fails { ToolFailed } {
+    let all = std.json.Value.parse(input) ?? std.json.Value.Null
+    let given = all.get("edits") ?? std.json.Value.Null
+    if given.as_str() is .Some(text) { given = std.json.Value.parse(text) ?? std.json.Value.Null }
+    let out: Vec<Edit> = []
+    if one_edit(given) is .Some(e) { out.push(e.clone()) }
+    for i in 0..(if given is .List { .. } { given.len() } else { 0 }) { out.push(one_edit(given.at(i) ?? std.json.Value.Null) ?? fail failed("each of the edits needs an oldText and a newText")) }
+    if one_edit(all) is .Some(e) { out.push(e.clone()) }
+    if out.is_empty() { fail failed("edits must hold at least one change, with an oldText and a newText") }
+    out
+}
+
+priv fn one_edit(v: std.json.Value) -> Option<Edit> {
+    for names in [("oldText", "newText"), ("old", "new")] {
+        let old = (v.get(names.0) ?? std.json.Value.Null).as_str() ?? continue
+        let new = (v.get(names.1) ?? std.json.Value.Null).as_str() ?? continue
+        return .Some(Edit { oldText: old, newText: new })
+    }
+    .None
+}
+
+/// Puts all changes in at once. Each is looked for in the text as it was, so none depends on another.
+priv fn edited(text: str, edits: [Edit], path: str) -> str fails { ToolFailed } {
+    // A file with Windows' line ends keeps them, and the model needn't know.
+    let wide = text.contains("\r\n")
+    let found: Vec<(u64, u64, str)> = []
+    let n: u64 = 0
+    for e in edits {
+        n += 1
+        let which = if edits.len() == 1 { "the oldText" } else { "the oldText of edit $n" }
+        let old = if wide { e.oldText.replace("\r\n", "\n").replace("\n", "\r\n") } else { e.oldText.clone() }
+        let new = if wide { e.newText.replace("\r\n", "\n").replace("\n", "\r\n") } else { e.newText.clone() }
+        if old.is_empty() { fail failed("$which is empty") }
+        let times = text.split(old).len() - 1
+        if times == 0 { fail failed("$which is not in $path. It must be the same to the letter, with its spaces and line breaks.") }
+        if times > 1 { fail failed("$which occurs $times times in $path, not once. Take more of what stands around it.") }
+        let at = text.find(old) ?? 0
+        found.push((at, at + old.len(), new))
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    let out = ""
+    let kept: u64 = 0
+    for f in found {
+        if f.0 < kept { fail failed("two of the edits change the same place in $path. Make one of them.") }
+        out.push(text[kept..f.0])
+        out.push(f.2)
+        kept = f.1
+    }
+    out.push(text[kept..text.len()])
+    if out == text { fail failed("that changes nothing in $path") }
+    out
+}
+
+/// One at a time for each file, because the calls of one reply run together, and other agents may be at the same file.
+priv fn change_file(at: Spot, path: str, input: str) needs { std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    let edits = edits_in(input)?
+    let who = if at.on is .Some(c) { c.id.clone() } else { "" }
+    let lock = "${at.root}/run/file-${std.hash.fnv1a32(std.bytes.of_str("$who $path")) % 64}.lock"
+    let fd = std.sys.Fs.open(lock, .Append) catch { std.sys.IoError { kind, .. } => fail failed("could not lock $path: $kind") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { std.sys.IoError { kind, .. } => fail failed("could not lock $path: $kind") }
+    write_file(at, path, edited(read_file(at, path)?, edits, path)?)?
+}
+
+// ---- Bash
+
+/// What a command printed, at most its end, and how it ended. None when its time was over.
+struct Heard { text: str, exit: Option<std.sys.Exit> }
+
+/// How often the chat hears what a command prints, and how much of it at most, so that the log of a long build stays small.
+const TELL_MS: i64 = 300
+const TELL_MS_LATER: i64 = 2_000
+const MOST_TOLD: u64 = 2_000
+
+priv fn tell_output(at: Spot, text: str) needs { std.sys.Clock, std.sys.Fs } {
+    if at.log.is_empty() { return }
+    let from = if text.len() > MOST_TOLD { text.floor_char_boundary(text.len() - MOST_TOLD) } else { 0 }
+    append(at.log, Event { kind: "output", call_id: at.call.clone(), of: at.of.clone(), text: text[from..text.len()].clone() }) ?? ()
+}
+
+/// Reads until the command ended. What it left running in the background may still hold its output open, and isn't waited for.
+priv fn listen(mut child: std.sys.IoChild, at: Spot, until: i64) -> Heard needs { std.sys.Clock, std.sys.Fs } {
+    let all = std.bytes.Bytes.new()
+    let cut = false
+    let began = clock_now()
+    let told_at = began
+    let told: u64 = 0
+    let exit: Option<std.sys.Exit> = Option.None
+    let open = true
+    loop {
+        let quiet = true
+        if open {
+            match (try child.read_stdout_within(mut all, 50_000_000)) {
+                .Ok(n) => if n == 0 { open = false } else { quiet = false }
+                .Err(std.sys.IoError { kind, .. }) => if !(kind is std.sys.IoKind.TimedOut) { open = false }
+            }
+        } else if exit.is_none() { exit = child.wait_within(50_000_000) ?? .None }
+        if quiet {
+            if exit.is_some() { break }
+            exit = child.try_wait() ?? .None
+        }
+        let now = clock_now()
+        if now >= until { break }
+        if all.len() > told && now - told_at >= (if now - began > 60_000 { TELL_MS_LATER } else { TELL_MS }) {
+            // Up to the last whole line, so that no letter is cut in two.
+            let end = all.len()
+            while end > told && all.view_of()[end - 1] != '\n' { end -= 1 }
+            if end == told { end = all.len() }
+            tell_output(at, std.text.from_utf8_lossy(all.view_of()[told..end]))
+            told = end
+            told_at = now
+        }
+        // Only the end of it counts.
+        if all.len() > at.most * 4 {
+            let gone = all.len() - at.most * 2
+            all.consume(gone)
+            told = if told > gone { told - gone } else { 0 }
+            cut = true
+        }
+    }
+    let text = std.text.from_utf8_lossy(all.view_of())
+    Heard { text: if cut && text.len() <= at.most { "[earlier output cut]\n$text" } else { tail(text, at.most) }, exit }
+}
+
+priv fn run_bash(at: Spot, command: str, seconds: i64) -> Heard needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ToolFailed } {
+    let cmd = host.command(at.root, at.on, at.cwd, ["bash", "-c", command.clone()]) catch { host.Refused { message } => fail failed(message) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: false }) catch { std.sys.IoError { .. } => fail failed("could not start bash") }
+    let heard = listen(mut child, at, clock_now() + seconds * 1000)
+    if heard.exit.is_none() { child.abort() } else {
+        // What it started in the background goes on.
+        match child.detach() {
+            .Ok(_) => ()
+            .Err(e) => {
+                let std.sys.IoDetachError { child, .. } = move e
+                child.abort()
+            }
+        }
+    }
+    heard
+}
+
+@derive(std.Json)
+struct BashArgs { pub command: str, pub timeout: Option<i64> = Option.None }
+
+pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ToolFailed } {
     if name == "bash" {
+        let a = std.json.decode<BashArgs>(input) catch { std.json.Bad { .. } => fail failed("bash needs a command, and timeout is a whole number of seconds") }
+        let seconds = a.timeout ?? BASH_SECONDS
+        if seconds < 1 || seconds > LONGEST_BASH { fail failed("timeout must be from 1 to $LONGEST_BASH seconds") }
         // The agent works on plugins with these, and a server started at boot may not have them in its PATH.
         // `plugin ask` asks as the agent of this conversation, and not as the person whose computer it is.
         let paths = if at.on.is_none() { "export ROAM_CONVERSATION=${at.conversation} PATH=\"$$PATH:$$HOME/.blood/bin:${std.path.parent(std.sys.Process.self_path() ?? "") ?? ""}\"\n" } else { "" }
-        let script = "$paths${field(input, "command")?}"
-        let cmd = host.command(at.root, at.on, at.cwd, ["bash", "-c", script]) catch { host.Refused { message } => fail ToolFailed { message } }
-        std.sys.timeout(mut cmd, BASH_TIMEOUT_NS)
-        let out = std.sys.Process.run_status(cmd) catch {
-            std.sys.IoError { .. } => fail ToolFailed { message: "could not start bash" }
-        }
-        let text = tail("${out.stdout}${out.stderr}", at.most)
-        let code: Option<i64> = if out.status is std.sys.Exit.Code { code } && !out.timed_out { .Some(code.to_i64()) } else { .None }
-        let said = if out.timed_out { "$text\nstopped after 10 minutes" } else if code == .Some(0) { text.clone() } else { "$text\ncommand failed: ${out.status}" }
-        let e = done(said, Ran { output: text, code })
+        let out = run_bash(at, "$paths${a.command}", seconds)?
+        let code: Option<i64> = if out.exit is .Some(std.sys.Exit.Code { code }) { .Some(code.to_i64()) } else { .None }
+        let how = if out.exit is .Some(e) { "command failed: $e" } else { "stopped after $seconds seconds" }
+        let e = done(if code == .Some(0) { out.text.clone() } else { "${out.text}\n$how" }, Ran { output: out.text.clone(), code })
         e.failed = code != .Some(0)
         return e
     }
     let path = std.path.join(at.cwd, field(input, "path")?)
-    if name == "read" { return Event { kind: "result", text: tail(read_file(at, path)?, at.most) } }
+    if name == "read" { return Event { kind: "result", text: lines_of(read_file(at, path)?, path, read_args(input)?, at.most)? } }
     if name == "write" {
         write_file(at, path, field(input, "content")?)?
         return done("wrote $path", Wrote { path: path.clone() })
     }
     if name == "edit" {
-        let old = field(input, "old")?
-        let text = read_file(at, path)?
-        if old.is_empty() { fail ToolFailed { message: "the old text is empty" } }
-        let parts = text.split(old)
-        if parts.len() != 2 { fail ToolFailed { message: "the old text occurs ${parts.len() - 1} times, not once" } }
-        write_file(at, path, "${parts[0]}${field(input, "new")?}${parts[1]}")?
+        change_file(at, path, input)?
         return done("edited $path", Wrote { path: path.clone() })
     }
-    fail ToolFailed { message: "no such tool: $name" }
+    fail failed("no such tool: $name")
 }
+
+priv fn read_args(input: str) -> ReadArgs fails { ToolFailed } { std.json.decode<ReadArgs>(input) catch { std.json.Bad { .. } => fail failed("read needs a path, and offset and limit are whole numbers") } }
 
 /// Where this call works. Looked up each time, so a computer that agents may no longer use stops them at the next call.
 priv fn spot(s: Settings, input: str) -> Spot needs { host.Reach, std.sys.Env } fails { ToolFailed } {
@@ -139,21 +332,26 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
     }
     let at = spot(s, input)?
     at.most = most
+    at.log = s.log()
+    at.call = o.call.id.clone()
+    at.of = o.of.clone()
     if name == "read" {
         let path = std.path.join(at.cwd, field(input, "path")?)
         if at.on.is_none() { if (try std.sys.Fs.stat(path)).ok() is .Some(f) { if f.kind is std.sys.FileKind.Dir { fail ToolFailed { message: "$path is a folder, and read is for files. bash can list it." } } } }
+        let fetched = std.path.join(s.dir, "fetched-${o.call.id.replace("/", "-")}")
         try {
             let file = path.clone()
             if at.on is .Some(c) {
                 // Its first bytes would do to tell what it is, but then a picture would be fetched twice.
-                file = std.path.join(s.dir, "fetched")
+                file = fetched.clone()
                 std.sys.Fs.write_atomic(file, host.read_there(at.root, c, path)?.view_of())?
             }
             defer if file != path { std.sys.Fs.remove(file) ?? () }
-            if ai.picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.files, "read", b)?] } }
-            if file != path { return Event { kind: "result", text: tail(std.sys.Fs.read_text(file)?, most) } }
+            if fitted_picture(file)? is .Some(b) { return Event { kind: "result", text: "$path is a picture.", images: [ai.keep_picture(s.files, "read", b)?] } }
+            if file != path { return Event { kind: "result", text: lines_of(std.sys.Fs.read_text(file)?, path, read_args(input)?, most)? } }
         } catch {
-            ai.CallFailed { message } => fail ToolFailed { message: message.replace(std.path.join(s.dir, "fetched"), path) }
+            ToolFailed { message } => fail failed(message)
+            ai.CallFailed { message } => fail ToolFailed { message: message.replace(fetched, path) }
             host.Refused { message } => fail ToolFailed { message }
             std.sys.IoError { kind, .. } => fail ToolFailed { message: "could not read $path: $kind" }
             std.Malformed { .. } => fail ToolFailed { message: "$path is not a text file" }
@@ -162,14 +360,35 @@ priv fn call_tool(s: Settings, added: Added, name: str, input: str, o: Open) -> 
     run_tool(at, name, input)?
 }
 
-test "edit refuses text that occurs twice" {
-    provide { std.sys.MemFs, std.sys.Process.Test } {
+priv fn try_tool(at: Spot, name: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } { try { run_tool(at, name, input)?.text.clone() } catch { ToolFailed { message } => message.clone() } }
+
+test "edit puts several changes in at once, and refuses what isn't there once" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test } {
+        for d in ["/run", "/w"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/w/a", "x y x\r\nend")?
+        let w = Spot { root: "", on: .None, cwd: "/w" }
+        assert try_tool(w, "edit", r#"{"path":"a","edits":[{"oldText":"x","newText":"z"}]}"#).starts_with("the oldText occurs 2 times in /w/a, not once")
+        assert try_tool(w, "edit", r#"{"path":"a","edits":[{"oldText":"y x","newText":"z"},{"oldText":"x y","newText":"z"}]}"#).starts_with("two of the edits change the same place")
+        assert try_tool(w, "edit", r#"{"path":"a","edits":[]}"#).contains("at least one change") && try_tool(w, "edit", r#"{"path":"a","edits":[{"oldText":"y","newText":"z"},{"oldText":"q","newText":"z"}]}"#).starts_with("the oldText of edit 2 is not in")
+        assert std.sys.Fs.read_text("/w/a")? == "x y x\r\nend"
+        // The second is looked for in the text as it was. A list that came as a text counts too.
+        assert try_tool(w, "edit", r#"{"path":"a","edits":[{"oldText":"y x\nend","newText":"b\nc"},{"oldText":"x y","newText":"x y"}]}"#).starts_with("two of")
+        assert try_tool(w, "edit", r#"{"path":"a","edits":"[{\"oldText\":\"x\\nend\",\"newText\":\"b\\nc\"},{\"oldText\":\"x y\",\"newText\":\"y\"}]"}"#) == "edited /w/a"
+        assert std.sys.Fs.read_text("/w/a")? == "y b\r\nc" && try_tool(w, "edit", r#"{"path":"a","old":"y","new":"z"}"#) == "edited /w/a"
+    }
+}
+
+test "read gives the lines that were asked for, and says how to go on" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/w")?
-        std.sys.write_text("/w/a", "x y x")?
-        let w = Spot { root: "/", on: .None, cwd: "/w" }
-        let refused = try { let _ = run_tool(w, "edit", r#"{"path":"a","old":"x","new":"z"}"#)?; "" } catch { ToolFailed { message } => message.clone() }
-        assert refused == "the old text occurs 2 times, not once"
-        assert run_tool(w, "edit", r#"{"path":"a","old":"y","new":"z"}"#)?.text == "edited /w/a"
-        assert std.sys.Fs.read_text("/w/a")? == "x z x"
+        std.sys.write_text("/w/a", "1\n2\n3\n4\n5\n")?
+        let w = Spot { root: "", on: .None, cwd: "/w" }
+        assert try_tool(w, "read", r#"{"path":"a"}"#) == "1\n2\n3\n4\n5\n" && try_tool(w, "read", r#"{"path":"a","offset":4}"#) == "4\n5\n"
+        assert try_tool(w, "read", r#"{"path":"a","offset":2,"limit":2}"#) == "2\n3\n\n[Lines 2 to 3 of 5. Go on with offset 4.]"
+        assert try_tool(w, "read", r#"{"path":"a","offset":9}"#) == "offset 9 is beyond the end of /w/a, which has 5 lines"
+        w.most = 5
+        assert try_tool(w, "read", r#"{"path":"a"}"#).starts_with("1\n2\n\n[Lines 1 to 2 of 5.")
+        std.sys.write_text("/w/a", "ééééé")?
+        assert try_tool(w, "read", r#"{"path":"a"}"#).starts_with("éé\n\n[Line 1 is longer") && lines_of("", "a", ReadArgs { path: "a" }, 5)?.is_empty()
     }
 }

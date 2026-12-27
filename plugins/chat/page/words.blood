@@ -80,6 +80,12 @@ priv fn is_trouble(line: str) -> bool {
     false
 }
 
+/// The newest lines of what a command prints while it runs.
+fn end_of(text: str) -> str {
+    let lines = text.trim().lines()
+    if lines.len() <= FIRST { text.trim().clone() } else { std.text.join(lines.slice(lines.len() - FIRST, lines.len()), "\n") }
+}
+
 /// The lines that show first: from where something went wrong on, for one that failed without saying so its end, and else its beginning.
 /// `from` is the number of the first one, and `all` how many there are.
 struct Part { text: str, from: u64, all: u64 }

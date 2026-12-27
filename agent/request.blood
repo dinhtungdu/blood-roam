@@ -8,10 +8,10 @@ pub fn tools(far: bool) -> Vec<Tool> {
     let text = r#"{"type":"string"}"#
     let here = if far { ",\"at_roam\":{\"type\":\"boolean\",\"description\":\"Do it on the computer Roam runs on, in your home folder there.\"}" } else { "" }
     [
-        Tool { name: "read", words: "Read a text file, or look at a PNG, JPEG, GIF or WebP picture.", takes: object("\"path\":$text$here", "\"path\""), safe: true },
+        Tool { name: "read", words: "Read a text file, or look at a PNG, JPEG, GIF or WebP picture. A text is given up to 2000 lines or 50 kB, whichever comes first. For a longer one, `offset` is the line to begin at, from 1, and `limit` how many lines. When you need all of it, go on with offset until its end.", takes: object("\"path\":$text,\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}$here", "\"path\""), safe: true },
         Tool { name: "write", words: "Write a text file, replacing it if it exists.", takes: object("\"path\":$text,\"content\":$text$here", "\"path\",\"content\""), answers: roam.shape<Wrote>() },
-        Tool { name: "edit", words: "Replace one exact piece of text in a file. The old text must occur exactly once.", takes: object("\"path\":$text,\"old\":$text,\"new\":$text$here", "\"path\",\"old\",\"new\""), answers: roam.shape<Wrote>() },
-        Tool { name: "bash", words: "Run a shell command and return its output.", takes: object("\"command\":$text$here", "\"command\""), answers: roam.shape<Ran>() },
+        Tool { name: "edit", words: "Change a file by replacing exact pieces of its text. Each oldText must occur exactly once in the file as it is now, and none may overlap another. Changes in several places of one file go in one call. Two that touch the same or nearby lines are one edit. Keep each oldText as short as it can be and still occur once.", takes: object("\"path\":$text,\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"oldText\":$text,\"newText\":$text},\"required\":[\"oldText\",\"newText\"]}}$here", "\"path\",\"edits\""), answers: roam.shape<Wrote>() },
+        Tool { name: "bash", words: "Run a shell command and return its output. It is ended after 10 minutes, or after `timeout` seconds.", takes: object("\"command\":$text,\"timeout\":{\"type\":\"integer\"}$here", "\"command\""), answers: roam.shape<Ran>() },
         Tool { name: "wait", words: "Do nothing for some seconds, up to a year, and then go on: to look at something again later, or to do something at a certain time (`date` in bash says what time it is now). Nothing runs meanwhile, so a long wait costs nothing, and it outlives restarts. The person sees `reason`, a few words such as \"to look at the build again\". When they write, you are woken early.", takes: object("\"seconds\":{\"type\":\"integer\"},\"reason\":$text", "\"seconds\",\"reason\""), answers: roam.shape<Waited>(), safe: true },
     ]
 }
@@ -23,13 +23,18 @@ priv fn sender(by: roam.Who) -> str {
 }
 
 /// Adds the messages from `sent` up to `end`, which is what the model had been given by then.
-priv fn add_inputs(events: [Event], mut sent: u64, end: u64, mut out: Vec<ai.Message>) {
+priv fn add_inputs(events: [Event], dir: str, mut sent: u64, end: u64, mut out: Vec<ai.Message>) needs { std.sys.Fs } {
     while sent < end && sent < events.len() {
         let e = events[sent]
         if is_input(e) {
             let blocks: Vec<ai.Block> = []
             if e.by is .Some(who) { blocks.push(ai.text_block(sender(who))) }
-            blocks.push(ai.text_block(given(events, sent)))
+            let g = given(events, sent) ?? e.clone()
+            if !g.text.is_empty() { blocks.push(ai.text_block(g.text)) }
+            for p in g.pieces {
+                if !p.text.is_empty() { blocks.push(ai.text_block(p.text)) }
+                if !p.image.is_empty() { if (try ai.picture("$dir/images/${p.image}")) is .Ok(.Some(b)) { blocks.push(b.clone()) } }
+            }
             out.push(ai.Message { role: "user", blocks })
         }
         sent += 1
@@ -58,7 +63,7 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
         if here < view.cut || here >= end { continue }
         if e.kind == "assistant" {
             calls = e.blocks.clone()
-            add_inputs(events, mut sent, e.seen, mut out)
+            add_inputs(events, dir, mut sent, e.seen, mut out)
             out.push(ai.Message { role: "assistant", blocks: e.blocks.clone(), api: e.api.clone(), provider: e.provider.clone(), model: e.model.clone(), stop: e.stop.clone() })
         } else if e.kind == "result" && e.of.is_empty() {
             let blocks: Vec<ai.Block> = [ai.text_block(e.text)]
@@ -73,7 +78,7 @@ priv fn between(events: [Event], dir: str, view: View, end: u64, heard: u64) -> 
             }
         }
     }
-    add_inputs(events, mut sent, heard, mut out)
+    add_inputs(events, dir, mut sent, heard, mut out)
     out
 }
 

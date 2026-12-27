@@ -48,6 +48,11 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             append(log, Event { kind: "done" })?
             continue
         }
+        // Also after a failure, whose message isn't asked again by itself.
+        if !unfinished(events) && has_later(events) {
+            place_later(s)?
+            continue
+        }
         if !needs_reply(events) { return }
         // Looked up for every request, so another model or a new key works in the middle of the work.
         let (name, level) = chosen(events)
@@ -77,6 +82,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
                 }
             }
         }
+        if !claim(s, events)? { continue }
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
@@ -115,15 +121,39 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
     }
 }
 
-/// Runs the calls one after another. Each is written down before it runs, so a later agent knows that it may have done something.
+/// Runs the calls of a reply at the same time, as Pi does, each in a program of its own when there are several. Each is written down before it runs, so a later agent
+/// knows that it may have done something. The results come in the order in which they are done, and the model gets them in the order of its calls.
 priv fn run_calls(s: Settings, log: str, added: Added, calls: [Open]) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
-    for o in calls {
-        // One that runs again after it was cut off is written down already.
-        if !o.running { append(log, Event { kind: "call", call_id: o.call.id.clone(), tool: o.call.name.clone(), wake: o.wake.clone(), text: if o.wake == "signal" { o.value.clone() } else { "" } })? }
-        let out = run_call(s, added, o)
-        out.call_id = o.call.id.clone()
-        out.tool = o.call.name.clone()
-        append(log, out)?
+    if calls.len() == 1 {
+        begin_call(log, calls[0])?
+        return end_call(log, calls[0], run_call(s, added, calls[0]))?
+    }
+    let hands = Hands { words: [std.sys.Process.self_path()?, "hand", s.dir.clone(), s.cwd.clone()] }
+    let done = try run_together(log, calls, mut hands)
+    hands.close()
+    done?
+}
+
+priv fn begin_call(log: str, o: Open) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    // One that runs again after it was cut off is written down already.
+    if !o.running { append(log, Event { kind: "call", call_id: o.call.id.clone(), tool: o.call.name.clone(), wake: o.wake.clone(), text: if o.wake == "signal" { o.value.clone() } else { "" } })? }
+}
+
+priv fn end_call(log: str, o: Open, move out: Event) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    out.call_id = o.call.id.clone()
+    out.tool = o.call.name.clone()
+    append(log, out)?
+}
+
+priv fn run_together(log: str, calls: [Open], mut hands: Hands) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let next: u64 = 0
+    while next < calls.len() || hands.busy() > 0 {
+        while next < calls.len() && hands.busy() < HANDS {
+            begin_call(log, calls[next])?
+            let _ = hands.take(calls[next])?
+            next += 1
+        }
+        for d in hands.done(1_000) { end_call(log, d.0, d.1.clone())? }
     }
 }
 

@@ -99,6 +99,8 @@ pub struct ItemLine {
     pub asks: bool = false
     pub pictures: bool = false
     pub tick: bool = false
+    /// As in `Item`.
+    pub queued: str = ""
 }
 
 /// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), entry (a plugin's own), note or error.
@@ -142,6 +144,11 @@ pub struct Item {
     pub answered: str = ""
     pub answerer: Who = Who {}
     pub given: str = ""
+    /// For a message: the attached files, each at `/api/sessions/SESSION/files/FILE`, and what the text names. The name of a file begins with some letters and a "-".
+    pub files: Vec<str> = []
+    pub mentions: Vec<Mention> = []
+    /// For a message that the agent hasn't read, sent while it worked: `next` when it reads it at its next step, and `later` when it does once its work is done.
+    pub queued: str = ""
 }
 
 /// "requests" is a list of these, the newest first: what waits for the person, wherever it was asked. "requests/past" are the latest that are over.

@@ -1,0 +1,26 @@
+/// What plugins give each other so that a message can name something with `@`. The plugin `mentions` has the list and the place "types" for others.
+namespace roam
+
+/// One type of what can be named, for `adds` with `to: "mentions@1/types"`. `kind` is the type's name in its plugin, as "file", and with a slash it is a kind of thing,
+/// as "documents/document": those are in the list already, and only what the agent reads of them is new.
+/// `search` is the method that finds some, which takes a `Find` and answers a list of `Found`. `expand` is the one that says what the agent reads, which takes an `Expand`
+/// and answers an `Expanded`. It is asked as the agents of the chat, so it gives only what they may read.
+@derive(std.Json, Shape)
+pub struct MentionType { pub kind: str, pub search: str = "", pub expand: str = "" }
+
+/// What is looked for: `text` is what was typed after the `@`. `cwd` and `on` are where a chat will work that isn't there yet.
+@derive(std.Json, Shape)
+pub struct Find { pub text: str, pub cwd: str = "", pub on: str = "" }
+
+/// One that was found. `score` is from `roam.fits`. A press puts `@` and the `label` in the text. `about` is a quiet word beside it.
+@derive(std.Json, Shape)
+pub struct Found { pub label: str, pub of: std.json.Value = std.json.Value.Null, pub score: u64 = 1, pub about: str = "", pub icon: str = "" }
+
+/// What the agent wants to read, and how much of it at most.
+@derive(std.Json, Shape)
+pub struct Expand { pub of: std.json.Value, pub label: str = "", pub bytes: u64 = 50_000, pub lines: u64 = 2_000, pub picture: bool = true }
+
+/// `has` are its ids and what else is short, each a name and a value. `picture` is a file in the session's folder of pictures. `cut` says what was left out and how to get it,
+/// `closed` why the agent may not read it, and `failed` why it could not be read.
+@derive(std.Json, Shape)
+pub struct Expanded { pub has: Vec<Vec<str>> = [], pub text: str = "", pub picture: str = "", pub cut: str = "", pub closed: str = "", pub failed: str = "" }

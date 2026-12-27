@@ -9,7 +9,7 @@ python3 test/model.py $model_port & model=$!
 ssh-keygen -q -t ed25519 -N '' -f "$work/host"; ssh-keygen -q -t ed25519 -N '' -f "$work/other"
 : > "$work/auth"; chmod 600 "$work/auth"
 far_port=$(free_port); closed=$(free_port)
-far() { printf '%s\n' "Port $far_port" "ListenAddress 127.0.0.1" "HostKey $1" "AuthorizedKeysFile $work/auth" "PasswordAuthentication no" "KbdInteractiveAuthentication no" "StrictModes no" "SetEnv WHERE=far" "PidFile none" > "$work/conf"; /usr/sbin/sshd -D -f "$work/conf" 2> /dev/null & sshd=$!; up $far_port; }
+far() { printf '%s\n' "Port $far_port" "ListenAddress 127.0.0.1" "HostKey $1" "AuthorizedKeysFile $work/auth" "PasswordAuthentication no" "KbdInteractiveAuthentication no" "StrictModes no" "SetEnv WHERE=far XDG_CACHE_HOME=$work/cache" "PidFile none" > "$work/conf"; /usr/sbin/sshd -D -f "$work/conf" 2> /dev/null & sshd=$!; up $far_port; }
 far "$work/host"
 export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
 bin/server $port 2> "$work/err" & server=$!
@@ -47,13 +47,18 @@ say() { me -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
 rest() { soon 60 [ ! -e "$work/data/sessions/$id/1/working" ]; } # until the agent is done
 log() { me $url/api/sessions/$id/log/0; }
 results() { log | jq -c 'select(.kind=="result" and .tool!="codemode")' | tail -"$1"; }
-say $'RUN {"name":"bash","input":{"command":"echo at-$WHERE; pwd; exit 3"}}\nRUN {"name":"write","input":{"path":"b.txt","content":"it\'s $HOME\\n"}}\nRUN {"name":"edit","input":{"path":"b.txt","old":"it\'s","new":"é"}}\nRUN {"name":"read","input":{"path":"b.txt"}}\nRUN {"name":"bash","input":{"command":"echo at-$WHERE.","at_roam":true}}'
+say $'RUN {"name":"bash","input":{"command":"echo at-$WHERE; pwd; exit 3"}}\nTHEN\nRUN {"name":"write","input":{"path":"b.txt","content":"it\'s $HOME\\n"}}\nTHEN\nRUN {"name":"edit","input":{"path":"b.txt","old":"it\'s","new":"é"}}\nTHEN\nRUN {"name":"read","input":{"path":"b.txt"}}\nTHEN\nRUN {"name":"bash","input":{"command":"echo at-$WHERE.","at_roam":true}}'
 rest
 want "$(results 5)" "at-far" "a command runs there"; want "$(results 5)" "it's a repo" "in its folder"; want "$(results 5)" "command failed: code(3)" "and its failure is told"
 want "$(results 2)" 'é $HOME' "a file is written, changed and read there"
 want "$(results 1)" '"text":"at-.\n"' "and Roam's own computer is still in reach"
 chmod 750 "$repo/b.txt"; say 'RUN {"name":"edit","input":{"path":"b.txt","old":"é","new":"e"}}'; rest
 want "$(rights "$repo/b.txt")" 750 "an edited file keeps its rights"
+# What someone attaches goes there with the message, and names are found among its files.
+file=$(me --data-binary $'over there\n' "$url/api/uploads/no%20te.txt" | jq -r .file); me -d "$(jq -nc --arg f "$file" --arg r "$repo" '{text:"See @a.txt",files:[$f],mentions:[{kind:"files/file",label:"a.txt",of:{path:($r+"/a.txt")}},{kind:"files/file",label:"it",of:{path:$r}}]}')" $url/api/sessions/$id/say; rest
+got=$(jq -c '.messages[-1].content' "$work/data/sessions/$id/1/request.json"); want "$got" "$work/cache/roam/uploads/$id/$file" "an attached file is copied there"; want "$got" 'over there\n\n</mention>' "and read there"; want "$got" 'label=\"a.txt\">\none\n\n</mention>' "a named file is read there"; want "$got" 'label=\"it\">\na.txt\nb.txt\n</mention>' "and a folder"
+want "$(cat "$work/cache/roam/uploads/$id/$file")" "over there" "it is there for the agent"
+want "$(ask mentions/search '{"text":"a.t"}' "$id")" '"kind":"files/file","label":"a.txt","of":{"path":"'"$repo/a.txt"'"}' "names of its files"
 say 'RUN {"name":"bash","input":{"command":"sleep 71.'$port' & sleep 72.'$port'"}}'
 soon 30 pgrep -f "^sleep 72.$port"; pgrep -f "^sleep 7[12].$port" > /dev/null || { echo "FAIL: it did not start there"; exit 1; }
 me -d '{}' $url/api/sessions/$id/stop
@@ -91,6 +96,7 @@ ask computers/agents "{\"thing\":\"$box\",\"on\":true}" > /dev/null
 where() { jq -nc --arg name "$1" --argjson more "$2" '"RUN " + ({name: "subagents__spawn", input: ({$name, wait: true, task: "RUN {\"name\":\"bash\",\"input\":{\"command\":\"echo at-$WHERE; pwd\"}}"} + $more)} | tojson)' | jq -r .; }
 nothing='{}'
 say "$(where same "$nothing")
+THEN
 $(where near "{\"location\":{\"folder\":\"$work\",\"machine\":\"roam\"}}")"; rest
 said() { me $url/api/sessions/$id.$1/log/0 | jq -r 'select(.kind=="result").text'; }
 want "$(said 2)" "at-far" "a subagent works on its chat's computer"; want "$(said 2)" "it's a repo" "and in its folder"

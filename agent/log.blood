@@ -6,14 +6,18 @@ namespace agent
 /// The version of this format, which the first line has. A change makes it one more, and `read` turns the older one into it.
 pub const LOG_VERSION: u64 = 1
 
-/// `kind` is start, model, user, entry, given, delta, thinking, assistant, call, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// `kind` is start, model, user, queued, taken, asking, entry, given, delta, thinking, assistant, call, output, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
 /// A user event is a message from whoever `by` says: a person, another agent or a plugin. An entry event is a plugin's own: `entry` says which kind of
 /// its own, as "todos/added", and `data` what it is. Its text is for the model, and without one only the chat shows it.
-/// A given event has the text the agent reads in place of the message at the event `seen`, because a plugin changed it.
+/// A queued event is one that is for after the work, and its turn makes a user event of it, with its number in `seen`. A taken event takes the message `seen` back.
+/// An asking event says that the model is given all before the event `seen` now, so nobody can take that back any more. `host/queue.blood` has the rules.
+/// `mentions` is what a message names, and `files` the attached ones, in the session's folder `files`.
+/// A given event has the text the agent reads in place of the message at the event `seen`, because a plugin changed it, and in `pieces` what it reads after that.
 /// A call event says that a tool is about to run. A resumed event says that the agent was cut off, and another one went on.
 /// A waiting event says that a tool isn't done, and a signal event is something it may wait for. A call event with `wake` says why it goes on: time, signal or message.
 /// A call, waiting or result event with `of` is of a script: `of` is the call of `codemode` that made it, whose id and "/c1" is its own. The first call event has it
 /// in `blocks`. What it got and answered is short here, because the script's journal has all of it. The model never sees these.
+/// An output event has the next piece of what the command of a call prints while it runs. Its result has all of it, so only the page reads these.
 /// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
 /// A stopped event says in `by` who stopped it. The answer to a message with `back` goes there, which `host/helpers.blood` sees to.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
@@ -49,6 +53,9 @@ pub struct Event {
     @std.Json(omit_empty: true) pub model: str = ""
     @std.Json(omit_empty: true) pub stop: str = ""
     @std.Json(omit_empty: true) pub usage: Option<ai.Usage> = Option.None
+    @std.Json(omit_empty: true) pub mentions: Vec<roam.Mention> = []
+    @std.Json(omit_empty: true) pub files: Vec<str> = []
+    @std.Json(omit_empty: true) pub pieces: Vec<roam.Piece> = []
     /// For a message: where the answer to it goes, and whether it must have a shape.
     @std.Json(omit_empty: true) pub back: Option<host.Back> = Option.None
     /// When it was written, in milliseconds. A piece of a reply has none.
@@ -66,7 +73,7 @@ pub fn has_calls(blocks: [ai.Block]) -> bool {
 pub fn append(path: str, move e: Event) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move fd)
-    if e.kind != "delta" && e.kind != "thinking" { e.at = .Some(clock_now()) }
+    if e.kind != "delta" && e.kind != "thinking" && e.kind != "output" { e.at = .Some(clock_now()) }
     let line = std.json.encode(e)
     line.push("\n")
     std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
@@ -75,7 +82,8 @@ pub fn append(path: str, move e: Event) needs { std.sys.Clock, std.sys.Fs } fail
 /// Written by a newer Roam, so this one can't know what it says.
 pub struct Newer { version: u64 }
 
-/// Reads every whole event. Only a last line can be cut short, by a crash, and is left out.
+/// Reads every whole event. Only a last line can be cut short, by a crash, and is left out. A message that was taken back is of the kind `gone`, and a queued one that
+/// had its turn is `placed`, so whoever finds a queued one knows that it still waits.
 pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
     let out: Vec<Event> = []
     for line in std.sys.Fs.read_text(path)?.lines() {
@@ -83,7 +91,48 @@ pub fn read(path: str) -> Vec<Event> needs { std.sys.Fs } fails { std.sys.IoErro
         if e.version is .Some(v) { if v > LOG_VERSION { fail Newer { version: v } } }
         out.push(e)
     }
-    out
+    sorted_out(move out)
+}
+
+priv fn sorted_out(move all: Vec<Event>) -> Vec<Event> {
+    let signs: Vec<host.Sign> = []
+    for e in all { signs.push(host.Sign { kind: e.kind.clone(), seen: e.seen, by: e.by.clone().map({ move w => w.kind }) ?? "" }) }
+    let q = host.queue_of(signs)
+    for n in q.gone { all[n] = Event { kind: "gone" } }
+    for i in 0..all.len() { if all[i].kind == "queued" && !q.later.contains(i) { all[i].kind = "placed" } }
+    all
+}
+
+/// Whether a message waits for the end of the work.
+priv fn has_later(events: [Event]) -> bool {
+    for e in events { if e.kind == "queued" { return true } }
+    false
+}
+
+/// Gives the messages their turn that waited for the end of the work, all of them, as Pi does.
+priv fn place_later(s: Settings) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
+    std.sys.Fs.with_lock(std.path.join(s.dir, "say.lock"), .Exclusive) {
+        let i: u64 = 0
+        for e in read(s.log())? {
+            if e.kind == "queued" { append(s.log(), Event { kind: "user", seen: i, text: e.text.clone(), by: e.by.clone(), files: e.files.clone(), mentions: e.mentions.clone() })? }
+            i += 1
+        }
+    }?
+}
+
+/// Says that the model is given these events now, so nobody can take a message among them back any more. Answers false when one was taken back meanwhile.
+priv fn claim(s: Settings, events: [Event]) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, Newer } {
+    let from = first_unseen(events)
+    for e in events { if e.kind == "asking" && e.seen > from { from = e.seen } }
+    let new = false
+    for i in from..events.len() { if is_input(events[i]) { new = true } }
+    if !new { return true }
+    std.sys.Fs.with_lock(std.path.join(s.dir, "say.lock"), .Exclusive) {
+        let now = read(s.log())?
+        for i in from..events.len() { if is_input(events[i]) && !is_input(now[i]) { return false } }
+        append(s.log(), Event { kind: "asking", seen: events.len() })?
+        true
+    }?
 }
 
 pub fn default_model() -> str needs { std.sys.Env } { std.sys.Env.var("ROAM_MODEL") ?? "anthropic/claude-opus-5-5" }
@@ -155,20 +204,23 @@ priv fn first_unseen(events: [Event]) -> u64 {
     out
 }
 
-/// What the model reads for the message at the event `at`.
-priv fn given(events: [Event], at: u64) -> str {
+/// What the model reads for the message at the event `at`, when a plugin said something about it.
+priv fn given(events: [Event], at: u64) -> Option<Event> {
     let i = at + 1
     while i < events.len() {
-        if events[i].kind == "given" && events[i].seen == at { return events[i].text.clone() }
+        if events[i].kind == "given" && events[i].seen == at { return .Some(events[i].clone()) }
         i += 1
     }
-    events[at].text.clone()
+    .None
 }
+
+/// What says nothing of the work itself.
+priv fn is_aside(kind: str) -> bool { kind == "model" || kind == "queued" || kind == "placed" || kind == "taken" || kind == "asking" || kind == "gone" }
 
 /// Whether an agent that ended now would leave something undone.
 priv fn unfinished(events: [Event]) -> bool {
     let out = false
-    for e in events { if e.kind != "model" && (e.kind != "entry" || is_input(e)) { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
+    for e in events { if !is_aside(e.kind) && (e.kind != "entry" || is_input(e)) { out = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped" } }
     out
 }
 
@@ -178,13 +230,14 @@ priv fn cut_off(events: [Event]) -> Option<u64> {
     let began = false
     let again: u64 = 0
     for e in events {
+        if is_aside(e.kind) { continue }
         match e.kind {
             "start" | "done" | "error" | "stopped" => {
                 began = false
                 again = 0
             }
             "resumed" => again += 1
-            "user" | "entry" | "given" | "model" | "signal" => ()
+            "user" | "entry" | "given" | "signal" => ()
             "delta" | "thinking" | "retry" | "shortening" => began = true
             _ => {
                 began = true
@@ -224,4 +277,17 @@ test "a message sent while the model was answering still needs a reply" {
     assert needs_reply([user.clone(), user.clone(), Event { kind: "assistant", seen: 1 }])
     assert !needs_reply([user.clone(), Event { kind: "stopped" }])
     assert needs_reply([user.clone(), Event { kind: "stopped" }, user.clone()])
+}
+
+test "a message for after the work waits for its end, and one that was taken back is no message" {
+    let user = Event { kind: "user", text: "a", by: .Some(roam.Who { kind: "person", id: "5" }) }
+    let later = Event { kind: "queued", text: "b", by: user.by.clone() }
+    let log = sorted_out([user.clone(), Event { kind: "asking", seen: 1 }, later, user.clone(), Event { kind: "taken", seen: 3 }])
+    assert has_later(log) && log[3].kind == "gone" && needs_reply(log) && unfinished(log) && cut_off(log).is_none()
+    log.push(Event { kind: "assistant", seen: 5 })
+    log.push(Event { kind: "done" })
+    assert !needs_reply(log) && !unfinished(log) && has_more(log, 1)
+    log.push(Event { kind: "user", text: "b", seen: 2 })
+    let now = sorted_out(move log)
+    assert now[2].kind == "placed" && !has_later(now) && needs_reply(now)
 }

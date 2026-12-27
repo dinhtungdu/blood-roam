@@ -57,7 +57,7 @@ fn Hands.busy(h: Hands) -> u64 {
 }
 
 /// Gives a call to a hand. Answers whether one was free.
-priv fn Hands.take(mut h: Hands, o: Open) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+fn Hands.take(mut h: Hands, o: Open) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
     for one in mut h.all { if one.call.is_none() {
         // Its program broke down with the call before.
         if one.program.is_empty() { one.program.push(codemode.talk(h.words, .None)?) }
@@ -75,7 +75,7 @@ priv fn Hands.take(mut h: Hands, o: Open) -> bool needs { std.sys.Process } fail
 }
 
 /// The calls that are done, each with what came of it. Waits at most about so long for the first one.
-priv fn Hands.done(mut h: Hands, ms: u64) -> Vec<(Open, Event)> needs { std.sys.Process } {
+fn Hands.done(mut h: Hands, ms: u64) -> Vec<(Open, Event)> needs { std.sys.Process } {
     let out: Vec<(Open, Event)> = []
     // One is waited for as long as it takes. Of several each gets a moment, because there is no waiting for all of them at once.
     let each = if h.busy() > 1 && ms > 0 { 2 } else { ms }
@@ -96,7 +96,7 @@ priv fn Hands.done(mut h: Hands, ms: u64) -> Vec<(Open, Event)> needs { std.sys.
 }
 
 /// Ends all of them, with what they started.
-priv fn Hands.close(move h: Hands) needs { std.sys.Process } {
+fn Hands.close(move h: Hands) needs { std.sys.Process } {
     let Hands { all, .. } = move h
     std.Vec.drain_with(move all) { move one => end_hand(move one) }
 }

@@ -2,6 +2,6 @@ Package {
     name: "agent"
     entry: "agent.main"
     ffi: Ffi {}
-    deps: [Dep { name: "codemode", caps: [.Clock, .Fs, .Process, .Random] }, Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }, Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }]
+    deps: [Dep { name: "codemode", caps: [.Clock, .Fs, .Process, .Random] }, Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }, Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }, Dep { name: "plugin", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }, Dep { name: "roam", caps: [] }, Dep { name: "image", source: .Blood, caps: [] }]
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
 }

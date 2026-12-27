@@ -79,27 +79,51 @@ priv fn ask_hook(s: Settings, name: str, method: str, about: roam.ToolCall, o: O
 }
 
 /// Lets plugins change the messages the model hasn't seen yet, and writes down what they became. Answers whether it wrote anything.
-priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
+priv fn give(s: Settings, log: str, added: Added, events: [Event]) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let wrote = false
-    let i = first_unseen(events)
-    while i < events.len() {
+    for i in first_unseen(events)..events.len() {
         let old = events[i]
         // Only what a person typed can name a saved prompt.
-        if old.kind == "user" && (old.by.clone().map({ move w => w.kind == "person" }) ?? true) && given(events, i) == old.text {
-            let text = old.text.clone()
-            for name in added.message {
-                // One that can't answer now leaves the message as it is.
-                let said = std.json.decode<roam.Hooked>(ask_plugin(s, name, "message", std.json.encode(roam.Message { text: text.clone() }), Open { call: ai.Block { kind: "" } }) ?? "{}") ?? roam.Hooked {}
-                if said.text is .Some(t) { text = t.clone() }
-            }
-            if text != old.text {
-                append(log, Event { kind: "given", text, seen: i })?
-                wrote = true
+        if old.kind != "user" || !(old.by.clone().map({ move w => w.kind == "person" }) ?? true) || given(events, i).is_some() { continue }
+        let m = roam.Message { text: old.text.clone(), mentions: old.mentions.clone() }
+        let pieces: Vec<roam.Piece> = []
+        for f in old.files {
+            match (try place_file(s, f)) {
+                .Ok(path) => m.files.push(path.clone())
+                .Err(ToolFailed { message }) => pieces.push(roam.Piece { text: "The attached file ${host.name_of_upload(f)} could not be brought to where you work: $message" })
             }
         }
-        i += 1
+        for name in added.message {
+            // One that can't answer now leaves the message as it is.
+            let said = std.json.decode<roam.Hooked>(ask_plugin(s, name, "message", std.json.encode(m), Open { call: ai.Block { kind: "" } }) ?? "{}") ?? roam.Hooked {}
+            if said.text is .Some(t) { m.text = t.clone() }
+            for p in said.pieces { pieces.push(p.clone()) }
+        }
+        fit_pieces(s, mut pieces)
+        // Without a plugin that reads them, the agent at least knows where they are.
+        if pieces.is_empty() { for path in m.files { pieces.push(roam.Piece { text: "Attached file: $path" }) } }
+        if m.text != old.text || !pieces.is_empty() {
+            append(log, Event { kind: "given", text: m.text.clone(), seen: i, pieces })?
+            wrote = true
+        }
     }
     wrote
+}
+
+/// Where the agent finds an attached file. On another computer that is a copy, which is made now.
+priv fn place_file(s: Settings, file: str) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { ToolFailed } {
+    let here = "${s.files}/files/$file"
+    if s.on.is_empty() { return here }
+    let root = ai.data_dir()
+    try {
+        let c = host.computer_of("$root/run", s.conversation())? ?? return here
+        let dir = host.run_there(root, c, ["bash", "-c", "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/roam/uploads/$$1; mkdir -p -- \"$$d\" && cd -- \"$$d\" && pwd", "roam", s.session()], 20)?.trim().clone()
+        host.write_there(root, c, "$dir/$file", std.sys.Fs.read(here)?.view_of())?
+        "$dir/$file"
+    } catch {
+        host.Refused { message } => fail failed(message)
+        std.sys.IoError { kind, .. } => fail failed("$kind")
+    }
 }
 
 /// Runs a tool between the hooks of the plugins, or lets it go on after it waited. This is the one way to a tool, with every check on it, for whatever calls one.

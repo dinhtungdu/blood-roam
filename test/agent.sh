@@ -12,16 +12,34 @@ up $model_port
 export ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$PWD/test/models.json ROAM_MODEL=anthropic/test ROAM_DATA=$data
 log=$work/log.jsonl
 say() { jq -nc --arg t "$1" '{kind:"user",text:$t}' >> "$log"; }
-last() { jq -rc 'select(.kind!="delta" and .kind!="call")' "$log" | tail -"${1:-1}"; }
+last() { jq -rc 'select(.kind!="delta" and .kind!="call" and .kind!="output" and .kind!="asking")' "$log" | tail -"${1:-1}"; }
 want() { grep -qF -- "$2" <<< "$1" || { echo "FAIL: wanted $2 in: $1"; exit 1; }; }
 
-say $'Make a file\nRUN {"name":"write","input":{"path":"a.txt","content":"héllo \\"x\\"\\n"}}\nRUN {"name":"bash","input":{"command":"cat a.txt; exit 3"}}'
+say $'Make a file\nRUN {"name":"write","input":{"path":"a.txt","content":"héllo \\"x\\"\\n"}}\nTHEN\nRUN {"name":"bash","input":{"command":"cat a.txt; exit 3"}}'
 bin/agent "$work" "$work"
 want "$(cat "$work/a.txt")" 'héllo "x"'
-want "$(last 4)" 'héllo \"x\"\n\ncommand failed'
+want "$(last 3)" 'héllo \"x\"\n\ncommand failed'
 want "$(last)" '"done"'
 # 1000 tokens at $1 a million and 200 at $5.
 want "$(last 2)" '"cost":0.002'
+
+echo 'héllo "x"' > "$work/b.txt"
+# The calls of one reply run at the same time, their results are in the order of the calls, and two changes of one file don't meet.
+say $'RUN {"name":"bash","input":{"command":"sleep 4; echo slow"}}\nRUN {"name":"bash","input":{"command":"sleep 4; echo quick"}}\nRUN {"name":"edit","input":{"path":"b.txt","edits":[{"oldText":"h","newText":"H"}]}}\nRUN {"name":"edit","input":{"path":"b.txt","edits":[{"oldText":"x","newText":"y"},{"oldText":"llo","newText":"LLO"}]}}'
+SECONDS=0; bin/agent "$work" "$work"
+[ $SECONDS -lt 8 ] || { echo "FAIL: the calls ran one after another"; exit 1; }
+want "$(cat "$work/b.txt")" 'HéLLO "y"'
+want "$(jq -c '[.messages[-1].content[].content[0].text]' "$work/request.json")" '["slow\n","quick\n","edited '
+# What a command prints is told while it runs, and one that takes too long is ended with all it started.
+say $'RUN {"name":"bash","input":{"command":"echo first; sleep 1; echo second; sleep 40.'$port'","timeout":2}}'
+bin/agent "$work" "$work"
+want "$(grep '"kind":"output"' "$log")" '"text":"first\n"'
+want "$(last 3)" 'first\nsecond\n\nstopped after 2 seconds'
+! pgrep -f "^sleep 40.$port" > /dev/null || { echo "FAIL: a command outlived its time"; exit 1; }
+# What a command leaves in the background goes on, and nobody waits for it.
+say $'RUN {"name":"bash","input":{"command":"sleep 5.'$port' & echo here"}}'
+SECONDS=0; bin/agent "$work" "$work"
+[ $SECONDS -lt 4 ] && pgrep -f "^sleep 5.$port" > /dev/null || { echo "FAIL: a program in the background was waited for or ended"; exit 1; }
 
 say 'RUN {"name":"bash","input":{"command":"sleep 30.'$port'"}}'
 bin/agent "$work" "$work" & agent=$!
@@ -73,6 +91,14 @@ python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode("iVBORw0
 say 'RUN {"name":"read","input":{"path":"cat.dat"}}'
 bin/agent "$work" "$work"
 want "$(last 2)" "ErkJggg=='}}]" # the end of a PNG
+
+# One that is too large for a model goes to it as a smaller copy.
+python3 -c 'import os,struct,sys,zlib
+k=lambda t,d: struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
+n=1200; sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n"+k(b"IHDR",struct.pack(">IIBBBBB",n,n,8,2,0,0,0))+k(b"IDAT",zlib.compress(b"".join(b"\0"+os.urandom(n*3) for _ in range(n)),0))+k(b"IEND",b""))' > "$work/large.png"
+say 'RUN {"name":"read","input":{"path":"large.png"}}'
+bin/agent "$work" "$work"
+want "$(jq -r '.messages[-1].content[0].content[1].source | "\(.media_type) \(.data[:4])"' "$work/request.json")" 'image/jpeg /9j/'
 
 # A wait takes no process, and ends when it is time or when the person writes.
 say 'RUN {"name":"wait","input":{"seconds":10,"reason":"for a test"}}'

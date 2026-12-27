@@ -1,0 +1,50 @@
+/// Files that people attach to messages. The browser sends one to Roam at once, into `uploads/PERSON`, where only that person can use it. With the message
+/// it goes to `files` in the session's folder, and it is gone when the session is. Its name begins with some random letters, so no two are the same.
+namespace host
+
+/// The largest file that can be attached, as in Pi.
+pub const MOST_UPLOAD: u64 = 26_214_400
+/// How long one is kept that nobody sent.
+const FORGET_UPLOAD_MS: i64 = 86_400_000
+
+pub fn uploads_dir(root: str, person: str) -> str { "$root/uploads/$person" }
+
+/// Names come from the page, so anything that could leave the folder is refused.
+pub fn is_file_name(name: str) -> bool { !name.is_empty() && name.len() <= 255 && !name.starts_with(".") && !name.contains("/") && !name.contains("\0") }
+
+/// The name as the person knows it.
+pub fn name_of_upload(file: str) -> str { let at = file.find("-") ?? return file.clone(); file[at + 1..file.len()].clone() }
+
+/// Keeps a file for a message that isn't sent yet, and answers what it is called from now on.
+pub fn upload(root: str, person: str, name: str, letters: str, bytes: [u8]) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let dir = uploads_dir(root, person)
+    std.sys.Fs.make_dir_all(dir)?
+    for f in std.sys.Fs.list(dir)? { if (try std.sys.Fs.stat("$dir/${f.name}")).ok() is .Some(s) { if s.modified.ns / 1_000_000 < now_ms() - FORGET_UPLOAD_MS { std.sys.Fs.remove("$dir/${f.name}") ?? () } } }
+    let plain = name.replace("/", "-").replace("\0", "")
+    // A long name keeps its ending.
+    let end = std.path.extension(plain) ?? ""
+    if plain.len() > 200 { plain = "${plain[0..plain.floor_char_boundary(180)]}${if end.is_empty() || end.len() > 15 { "" } else { ".$end" }}" }
+    let file = "$letters-${if plain.is_empty() { "file" } else { plain }}"
+    std.sys.Fs.write_atomic("$dir/$file", bytes)?
+    file
+}
+
+/// Moves the files of a message to its session. One that is there already was sent before, as when someone sends a message again.
+priv fn bring_files(root: str, session: str, by: roam.Who, files: [str]) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if files.is_empty() { return }
+    let to = "${session_dir(root, session)}/files"
+    for f in files {
+        if !is_file_name(f) || !(std.sys.Fs.exists("$to/$f")?) && !(is_id(by.id) && std.sys.Fs.exists("${uploads_dir(root, by.id)}/$f")?) { fail Refused { message: "${name_of_upload(f)} isn't there any more. Attach it again." } }
+    }
+    std.sys.Fs.make_dir_all(to)?
+    for f in files { if !(std.sys.Fs.exists("$to/$f")?) { std.sys.Fs.rename("${uploads_dir(root, by.id)}/$f", "$to/$f")? } }
+}
+
+/// The same as `say_in` for a message that can have files.
+pub fn say_with(root: str, id: str, m: Said) needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    bring_files(root, session_of(id), m.by, m.files)?
+    say_in(root, id, m)?
+}
+
+/// The name of a chat by its first message, which can be only files.
+pub fn title_for(text: str, files: [str]) -> str { if text.trim().is_empty() && files.len() > 0 { title_of(name_of_upload(files[0])) } else { title_of(text) } }

@@ -2,10 +2,10 @@
 namespace ai
 
 /// Providers refuse a whole conversation over one picture that is too large. The smallest limit is 5 MB in base64.
-const MAX_PICTURE: u64 = 3_700_000
+pub const MAX_PICTURE: u64 = 3_700_000
 
 /// A picture's type, told from its first bytes. Empty when it isn't one that models can see.
-priv fn picture_type(bytes: [u8]) -> str {
+pub fn picture_type(bytes: [u8]) -> str {
     if std.bytes.starts_with(bytes, [0x89, 'P', 'N', 'G']) { return "image/png" }
     if std.bytes.starts_with(bytes, [0xff, 0xd8, 0xff]) { return "image/jpeg" }
     if std.bytes.starts_with(bytes, std.bytes.of_str("GIF8")) { return "image/gif" }
@@ -31,6 +31,23 @@ pub fn picture(path: str) -> Option<Block> needs { std.sys.Fs } fails { CallFail
     if mime.is_empty() { return .None }
     if bytes.len() > MAX_PICTURE { fail CallFailed { message: "$path is ${bytes.len() / 1000} kB, and models take at most ${MAX_PICTURE / 1000} kB. Make a smaller copy first." } }
     .Some(Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) })
+}
+
+/// Whether a file is one, by its first bytes.
+pub fn is_picture(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return false
+    let head = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 16, mut head) ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    !picture_type(head.view_of()).is_empty()
+}
+
+/// Copies a picture as it is into the session's pictures and returns its name there. None when the file is something else. The agent makes one smaller that is too large.
+pub fn copy_picture(dir: str, name: str, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { CallFailed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail CallFailed { message: "could not read $path" } }
+    let mime = picture_type(bytes.view_of())
+    if mime.is_empty() { return .None }
+    .Some(keep_picture(dir, name, Block { kind: "image", mime, text: std.enc.base64_str(bytes.view_of(), .Standard) })?)
 }
 
 /// Keeps a picture in the session and returns its file name. The name starts with a few random letters, so no two are the same.

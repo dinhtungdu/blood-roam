@@ -26,17 +26,40 @@ const STYLE: str = """
 /* In the last line where there is room, else under it. */
 .user > time { float: right; margin: 6px 0 -2px 16px }
 .by { display: block }
+.mentioned { color: var(--studio-blue); font-weight: 500; text-decoration: none }
+a.mentioned:hover { text-decoration: underline }
+/* Pictures say it all: no bubble round the time alone. */
+.user.bare { padding: 0 4px; background: none }
+.user.bare > time { float: none; margin: 0 }
+.pictures.theirs { justify-content: flex-end; margin-bottom: 6px }
+/* Several stand side by side, as high as each other. */
+.pictures.theirs.several { gap: 6px }
+.theirs.several > .picture { flex: none; max-width: 100% }
+.theirs.several > .picture > img { width: auto; min-width: 72px; max-width: 100%; height: min(176px, 28dvh); max-height: none }
+.sent-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px }
+.sent-files > .file { max-width: min(85%, 30rem); gap: 8px; font-weight: 500 }
+.sent-files .icon { width: 16px; height: 16px; color: var(--semantic-color-icon-secondary) }
+.sent-files .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* What waits says so under it, with the way back. */
+.queued { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 4px; margin-top: 4px; color: var(--semantic-color-text-secondary); font: 500 var(--studio-small)/16px var(--semantic-font-family-ui) }
+.queued > span:first-child { margin-right: 4px }
+.queued > button { min-height: 28px; padding: 0 8px; font-size: var(--studio-text) }
+@media (pointer: coarse) { .queued > button { min-height: 36px } }
 .given { display: flex; flex-direction: column; align-items: flex-end; margin-top: 4px }
 .chat time, .chat .time { flex: none; font: 500 var(--studio-small)/16px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums; white-space: pre }
 .quiet-line time, .quiet-line > .time { font-size: inherit; line-height: inherit }
 .quiet-line.wide > .time { margin-left: auto; padding-left: 12px; font-size: var(--studio-small) }
 
 /* What stands under an answer comes under the pointer or with the keyboard. Its room is there from the start, so nothing moves. */
+.own-line { display: flex; align-items: flex-end; justify-content: flex-end; gap: 4px }
+.own-line > .user { margin-left: 0; min-width: 0 }
+.own-acts { display: flex; flex: none; margin-bottom: 6px; color: var(--semantic-color-text-secondary) }
+.own-acts > .sign { width: 28px; min-height: 28px }
 .answer-foot { display: flex; align-items: center; gap: 2px; height: 28px; margin: 4px 0 -8px -8px; color: var(--semantic-color-text-secondary) }
 .answer-foot > .sign { min-height: 28px; width: 28px }
 .answer-foot > :is(time, .error) { margin-left: 6px }
-.answer-foot .icon { width: 16px; height: 16px }
-.answer-foot .icon + .icon { position: absolute; opacity: 0 }
+:is(.answer-foot, .own-acts) .icon { width: 16px; height: 16px }
+:is(.answer-foot, .own-acts) .icon + .icon { position: absolute; opacity: 0 }
 /* A check for a moment. The two names are the same, so a second copy starts it anew. */
 .copied > .icon { animation: away 1.6s steps(1) }
 .copied > .icon + .icon { animation: here 1.6s steps(1) }
@@ -47,12 +70,15 @@ const STYLE: str = """
 @keyframes here { 0%, 99% { opacity: 1 } }
 @keyframes here-again { 0%, 99% { opacity: 1 } }
 @media (hover: hover) {
-  .answer-foot { opacity: 0; transition: opacity var(--studio-quick) }
-  .turn:is(:hover, :focus-within) .answer-foot { opacity: 1 }
+  :is(.answer-foot, .own-acts) { opacity: 0; transition: opacity var(--studio-quick) }
+  .turn:is(:hover, :focus-within) :is(.answer-foot, .own-acts) { opacity: 1 }
 }
 /* With a finger it takes no room until the answer is pressed. An iPhone tells of a press on words only where the cursor says so. */
 @media not (hover: hover) {
-  .final { cursor: pointer }
+  .final, .own-line { cursor: pointer }
+  .own-line:not(.asked) > .own-acts { display: none }
+  .own-acts { margin-bottom: 0 }
+  .own-acts > .sign { width: 40px; min-height: 40px }
   .final:not(.asked, :has(:focus-visible)) .answer-foot { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
   .answer-foot { height: 36px }
   .answer-foot > .sign { min-height: 36px; width: 36px }

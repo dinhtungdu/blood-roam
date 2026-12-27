@@ -219,10 +219,18 @@ pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0,
 @derive(std.Json, Shape)
 pub struct ToolCall { pub tool: str, pub input: std.json.Value, pub text: str = "", pub failed: bool = false }
 
-/// What `message` is asked, once for each message of a person before the agent reads it. Its answer's `text` is what the agent reads instead.
-/// The chat still shows what the person wrote.
+/// Something that a message names. In the text it stands as `@` and its `label`. `kind` is "PLUGIN/TYPE", as "files/file", and `of` says which one, as that plugin knows it.
 @derive(std.Json, Shape)
-pub struct Message { pub text: str }
+pub struct Mention { pub kind: str, pub label: str, pub of: std.json.Value = std.json.Value.Null }
+
+/// More that the agent reads after a message: a text, or a picture by its name in the session's folder of pictures, which `host.images_dir` names.
+@derive(std.Json, Shape)
+pub struct Piece { @std.Json(omit_empty: true) pub text: str = "", @std.Json(omit_empty: true) pub image: str = "" }
+
+/// What `message` is asked, once for each message of a person before the agent reads it. Its answer's `text` is what the agent reads instead, and `pieces` come after it.
+/// The chat still shows what the person wrote. `mentions` is what the text names, and `files` are the full paths of the attached ones, where the agent works.
+@derive(std.Json, Shape)
+pub struct Message { pub text: str, pub mentions: Vec<Mention> = [], pub files: Vec<str> = [] }
 
 /// What `before_shorten` is asked, when a conversation gets too long for the model: the part that goes, as text, and the summary of what went before it.
 /// Its answer's `text` is the new summary of both, and with `refuse` nothing goes. Without either, the agent's model sums it up.
@@ -238,6 +246,8 @@ pub struct Hooked {
     @std.Json(omit_empty: true) pub input: Option<std.json.Value> = Option.None
     @std.Json(omit_empty: true) pub text: Option<str> = Option.None
     @std.Json(omit_empty: true) pub wait: Option<Wait> = Option.None
+    /// Only of `message`.
+    @std.Json(omit_empty: true) pub pieces: Vec<Piece> = []
 }
 
 @derive(std.Json, Shape)

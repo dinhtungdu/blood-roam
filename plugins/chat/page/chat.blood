@@ -19,6 +19,13 @@ struct Settings { pub detail: u64 = 2, pub line: bool = false }
 struct Answer { pub conversation: str, pub call: str, pub value: std.json.Value }
 
 @derive(std.Json)
+struct Take { pub conversation: str, pub message: str, pub edit: bool }
+
+/// A message that goes back into the box.
+@derive(std.Json)
+struct Again { pub text: str, pub files: Vec<str>, pub mentions: Vec<roam.Mention> }
+
+@derive(std.Json)
 struct Text { pub text: str }
 
 @derive(std.Json)
@@ -30,7 +37,7 @@ struct Since { pub at: i64 }
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "chat", slot: "chat", reads: ["session", "items", "sessions", "slots", "chat/settings"] },
-        roam.Part { name: "user", slot: "chat.user", reads: ["me"] },
+        roam.Part { name: "user", slot: "chat.user", reads: ["me", "session", "place"] },
         roam.Part { name: "reply", slot: "chat.reply" },
         roam.Part { name: "foot", slot: "chat.reply.foot" },
         roam.Part { name: "thinking", slot: "chat.thinking", reads: ["chat/settings"] },
@@ -65,7 +72,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return happened(a.happened, item, now) }
     let text = roam.safe(item.text)
     let html = match a.part {
-        "user" => user(item, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, now)
+        "user" => user(item, (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).id, (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).role, roam.data<roam.Place>(a, "place") ?? roam.Place {}, now)
         "reply" => "<div class=\"item reply${if item.final { " final" } else { "" }}${if now.open { " asked" } else { "" }}\"${if item.final { " on-click=\"unfold\"" } else { "" }}>${roam.markdown(item.text)}${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}</div>"
         "foot" => if item.final { foot(item, now) } else { "" }
         "thinking" => {
@@ -106,6 +113,10 @@ fn happened(h: roam.Happened, item: roam.Item, move now: Item) -> roam.Answer {
             if h.ok { now.copied += 1 }
             now.problem = if h.ok { "" } else { "Not copied" }
         }
+        "edit" | "take" => return roam.Answer { calls: [roam.Call { to: "roam/take", args: roam.json(Take { conversation: item.conversation.clone(), message: item.id.clone(), edit: h.name == "edit" }), then: "took" }] }
+        "again" => return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(ToPart { part: "composer/composer", name: "back", value: std.json.encode(Again { text: item.text.clone(), files: item.files.clone(), mentions: item.mentions.clone() }) }) }] }
+        // The agent read it in that moment.
+        "took" => now.problem = if h.ok { "" } else { h.value.clone() }
         "quote" => return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(ToPart { part: "composer/composer", name: "quote", value: item.text.clone() }) }] }
         "answer" | "write" | "decline" => {
             let q = item.ask ?? return roam.Answer {}
@@ -224,14 +235,41 @@ fn quiet(icon: str, words: str, what: str, end: str, open: bool, inside: str) ->
     "<div class=\"item\"><button class=\"quiet-line\" on-click=\"unfold\" aria-expanded=\"$open\">${roam.icon(icon)}<span class=\"words\">${roam.safe(words)}${if what.is_empty() { "" } else { " ${roam.safe(what)}" }}</span>$end${roam.icon(roam.icons.CHEVRON_RIGHT)}</button>${if open { inside } else { "" }}</div>"
 }
 
+/// Words of a person, with what they name as links. `names` are in the order of the text.
+fn with_names(text: str, names: [roam.Mention], place: roam.Place) -> str {
+    let out = ""
+    let from: u64 = 0
+    for m in names {
+        let at = text.find_from("@${m.label}", from) ?? continue
+        out.push(roam.safe(text[from..at].clone()))
+        let to = way_of(m, place)
+        let word = roam.safe("@${m.label}")
+        out.push(if to.is_empty() { "<span class=\"mentioned\">$word</span>" } else { "<a class=\"mentioned\" href=\"$to\">$word</a>" })
+        from = at + m.label.len() + 1
+    }
+    out.push(roam.safe(text[from..text.len()].clone()))
+    out
+}
+
+/// Where a press on a name goes. Only the plugins that come with Roam say it here, and another one's name is a word.
+fn way_of(m: roam.Mention, place: roam.Place) -> str {
+    match m.kind {
+        "files/file" => roam.link(place.with("files", "${field(m.of, "path")}${if m.label.ends_with("/") { "/" } else { "" }}"))
+        "mentions/chat" => roam.link(roam.Place { at: field(m.of, "session") })
+        "mentions/place" => roam.link(roam.Place { at: field(m.of, "place") })
+        "mentions/person" => ""
+        _ => if field(m.of, "thing").is_empty() { "" } else { roam.link(roam.Place { at: place.at.clone(), thing: field(m.of, "thing") }) }
+    }
+}
+
 /// Lines that begin with ">" are what the person quoted.
-fn with_quotes(text: str) -> str {
+fn with_quotes(text: str, names: [roam.Mention], place: roam.Place) -> str {
     let out = ""
     let quoted: Vec<str> = []
     let own: Vec<str> = []
     for l in text.trim().lines() {
         if l.starts_with(">") {
-            if !own.is_empty() { out.push("<p>${roam.safe(std.text.join(own, "\n").trim())}</p>") }
+            if !own.is_empty() { out.push("<p>${with_names(std.text.join(own, "\n").trim(), names, place)}</p>") }
             own = []
             quoted.push(l[1..l.len()].trim().clone())
         } else {
@@ -241,22 +279,67 @@ fn with_quotes(text: str) -> str {
         }
     }
     if !quoted.is_empty() { out.push("<blockquote>${roam.safe(std.text.join(quoted, "\n").trim())}</blockquote>") }
-    let last = roam.safe(std.text.join(own, "\n").trim())
+    let last = with_names(std.text.join(own, "\n").trim(), names, place)
     "$out${if last.is_empty() { "" } else { "<span class=\"words\">$last</span>" }}"
 }
 
-fn user(item: roam.Item, me: str, now: Item) -> str {
+fn user(item: roam.Item, me: str, role: str, place: roam.Place, now: Item) -> str {
     if item.by.kind != "person" && !item.by.kind.is_empty() { return news(item, now) }
     // Nobody needs to read their own name.
     let name = if item.by.id.is_empty() || item.by.id == me { "" } else { "<small class=\"by\">${roam.safe(item.by.name)}</small>" }
-    let read = if item.given.is_empty() { "" } else { "<div class=\"given\"><button class=\"quiet-line\" on-click=\"unfold\" aria-expanded=\"${now.open}\"><span class=\"words\">What the agent read</span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</button>${if now.open { "<div class=\"said\">${roam.safe(item.given)}</div>" } else { "" }}</div>" }
-    "<div class=\"item user\">$name${with_quotes(item.text)}${when(item.at)}</div>$read"
+    let read = if item.given.is_empty() { "" } else { "<div class=\"given\"><button class=\"quiet-line\" on-click=\"all\" aria-expanded=\"${now.all}\"><span class=\"words\">What the agent read</span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</button>${if now.all { "<div class=\"said\">${roam.safe(item.given)}</div>" } else { "" }}</div>" }
+    let words = with_quotes(item.text, item.mentions, place)
+    // A message of only files has no bubble around its time.
+    let said = if words.is_empty() { "<div class=\"item user bare\">$name${when(item.at)}</div>" } else { "<div class=\"item user\">$name$words${when(item.at)}</div>" }
+    // What was read can be said again in other words. What waits has its own ways under it.
+    let acts = if !item.queued.is_empty() { "" } else { "<div class=\"own-acts\">${if item.text.is_empty() { "" } else { copy_button(now) }}${if item.by.id == me && roam.may(role, "participant") { "<button class=\"quiet sign\" on-click=\"again\" keep-focus focuses=\"message\" aria-label=\"Edit and send again\">${roam.icon(roam.icons.EDIT)}</button>" } else { "" }}</div>" }
+    "${sent_files(item, now)}<div class=\"own-line${if now.open { " asked" } else { "" }}\" on-click=\"unfold\">$acts$said</div>$read${if item.queued.is_empty() { "" } else { queued(item, role, item.by.id == me, now) }}"
+}
+
+/// What someone sent with a message: pictures over their words, and other files by name.
+fn sent_files(item: roam.Item, now: Item) -> str {
+    if item.files.is_empty() { return "" }
+    let pictures = ""
+    let others = ""
+    let n: u64 = 0
+    for f in item.files {
+        let at = roam.safe("/api/sessions/${item.session}/files${roam.address("/$f")}")
+        let name = roam.safe(name_of(f))
+        if is_picture(f) {
+            n += 1
+            pictures.push("<button class=\"picture\" on-click=\"show\" data-value=\"${roam.safe(f)}\" key=\"${roam.safe(f)}\"><img src=\"$at\" alt=\"$name\"></button>")
+        } else { others.push("<a class=\"button file\" key=\"${roam.safe(f)}\" href=\"$at\" download=\"$name\">${roam.icon(roam.icons.DRAFT)}<span class=\"name\">$name</span></a>") }
+    }
+    let large = if now.picture.is_empty() { "" } else { viewer(roam.safe("/api/sessions/${item.session}/files${roam.address("/${now.picture}")}"), roam.safe(name_of(now.picture))) }
+    "${if n == 0 { "" } else { "<div class=\"item pictures theirs${if n > 1 { " several" } else { "" }}\">$pictures$large</div>" }}${if others.is_empty() { "" } else { "<div class=\"item sent-files\">$others</div>" }}"
+}
+
+/// The name of an attached file as people know it.
+fn name_of(file: str) -> str { let at = file.find("-") ?? return file.clone(); file[at + 1..file.len()].clone() }
+
+fn is_picture(name: str) -> bool {
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"] { if std.text.lower(name).ends_with(end) { return true } }
+    false
+}
+
+/// What waits to be read says when that is, and who wrote it can have it back.
+fn queued(item: roam.Item, role: str, mine: bool, now: Item) -> str {
+    let words = if item.queued == "later" { "Once the work is done" } else { "At the next step" }
+    let acts = if !mine || !roam.may(role, "participant") { "" } else { "<button class=\"quiet\" on-click=\"edit\">Edit</button><button class=\"quiet\" on-click=\"take\">Cancel</button>" }
+    "<div class=\"queued\"><span>$words</span>$acts${if now.problem.is_empty() { "" } else { "<span class=\"error\" role=\"alert\">${roam.safe(now.problem)}</span>" }}</div>"
+}
+
+fn viewer(address: str, alt: str) -> str { "<dialog class=\"viewer\" on-close=\"hide\" aria-label=\"$alt\"><button class=\"quiet sign\" on-click=\"hide\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</button><img src=\"$address\" alt=\"$alt\"></dialog>" }
+
+/// It shows a check for a moment.
+fn copy_button(now: Item) -> str {
+    let copied = if now.copied == 0 { "" } else if now.copied % 2 == 0 { " copied" } else { " copied again" }
+    "<button class=\"quiet sign$copied\" on-click=\"copy\" aria-label=\"Copy\">${roam.icon(roam.icons.CONTENT_COPY)}${roam.icon(roam.icons.CHECK)}</button>"
 }
 
 /// What stands under an answer, once it is asked for: under the pointer, or by a press on the answer.
 fn foot(item: roam.Item, now: Item) -> str {
-    let copied = if now.copied == 0 { "" } else if now.copied % 2 == 0 { " copied" } else { " copied again" }
-    "<div class=\"answer-foot\"><button class=\"quiet sign$copied\" on-click=\"copy\" aria-label=\"Copy\">${roam.icon(roam.icons.CONTENT_COPY)}${roam.icon(roam.icons.CHECK)}</button><button class=\"quiet sign\" on-click=\"quote\" keep-focus focuses=\"message\" aria-label=\"Quote\">${roam.icon(roam.icons.FORMAT_QUOTE)}</button>${when(item.at)}${if now.problem.is_empty() { "" } else { "<span class=\"error\" role=\"alert\">${now.problem}</span>" }}</div>"
+    "<div class=\"answer-foot\">${copy_button(now)}<button class=\"quiet sign\" on-click=\"quote\" keep-focus focuses=\"message\" aria-label=\"Quote\">${roam.icon(roam.icons.FORMAT_QUOTE)}</button>${when(item.at)}${if now.problem.is_empty() { "" } else { "<span class=\"error\" role=\"alert\">${now.problem}</span>" }}</div>"
 }
 
 /// The address of a conversation. A helper with a name is shown next to the chat, by the plugin subagents.
@@ -299,7 +382,7 @@ fn step(item: roam.Item, now: Item, alone: bool) -> str {
     if !alone && !script && asked.len() <= 60 && !asked.contains("\n") { asked = "" }
     let text = if script { output_of(item.text).trim().clone() } else { item.text.trim().clone() }
     let shown = first_of(text, item.failed)
-    let answer = if !item.waits.is_empty() { "<p class=\"note\">Waiting ${roam.safe(item.waits)}</p>" } else if item.live { "<p class=\"note\">Running</p>" } else if text.is_empty() { "<p class=\"note\">No output</p>" } else {
+    let answer = if !item.waits.is_empty() { "<p class=\"note\">Waiting ${roam.safe(item.waits)}</p>" } else if item.live { if text.is_empty() { "<p class=\"note\">Running</p>" } else { "<pre>${roam.safe(end_of(text))}</pre>" } } else if text.is_empty() { "<p class=\"note\">No output</p>" } else {
         "<pre${if item.failed { " class=\"bad\"" } else { "" }}>${roam.safe(if now.all { text } else { shown.text })}</pre>${if shown.all <= FIRST { "" } else { "<button class=\"quiet more\" on-click=\"all\">${if now.all { "Show less" } else { "Show all ${shown.all} lines" }}</button>" }}"
     }
     "<div class=\"step\">${if asked.is_empty() { "" } else { "<pre class=\"asked\">${roam.safe(asked)}</pre>" }}$answer${if item.tool == "read" { pictures(item, now) } else { "" }}</div>"
@@ -332,7 +415,7 @@ fn pictures(item: roam.Item, now: Item) -> str {
     let out = "<div class=\"item pictures${if item.images.len() > 1 { " several" } else { "" }}\">"
     let alt = if item.tool == "read" { "Picture the agent looked at" } else { "Picture the agent made" }
     for name in item.images { out.push("<button class=\"picture\" on-click=\"show\" data-value=\"${roam.safe(name)}\" key=\"${roam.safe(name)}\"><img src=\"${address(item, name)}\" alt=\"$alt\"></button>") }
-    if !now.picture.is_empty() { out.push("<dialog class=\"viewer\" on-close=\"hide\" aria-label=\"$alt\"><button class=\"quiet sign\" on-click=\"hide\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</button><img src=\"${address(item, now.picture)}\" alt=\"$alt\"></dialog>") }
+    if !now.picture.is_empty() { out.push(viewer(address(item, now.picture), alt)) }
     "$out</div>"
 }
 
@@ -404,8 +487,11 @@ fn detail(a: roam.Asked) -> roam.Answer {
 pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
 
 test "a quote of the person's stands apart from their words" {
-    assert with_quotes("> one\n> two\n\nWhy <b>?") == "<blockquote>one\ntwo</blockquote><span class=\"words\">Why &lt;b&gt;?</span>"
-    assert with_quotes("a > b") == "<span class=\"words\">a &gt; b</span>"
+    let here = roam.Place { at: "1" }
+    assert with_quotes("> one\n> two\n\nWhy <b>?", [], here) == "<blockquote>one\ntwo</blockquote><span class=\"words\">Why &lt;b&gt;?</span>"
+    assert with_quotes("a > b", [], here) == "<span class=\"words\">a &gt; b</span>"
+    let file = roam.Mention { kind: "files/file", label: "a b.md", of: std.json.Value.parse("{\"path\":\"/w/a b.md\"}")? }
+    assert with_names("See @a b.md, <i>", [file.clone(), file], here) == "See <a class=\"mentioned\" href=\"${roam.link(here.with("files", "/w/a b.md"))}\">@a b.md</a>, &lt;i&gt;"
 }
 
 test "a card has the recommended answer first, and only for those who may write" {

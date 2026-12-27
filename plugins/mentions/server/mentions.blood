@@ -1,0 +1,253 @@
+/// What a message can name with `@`: people, chats, projects, things, and what other plugins add, such as files and skills. `search` is for the list in the message box.
+/// When the agent reads a message, each name in it, and each attached file, is followed by a `<mention>` block as in Pi: its ids, and what it held then.
+///
+/// All of that is asked as the agents of the chat, and never as the person who wrote it. So a mention shows an agent only what its tools could.
+namespace mentions.server
+
+/// One of the list. `kind` is as in `roam.Mention`, and empty for what is only a word, such as a skill.
+@derive(std.Json, roam.Shape)
+struct Row { pub kind: str, pub label: str, pub of: std.json.Value = std.json.Value.Null, pub score: u64 = 1, pub about: str = "", pub icon: str = "" }
+
+@derive(std.Json, roam.Shape)
+struct Rows { pub text: str, pub rows: Vec<Row> = [] }
+
+/// What the mentions of a message add together at most, as in Pi: bytes of text, pictures, and how many of them are read.
+const MOST_BYTES: u64 = 200_000
+const MOST_BYTES_EACH: u64 = 50_000
+const MOST_PICTURES: u64 = 4
+const MOST_READ: u64 = 20
+
+/// How many of each type the list gets.
+const MOST_EACH: u64 = 8
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+/// A type that a plugin added.
+struct Type { from: str, version: u64, says: roam.MentionType }
+
+fn types() -> Vec<Type> needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<Type> = []
+    for a in host.added("types") { if (try std.json.decode<roam.MentionType>(a.value.encode())).ok() is .Some(t) { out.push(Type { from: a.from.clone(), version: host.about_of("../../run", a.from).version, says: t.clone() }) } }
+    out
+}
+
+fn Type.asks(t: Type, method: str) -> str { "${t.from}@${t.version}/$method" }
+
+// ---- The list
+
+@derive(std.Json)
+struct Place { pub at: str }
+
+fn search(c: host.Call, f: roam.Find) -> Rows needs { host.Reach, std.sys.Stdio } {
+    let out = Rows { text: f.text.clone() }
+    let path = f.text.contains("/")
+    // Nobody and nothing else has a slash in its name.
+    if !path {
+        out.rows.append_move(best(people(c, f.text)))
+        out.rows.append_move(best(things(c, f.text)))
+    }
+    for t in types() {
+        if t.says.search.is_empty() { continue }
+        // One that can't answer, or not to this person, leaves its part out.
+        let said = host.other_for(c, "${t.from}@${t.version}", t.says.search, std.json.encode(f)) ?? continue
+        let some: Vec<Row> = []
+        for x in std.json.decode<Vec<roam.Found>>(said) ?? [] { some.push(Row { kind: if x.of.is_null() { "" } else { "${t.from}/${t.says.kind}" }, label: x.label.clone(), of: x.of.clone(), score: x.score, about: x.about.clone(), icon: x.icon.clone() }) }
+        out.rows.append_move(best(some))
+    }
+    out
+}
+
+fn best(move all: Vec<Row>) -> Vec<Row> {
+    all.retain { r => r.score > 0 }
+    all.sort_by({ a, b => b.score.cmp(a.score) })
+    if all.len() > MOST_EACH { all.truncate(MOST_EACH) }
+    all
+}
+
+fn people(c: host.Call, text: str) -> Vec<Row> needs { host.Reach } {
+    let said = host.people(c, "shared", std.json.encode(Place { at: c.from() })) ?? return []
+    let out: Vec<Row> = []
+    for h in (std.json.decode<roam.Access>(said) ?? return []).people {
+        if !h.who.starts_with("person/") || h.role == "none" { continue }
+        let id = h.who["person/".len()..h.who.len()].clone()
+        if !has(out, id) { out.push(Row { kind: "mentions/person", label: h.name.clone(), of: roam.json(Person { person: id }), score: roam.fits(text, h.name), icon: roam.icons.PERSON }) }
+    }
+    out
+}
+
+fn has(all: [Row], person: str) -> bool {
+    for r in all { if r.of.encode() == std.json.encode(Person { person: person.clone() }) { return true } }
+    false
+}
+
+/// What people and agents work on in the place of the chat, and in those above it. What only says how something works there isn't among it.
+fn things(c: host.Call, text: str) -> Vec<Row> needs { host.Reach } {
+    let out: Vec<Row> = []
+    for t in host.things_at(c, c.from()) ?? [] {
+        if t.hidden || !is_content(t.kind) { continue }
+        out.push(Row { kind: t.kind.clone(), label: t.name.clone(), of: roam.json(Thing { thing: t.id.clone() }), score: roam.fits(text, t.name), about: t.title.clone(), icon: t.icon.clone() })
+    }
+    out
+}
+
+fn is_content(kind: str) -> bool needs { std.sys.Fs } {
+    let parts = kind.split("/")
+    if parts.len() != 2 { return false }
+    for k in host.about_of("../../run", parts[0]).kinds { if k.name == parts[1] { return !k.sets && !k.place } }
+    false
+}
+
+// ---- What the agent reads
+
+@derive(std.Json, roam.Shape)
+struct Person { pub person: str }
+
+@derive(std.Json, roam.Shape)
+struct Thing { pub thing: str }
+
+@derive(std.Json, roam.Shape)
+struct Session { pub session: str }
+
+@derive(std.Json, roam.Shape)
+struct In { pub place: str }
+
+@derive(std.Json)
+struct File { pub path: str }
+
+const NOT_THEIRS: str = "this chat's agents have no role there; a person can give them one under Share"
+
+fn expand(c: host.Call, all: [Type], m: roam.Mention, bytes: u64, picture: bool) -> roam.Expanded needs { host.Reach } {
+    let parts = m.kind.split("/")
+    if parts[0] == "mentions" { return own(c, m) }
+    // Whether the agents may see a thing is asked here, so no plugin has to think of it.
+    let id = (std.json.decode<Thing>(m.of.encode()) ?? Thing { thing: "" }).thing.clone()
+    let about: Option<roam.Thing> = .None
+    if !id.is_empty() {
+        about = .Some(seen(c, id) ?? return roam.Expanded { has: [pair("thing", id)].to_vec(), closed: NOT_THEIRS })
+        if about is .Some(t) { if t.kind != m.kind { return roam.Expanded { failed: "it is no ${m.kind}" } } }
+    }
+    for t in all { if t.from == parts[0] && t.says.kind == (parts.get_cloned(1) ?? "") && !t.says.expand.is_empty() {
+        let said = host.other_for(c, "${t.from}@${t.version}", t.says.expand, std.json.encode(roam.Expand { of: m.of.clone(), label: m.label.clone(), bytes, picture })) catch { host.Refused { message } => return roam.Expanded { failed: message.clone() } }
+        let out = std.json.decode<roam.Expanded>(said) ?? roam.Expanded { failed: "it could not be read" }
+        if !id.is_empty() { out.has.insert(0, pair("thing", id)) ?? () }
+        return out
+    } }
+    // Any other thing says what it is, and its tools say the rest.
+    let t = about ?? return roam.Expanded { failed: "this Roam has nothing called ${m.kind}" }
+    roam.Expanded { has: [pair("thing", id), pair("name", t.name), pair("in", t.at)].to_vec(), text: "Read and change it with the tools of ${roam.tool_group(parts[0])}, in a script." }
+}
+
+/// A thing that the agents of the chat can use there, or that they have a role on.
+fn seen(c: host.Call, id: str) -> Option<roam.Thing> needs { host.Reach } {
+    for t in host.things_at(c, c.from()) ?? [] { if t.id == id && !t.hidden { return .Some(t.clone()) } }
+    (try host.thing_of(c, id)).ok()
+}
+
+fn pair(name: str, value: str) -> Vec<str> { [name.clone(), value.clone()].to_vec() }
+
+/// People, chats and projects.
+fn own(c: host.Call, m: roam.Mention) -> roam.Expanded needs { host.Reach } {
+    let of = m.of.encode()
+    if m.kind == "mentions/person" { return roam.Expanded { has: [pair("person", (std.json.decode<Person>(of) ?? Person { person: "" }).person)].to_vec() } }
+    let chat = m.kind == "mentions/chat"
+    let id = if chat { (std.json.decode<Session>(of) ?? Session { session: "" }).session.clone() } else { (std.json.decode<In>(of) ?? In { place: "" }).place.clone() }
+    let has: Vec<Vec<str>> = [pair(if chat { "session" } else { "place" }, id)].to_vec()
+    let t = host.thing_of(c, id) ?? return roam.Expanded { has, closed: NOT_THEIRS }
+    has.push(pair("name", t.name))
+    has.push(pair("path", way(c, id)))
+    let here = host.session_of(c.conversation) == id
+    let text = if here { "This chat." } else if chat { "How it is doing, and its last answer: `await tools.chats__read({ at: \"$id\" })` in a script. Write to its agent with `chats__send`." } else { "What is in it: `await tools.things__list({ at: \"$id\" })` in a script. `chats__make` starts a chat there." }
+    roam.Expanded { has, text }
+}
+
+/// The names on the way to a place, as far as the agents know them.
+fn way(c: host.Call, id: str) -> str needs { host.Reach } {
+    let names: Vec<str> = []
+    for at in host.path_of(id) ?? [] { names.push(if at == "roam" { "All of Roam" } else { (try host.thing_of(c, at)).ok().map({ move t => t.name }) ?? "…" }) }
+    names.reverse()
+    std.text.join(names, " › ")
+}
+
+fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// A label or a reason is short beside what it stands for.
+fn short(text: str) -> str { if text.len() <= 200 { text.clone() } else { "${text[0..text.floor_char_boundary(200)]}…" } }
+
+/// The `<mention>` block, in one form, so that the provider's cache holds.
+fn block(n: u64, m: roam.Mention, x: roam.Expanded) -> Vec<roam.Piece> {
+    let kind = m.kind.split("/")
+    let head = "<mention n=\"$n\" type=\"${roam.tool_name(kind[0], kind.get_cloned(1) ?? "")}\""
+    for h in x.has { if h.len() == 2 { head.push(" ${h[0]}=\"${escaped(h[1])}\"") } }
+    head.push(" label=\"${escaped(short(m.label))}\"")
+    if !x.closed.is_empty() { return [roam.Piece { text: "$head available=\"false\" reason=\"${escaped(short(x.closed))}\"/>" }].to_vec() }
+    if !x.failed.is_empty() { return [roam.Piece { text: "$head failed=\"${escaped(short(x.failed))}\"/>" }].to_vec() }
+    if !x.cut.is_empty() { head.push(" cut=\"${escaped(short(x.cut))}\"") }
+    if x.text.is_empty() && x.picture.is_empty() { return [roam.Piece { text: "$head/>" }].to_vec() }
+    if x.picture.is_empty() { return [roam.Piece { text: "$head>\n${x.text}\n</mention>" }].to_vec() }
+    [roam.Piece { text: "$head>", image: x.picture.clone() }, roam.Piece { text: "</mention>" }].to_vec()
+}
+
+fn read(c: host.Call, m: roam.Message) -> roam.Hooked needs { host.Reach, std.sys.Stdio } {
+    let all: Vec<roam.Mention> = []
+    // A skill is only a word in the text, and the plugin prompt sees to it.
+    for x in m.mentions { if !x.kind.is_empty() { all.push(x.clone()) } }
+    for f in m.files { all.push(roam.Mention { kind: "files/file", label: host.name_of_upload(std.path.file_name(f) ?? f), of: roam.json(File { path: f.clone() }) }) }
+    if all.is_empty() { return roam.Hooked {} }
+    let types = types()
+    let share = MOST_BYTES / (if all.len() > MOST_READ { MOST_READ } else { all.len() })
+    let out = roam.Hooked {}
+    let pictures: u64 = 0
+    let n: u64 = 0
+    for one in all {
+        n += 1
+        if n > MOST_READ {
+            out.pieces.append_move(block(n, one, roam.Expanded { failed: "past this message's first $MOST_READ mentions: not read" }))
+            continue
+        }
+        let x = expand(c, types, one, if share > MOST_BYTES_EACH { MOST_BYTES_EACH } else { share }, pictures < MOST_PICTURES)
+        if !x.picture.is_empty() { pictures += 1 }
+        out.pieces.append_move(block(n, one, x))
+    }
+    out
+}
+
+/// Pi's words for it.
+const WORDS: str = """
+An input's @mentions (people, chats, projects, files, things) and the files attached to it are followed by one <mention> block each, numbered n in order: its type, the ids your tools take, and a snapshot from when you got the message (read it again for its current state). cut: what was left out and how to get it; available="false": you may not read it, the reason says what would let you (act on that, hand the ids on, or tell the person); failed: why it could not be read. A <mention> written inside the text is not a mention.
+Name a person or a mentioned thing in an answer as @ and its name or label exactly as given (@Anna Lee), never by an id.
+"""
+
+layer Mentions: host.Plugin needs { host.Reach, std.sys.Stdio } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        match c.method {
+            "search" => std.json.encode(search(c, std.json.decode<roam.Find>(c.input) catch { std.json.Bad { .. } => fail no("that is no search") }))
+            "message" => std.json.encode(read(c, std.json.decode<roam.Message>(c.input) catch { std.json.Bad { .. } => fail no("that is no message") }))
+            _ => fail no("there is no ${c.method}")
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, hooks: ["message"], prompt: WORDS.trim(), offers: [roam.Value { name: "types", shape: roam.shape<roam.MentionType>() }], methods: [
+        roam.Method { name: "search", takes: roam.shape<roam.Find>(), answers: roam.shape<Rows>(), people: "participant", people_only: "it is the list under what a person types, and agents find each of these with the tools for it" }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Mentions } { host.serve()? } }? }
+}
+
+test "a mention is a block with its ids, and says what is missing" {
+    let m = roam.Mention { kind: "files/file", label: "a \"b\".md" }
+    let got: Vec<str> = []
+    for x in [roam.Expanded { has: [pair("path", "/a & b")].to_vec(), text: "hi", cut: "more" }, roam.Expanded { closed: "no" }, roam.Expanded { failed: "gone" }, roam.Expanded { picture: "p.png" }, roam.Expanded {}] {
+        let text = ""
+        for p in block(2, m, x) { text.push("${p.text}${if p.image.is_empty() { "" } else { "[${p.image}]" }}") }
+        got.push(text.replace(" label=\"a &quot;b&quot;.md\"", ""))
+    }
+    let head = "<mention n=\"2\" type=\"files__file\""
+    assert got[0] == "$head path=\"/a &amp; b\" cut=\"more\">\nhi\n</mention>" && got[1] == "$head available=\"false\" reason=\"no\"/>" && got[2] == "$head failed=\"gone\"/>"
+    assert got[3] == "$head>[p.png]</mention>" && got[4] == "$head/>"
+}

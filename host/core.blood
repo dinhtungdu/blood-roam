@@ -21,7 +21,10 @@ fn sent_by(c: Call, by: roam.Who) -> roam.Who { if by.kind == "agent" || by.kind
 pub struct Say { pub conversation: str, pub said: Said }
 
 @derive(std.Json, roam.Shape)
-struct ToSay { pub conversation: str, pub text: str }
+struct ToSay { pub conversation: str, pub text: str, pub files: Vec<str> = [], pub mentions: Vec<roam.Mention> = [], pub later: bool = false }
+
+@derive(std.Json, roam.Shape)
+struct ToTake { pub conversation: str, pub message: str, pub edit: bool = false }
 
 @derive(std.Json, roam.Shape)
 pub struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value }
@@ -84,7 +87,7 @@ struct ToAnswer { pub conversation: str, pub call: str, pub value: std.json.Valu
 pub struct ToChoose { pub conversation: str, pub model: str, pub level: str }
 
 @derive(std.Json, roam.Shape)
-struct ToMake { pub cwd: str = "", pub at: str = "roam", pub on: str = "", pub text: str = "" }
+struct ToMake { pub cwd: str = "", pub at: str = "roam", pub on: str = "", pub text: str = "", pub files: Vec<str> = [], pub mentions: Vec<roam.Mention> = [] }
 
 /// `undo` is the call that takes back what was done.
 @derive(std.Json, roam.Shape)
@@ -95,6 +98,10 @@ struct ToPart { pub part: str, pub name: str, pub value: str = "" }
 
 @derive(std.Json, roam.Shape)
 struct Typed { pub text: str }
+
+/// What the lists over the message box get: all of the text, the word before the cursor when it is one that names something, as "@rea", and where a chat begins that isn't there yet.
+@derive(std.Json, roam.Shape)
+struct Typing { pub text: str, pub word: str = "", pub at: str = "", pub cwd: str = "", pub on: str = "" }
 
 /// A command by its full name, "PLUGIN/NAME".
 @derive(std.Json, roam.Shape)
@@ -164,6 +171,7 @@ pub fn core() -> roam.About {
         asks("page/problem", none.clone(), text.clone())
         asks("page/now", none.clone(), roam.shape<roam.Now>())
         asks("page/roam/say", roam.shape<ToSay>(), none.clone())
+        asks("page/roam/take", roam.shape<ToTake>(), none.clone())
         asks("page/roam/stop", roam.shape<ToStop>(), none.clone())
         asks("page/roam/answer", roam.shape<ToAnswer>(), none.clone())
         asks("page/roam/new", roam.shape<ToMake>(), none.clone())
@@ -178,7 +186,7 @@ pub fn core() -> roam.About {
         asks("given/chat", none.clone(), roam.shape<roam.Item>())
         asks("given/keys", none.clone(), roam.shape<Vec<roam.KeyChange>>())
         asks("given/people.access", none.clone(), roam.shape<roam.Access>())
-        asks("given/composer.menu", none.clone(), roam.shape<Typed>())
+        asks("given/composer.menu", none.clone(), roam.shape<Typing>())
         asks("page/ask", roam.shape<roam.Asked>(), roam.shape<roam.Answer>())
         asks("hook/prompt", none.clone(), none.clone())
         asks("hook/message", roam.shape<roam.Message>(), roam.shape<roam.Hooked>())

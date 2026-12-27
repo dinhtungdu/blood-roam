@@ -60,6 +60,38 @@ want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
 want "$(log | head -1)" '"kind":"start","version":1' "a log says its version"
 for _ in 1 2; do me -X POST -d '{"text":"only once","key":"k1"}' $url/api/sessions/$id/say; done; rest
 want "$(log | jq -c 'select(.key=="k1").by' | tr '\n' ' ')" '{"kind":"person","id":"1","name":"Owner"} ' "who wrote a message"; want "$(log | grep -c '"key":"k1"')" 1 "one that is sent twice counts once"
+# Files go to Roam at once and with the message to its chat. The agent gets each in a <mention>: a picture as a picture, and a text from its beginning.
+up_mentions() { [ -e "$work/data/run/mentions.sock" ] && [ -e "$work/data/run/files.sock" ]; }; soon 30 up_mentions
+python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))' > "$work/shot.png"; printf 'one\ntwo\n' > "$work/näme b.txt"
+upload() { me --data-binary "@$work/$1" "$url/api/uploads/$2"; }
+want "$(status -b "roam=$token" -H 'X-Roam: 1' -d x "$url/api/uploads/..%2Fx")" 400 "a name can't leave the folder"; want "$(status -b "roam=$token" -d x "$url/api/uploads/x")$(status -d x "$url/api/uploads/x")" 403401 "a file from another site, and from nobody"
+shot=$(upload shot.png shot.png | jq -r .file); notes=$(upload "näme b.txt" "n%C3%A4me%20b.txt" | jq -r .file); want "$notes" "-näme b.txt" "a file keeps its name"
+want "$(status -b "roam=$token" "$url/api/uploads/$shot")" 200 "a picture shows before it is sent"
+head -c 27000000 /dev/zero > "$work/huge"; want "$(status -b "roam=$token" -H 'X-Roam: 1' -H 'Expect:' --data-binary "@$work/huge" "$url/api/uploads/huge")" 413 "one that is too large"; rm "$work/huge"
+send() { me -d "$1" $url/api/sessions/$id/say; }; request() { jq -c '.messages[-1].content' "$work/data/sessions/$id/1/request.json"; }
+send "$(jq -nc --arg a "$shot" --arg b "$notes" --arg p "$work" '{text:"",files:[$a,$b]}')"; rest
+want "$(log | tail -1)" done "a message can be only files"; want "$(request)" '"text":"<mention n=\"1\" type=\"files__file\" path=\"'"$work/data/sessions/$id/files/$shot"'\" label=\"shot.png\">"},{"type":"image","source"' "the model sees the picture"
+want "$(request)" 'label=\"näme b.txt\">\none\ntwo\n\n</mention>"' "and reads the text"
+want "$(status -b "roam=$token" "$url/api/sessions/$id/files/$shot")$(status -b "roam=$token" "$url/api/uploads/$shot")$(status "$url/api/sessions/$id/files/$shot")" 200404401 "the chat has it now"
+want "$(send '{"text":"x","files":["00-gone.png"]}')$(send '{"text":"x","files":["../../token"]}')" "gone.png isn't there any more. Attach it again." "a file that isn't there"
+# What a message names is found by name, and the agent reads it as it could itself.
+mkdir -p "$work/src/deep" "$work/node_modules/x"; echo 'let app = 1' > "$work/src/deep/app.ts"; touch "$work/node_modules/x/app.ts"
+find_name() { me -H "X-Roam-At: $id" -d "{\"text\":\"$1\"}" $url/api/ask/mentions/search; }
+comes 'find_name app.t' '"kind":"files/file","label":"src/deep/app.ts","of":{"path":"'"$work"'/src/deep/app.ts"}' "a file by its name"; [[ $(find_name app.t) != *node_modules* ]] || { echo "FAIL: node_modules is searched"; exit 1; }
+want "$(find_name own)" '{"kind":"mentions/person","label":"Owner","of":{"person":"1"},"score":80' "a person by name"
+other=$(me -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
+send "$(jq -nc --arg p "$work/src/deep/app.ts" --arg o "$other" '{text:"See @src/deep/app.ts, @Owner, @Other, @src/ and @none.md",mentions:[{kind:"files/file",label:"src/deep/app.ts",of:{path:$p}},{kind:"mentions/person",label:"Owner",of:{person:"1"}},{kind:"mentions/chat",label:"Other",of:{session:$o}},{kind:"mentions/chat",label:"This",of:{session:"'$id'"}},{kind:"files/file",label:"none.md",of:{path:"/none.md"}}]}')"; rest
+want "$(request)" 'label=\"src/deep/app.ts\">\nlet app = 1\n\n</mention>"' "a named file"; want "$(request)" '<mention n=\"2\" type=\"mentions__person\" person=\"1\" label=\"Owner\"/>' "a named person"
+want "$(request)" 'session=\"'$other'\" label=\"Other\" available=\"false\" reason=\"this chat'"'"'s agents have no role there' "a chat that the agent may not read"; want "$(request)" 'name=\"Say hi\" path=\"All of Roam › Say hi\" label=\"This\">\nThis chat.' "its own"; want "$(request)" 'failed=\"not found on the computer\"' "a file that is gone"
+# While the agent works, a message can wait for its end, and be taken back until it is read. A stop gives back what wasn't read.
+taken() { status -b "roam=$token" -H 'X-Roam: 1' -d "{\"message\":\"$1\"}" $url/api/sessions/$id/take; }; line_of() { log | grep -n "$1" | tail -1 | cut -d: -f1 | awk '{print $1-1}'; }
+say 'RUN {"name":"bash","input":{"command":"sleep 3.'$port'"}}'; soon 30 pgrep -f "^sleep 3.$port"
+send '{"text":"after all","later":true}'; send '{"text":"right now"}'; send '{"text":"never mind"}'; want "$(taken "$(line_of 'never mind')")$(taken "$(line_of 'never mind')")" 204409 "taken back once"; rest
+want "$(log | jq -r 'select(.kind=="user" or .kind=="assistant") | .text // ([(.blocks//[])[]|.text]|join(""))' | tail -4 | tr '\n' '|')" 'never mind|Done: right now |after all|Done: after all ' "one is read at the next step, and one after the work"
+[[ $(request) != *"never mind"* ]] || { echo "FAIL: the agent read what was taken back"; exit 1; }; want "$(taken "$(line_of 'right now')")" 409 "what was read stays"
+say 'RUN {"name":"bash","input":{"command":"sleep 33.'$port'"}}'; soon 30 pgrep -f "^sleep 33.$port"; send '{"text":"not read","later":true}'; send '{"text":"nor this"}'; me -X POST $url/api/sessions/$id/stop
+want "$(taken "$(line_of 'not read')")$(taken "$(line_of 'nor this')")$(taken "$(line_of 'nor this')")" 204204409 "a stop gives them back, each once"; say "go on"; rest
+want "$(log | tail -2)" "Done: go on" "and the next message is answered"; [[ $(jq -c .messages "$work/data/sessions/$id/1/request.json") != *"nor this"* ]] || { echo "FAIL: the agent read what a stop gave back"; exit 1; }
 # How it is doing, as lists show it: [state, answered, read].
 now() { me $url/api/sessions | jq -c --arg id "$id" '.[] | select(.id==$id) | [.state, .answered > 0, .read == .answered]'; }
 want "$(now)" '["",true,false]' "an answer nobody has seen"

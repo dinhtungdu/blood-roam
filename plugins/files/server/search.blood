@@ -1,0 +1,283 @@
+/// Files by name, for `@` in a message. A folder is walked once and its names are kept, so each letter that someone types asks only the memory.
+/// When the names are older than a moment, the next search still answers from them, and the folder is walked again meanwhile.
+namespace files.server
+
+/// All names below a folder, `lower` in small letters. A folder's ends in a slash. `took` is how long it took, and `cut` says that there are more.
+struct Names { on: Option<host.Computer>, folder: str, at: i64, took: i64, paths: Vec<str> = [], lower: Vec<str> = [], cut: bool = false, old: bool = false, asked: i64 = 0 }
+
+const MOST_NAMES: u64 = 50_000
+const WALK_MS: i64 = 2_000
+/// Pi leaves out the same.
+const SKIPPED: [str; 2] = [".git", "node_modules"]
+const MOST_FOUND: u64 = 20
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn walk(folder: str) -> Names needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    let began = now_ms()
+    let out = Names { on: .None, folder: folder.clone(), at: began, took: 0, asked: began }
+    let folders: Vec<str> = [""]
+    let i: u64 = 0
+    while i < folders.len() && !out.cut {
+        let base = folders[i].clone()
+        i += 1
+        let all = std.sys.Fs.list(std.path.join(folder, base)) catch { std.sys.IoError { .. } => {
+            if base.is_empty() { fail host.Refused { message: "The folder $folder can't be opened." } }
+            continue
+        } }
+        for f in all {
+            if f.name == SKIPPED[0] || f.name == SKIPPED[1] { continue }
+            let dir = f.kind is std.sys.FileKind.Dir
+            out.paths.push("$base${f.name}${if dir { "/" } else { "" }}")
+            if dir { folders.push("$base${f.name}/") }
+        }
+        out.cut = out.paths.len() >= MOST_NAMES || now_ms() - began > WALK_MS
+    }
+    out.took = now_ms() - began
+    out
+}
+
+/// Prints the folders, then an empty one, then everything else, each with a zero byte after it.
+const WALK: str = r#"cd -- "$1" || exit 1; skip=(\( -name .git -o -name node_modules \) -prune -o); find . "${skip[@]}" -type d -print0 2>/dev/null; printf '\0'; find . "${skip[@]}" ! -type d -print0 2>/dev/null"#
+
+fn walk_there(c: host.Computer, folder: str) -> Names needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let began = now_ms()
+    let said = host.run_there(ROOT, c, ["bash", "-c", "{ $WALK; } | head -c 5000000", "roam", folder.clone()], 20)?
+    let out = Names { on: .Some(c.clone()), folder: folder.clone(), at: began, took: now_ms() - began, asked: began, cut: said.len() >= 5_000_000 }
+    let dirs = true
+    for one in said.split("\0") {
+        if one.is_empty() { dirs = false } else if one.starts_with("./") { out.paths.push("${one[2..one.len()]}${if dirs { "/" } else { "" }}") }
+    }
+    out
+}
+
+fn names_of(on: Option<host.Computer>, folder: str) -> Names needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let out = if on is .Some(c) { walk_there(c, folder)? } else { walk(folder)? }
+    for p in out.paths { out.lower.push(std.text.lower(p)) }
+    out
+}
+
+/// What fits, by the name of the file first and then by all of its path, because people type names and not folders.
+fn score_of(typed: str, path: str) -> u64 {
+    if typed.is_empty() { return if (path.find("/") ?? path.len()) + 1 >= path.len() { 1 } else { 0 } }
+    let whole = roam.fits_lower(typed, path)
+    if typed.contains("/") { return whole }
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    let from = end
+    let b = std.bytes.of_str(path)
+    while from > 0 && b[from - 1] != '/' { from -= 1 }
+    let own = roam.fits_lower(typed, path[from..end])
+    // A folder on the way that fits counts less than the thing itself.
+    let way = if whole > 45 { 45 } else { whole }
+    if own > way { own } else { way }
+}
+
+struct Hit { at: u64, score: u64, hidden: bool, deep: u64 }
+
+fn best(n: Names, typed: str) -> Vec<roam.Found> {
+    let low = std.text.lower(typed)
+    let dotted = low.starts_with(".") || low.contains("/.")
+    let hits: Vec<Hit> = []
+    for i in 0..n.lower.len() {
+        let score = score_of(low, n.lower[i])
+        if score == 0 { continue }
+        let hidden = !dotted && (n.lower[i].starts_with(".") || n.lower[i].contains("/."))
+        let deep: u64 = 0
+        for b in std.bytes.of_str(n.lower[i]) { if b == '/' { deep += 1 } }
+        hits.push(Hit { at: i, score, hidden, deep })
+    }
+    hits.sort_by({ a, b => if a.hidden != b.hidden { a.hidden.cmp(b.hidden) } else if a.score != b.score { b.score.cmp(a.score) } else if a.deep != b.deep { a.deep.cmp(b.deep) } else { n.lower[a.at].cmp(n.lower[b.at]) } })
+    let out: Vec<roam.Found> = []
+    let last: u64 = 100
+    for h in hits {
+        if out.len() == MOST_FOUND { break }
+        // One that stands lower for being hidden mustn't come before the others in a list with more than files.
+        if h.score < last { last = h.score }
+        let path = n.paths[h.at].clone()
+        let full = std.path.join(n.folder, if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() })
+        out.push(roam.Found { label: path.clone(), of: roam.json(Subject { path: full }), score: last, icon: if path.ends_with("/") { roam.icons.FOLDER } else { roam.icons.DRAFT } })
+    }
+    out
+}
+
+/// What a mention of a file says: its full path, on the computer that the chat works on.
+@derive(std.Json, roam.Shape)
+struct Subject { pub path: str }
+
+/// How many folders are remembered.
+const MOST_FOLDERS: u64 = 4
+
+layer Search: Searches needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let kept: std.sync.Mutex<Vec<Names>> = no_names()
+
+    fn find(on: Option<host.Computer>, folder: str, typed: str) -> Vec<roam.Found> fails { host.Refused } {
+        let now = now_ms()
+        let known: Option<Vec<roam.Found>> = kept.with { mut all =>
+            let out: Option<Vec<roam.Found>> = .None
+            for n in mut all { if n.folder == folder && id_of(n.on) == id_of(on) {
+                n.asked = now
+                if now - n.at > (if n.took * 5 > 1_000 { n.took * 5 } else { 1_000 }) { n.old = true }
+                out = .Some(best(n, typed))
+            } }
+            out
+        }
+        if known is .Some(found) { return found.clone() }
+        let n = names_of(on, folder)?
+        let out = best(n, typed)
+        kept.with { mut all => keep(mut all, n) }
+        out
+    }
+
+    fn refresh() {
+        let old: Vec<(Option<host.Computer>, str, i64)> = kept.with { mut all =>
+            let out: Vec<(Option<host.Computer>, str, i64)> = []
+            for n in all { if n.old { out.push((n.on.clone(), n.folder.clone(), n.asked)) } }
+            out
+        }
+        for one in old {
+            let n = names_of(one.0, one.1) catch { host.Refused { .. } => {
+                kept.with { mut all => all.retain { x => x.folder != one.1 || id_of(x.on) != id_of(one.0) } }
+                continue
+            } }
+            n.asked = one.2
+            kept.with { mut all => keep(mut all, n) }
+        }
+    }
+}
+
+shareable service Searches {
+    fn find(on: Option<host.Computer>, folder: str, typed: str) -> Vec<roam.Found> fails { host.Refused };
+    fn refresh();
+}
+
+fn no_names() -> std.sync.Mutex<Vec<Names>> { std.sync.Mutex.new([]) }
+
+fn keep(mut all: Vec<Names>, n: Names) {
+    all.retain { x => x.folder != n.folder || id_of(x.on) != id_of(n.on) }
+    all.push(n.clone())
+    if all.len() > MOST_FOLDERS {
+        let least: u64 = 0
+        for i in 0..all.len() { if all[i].asked < all[least].asked { least = i } }
+        let _ = try all.remove(least)
+    }
+}
+
+// ---- What the agent reads of one
+
+/// How many names of a folder the agent reads.
+const MOST_IN_FOLDER: u64 = 200
+/// How much of a file is brought over from another computer for this.
+const MOST_READ: u64 = 26_214_400
+
+/// The file as the agent's own `read` would give it: a picture as a picture, a text from its start, and a folder's names.
+fn expand(c: host.Call, e: roam.Expand) -> roam.Expanded needs { host.Reach, std.sys.Process, std.sys.Random } fails { host.Refused } {
+    let path = (std.json.decode<Subject>(e.of.encode()) catch { std.json.Bad { .. } => fail host.Refused { message: "that names no file" } }).path.clone()
+    let out = roam.Expanded { has: [["path", path.clone()].to_vec()].to_vec() }
+    if !path.starts_with("/") {
+        out.failed = "that is no full path"
+        return out
+    }
+    let on = host.computer(c) catch { host.Refused { message } => {
+        out.closed = message.clone()
+        return out
+    } }
+    let file = path.clone()
+    if on is .Some(far) {
+        let kind = host.run_there(ROOT, far, ["bash", "-c", "if [ -d \"$$1\" ]; then echo dir; elif [ -e \"$$1\" ]; then wc -c < \"$$1\"; else echo none; fi", "roam", path.clone()], 10) catch { host.Refused { message } => {
+            out.failed = message.clone()
+            return out
+        } }
+        if kind.trim() == "none" {
+            out.failed = "not found on ${far.name}"
+            return out
+        }
+        if kind.trim() == "dir" { return in_folder(out, list_there(far, path)?) }
+        if (std.num.parse_u64(kind.trim()) ?? 0) > MOST_READ {
+            out.cut = "a file of ${kind.trim()} bytes; read it with your tools"
+            return out
+        }
+        file = "fetched-${c.conversation}-${std.hash.fnv1a32(std.bytes.of_str(path))}"
+        let bytes = host.read_there(ROOT, far, path)?
+        std.sys.Fs.write_atomic(file, bytes.view_of()) catch { std.sys.IoError { kind, .. } => fail host.Refused { message: "$kind" } }
+    } else {
+        let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => {
+            out.failed = "not found on the computer"
+            return out
+        } }
+        if s.kind is std.sys.FileKind.Dir { return in_folder(out, list(path)?) }
+        if s.len > MOST_READ {
+            out.cut = "a file of ${s.len} bytes; read it with your tools"
+            return out
+        }
+    }
+    defer if file != path { std.sys.Fs.remove(file) ?? () }
+    read_in(out, e, path, file, host.images_dir(c.session))
+}
+
+fn in_folder(move out: roam.Expanded, f: Folder) -> roam.Expanded {
+    let names: Vec<str> = []
+    for e in f.entries { if names.len() < MOST_IN_FOLDER { names.push("${e.name}${if e.dir { "/" } else { "" }}") } }
+    out.text = if names.is_empty() { "(empty folder)" } else { std.text.join(names, "\n") }
+    let more = f.entries.len() + f.more - names.len()
+    if more > 0 { out.cut = "$more more entries; list them with your tools" }
+    out
+}
+
+fn read_in(move out: roam.Expanded, e: roam.Expand, path: str, file: str, images: str) -> roam.Expanded needs { std.sys.Fs, std.sys.Random } {
+    if ai.is_picture(file) {
+        if !e.picture {
+            out.cut = "a picture past this message's limit; look at it with your read tool"
+            return out
+        }
+        match (try ai.copy_picture(std.path.parent(images) ?? images, "attached", file)) {
+            .Ok(name) => out.picture = name ?? ""
+            .Err(ai.CallFailed { message }) => out.failed = message.replace(file, path)
+        }
+        return out
+    }
+    let bytes = std.sys.Fs.read(file) ?? {
+        out.failed = "it could not be read"
+        return out
+    }
+    let text = std.bytes.to_str(bytes.view_of()) ?? "\0"
+    if text.contains("\0") {
+        out.cut = "a binary file of ${bytes.len()} bytes; not shown"
+        return out
+    }
+    let end: u64 = 0
+    let lines: u64 = 0
+    let b = std.bytes.of_str(text)
+    while end < b.len() && end < e.bytes && lines < e.lines {
+        if b[end] == '\n' { lines += 1 }
+        end += 1
+    }
+    end = text.floor_char_boundary(end)
+    out.text = text[0..end].clone()
+    if end < text.len() { out.cut = "the file goes on after line ${if lines == 0 { 1 } else { lines }}; read the rest with your read tool" }
+    out
+}
+
+test "a name that is typed finds its file before folders on the way, and hidden ones come last" {
+    let n = Names { on: .None, folder: "/w", at: 0, took: 0, paths: ["src/", "src/app.ts", "app/", "app/other.ts", ".app", "docs/The app.md", "zapp"] }
+    for p in n.paths { n.lower.push(std.text.lower(p)) }
+    let said: Vec<str> = []
+    for f in best(n, "App") { said.push(f.label.clone()) }
+    assert std.text.join(said, ",") == "app/,src/app.ts,docs/The app.md,zapp,app/other.ts,.app"
+    assert best(n, "src/a")[0].label == "src/app.ts" && best(n, "").len() == 4 && best(n, "")[3].label == ".app" && best(n, "xyz").is_empty()
+    assert best(n, "app")[0].of.encode() == "{\"path\":\"/w/app\"}"
+}
+
+test "thousands of files are searched, and the agent gets a file's beginning" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/w/a/node_modules")?
+        std.sys.write_text("/w/a/node_modules/x", "")?
+        std.sys.write_text("/w/a/b.txt", "1\n2\n3\n")?
+        std.sys.write_text("/w/bin", "\0")?
+        assert walk("/w")?.paths.len() == 3
+        let e = roam.Expand { of: .Null, lines: 2 }
+        let got = read_in(roam.Expanded {}, e, "/w/a/b.txt", "/w/a/b.txt", "/i/images")
+        assert got.text == "1\n2\n" && got.cut.starts_with("the file goes on after line 2")
+        assert read_in(roam.Expanded {}, e, "/w/bin", "/w/bin", "/i/images").cut == "a binary file of 1 bytes; not shown"
+        assert in_folder(roam.Expanded {}, list("/w")?).text == "a/\nbin"
+    }
+}

@@ -48,7 +48,7 @@ pub fn report(end: End, ms: i64, most_tokens: u64, named: (Item, u64) -> str) ->
         let tail = text[text.floor_char_boundary(text.len() - (most - most / 2))..text.len()].clone()
         let gone = text.len() - head.len() - tail.len()
         out.all = text.clone()
-        text = "Warning: truncated output (original token count: ${tokens(text.len())})\nTotal output lines: ${text.lines().len()}\n\n$head…${tokens(gone)} tokens truncated…$tail\n\n[Full output: $HERE]"
+        text = "Warning: truncated output (original token count: ${tokens(text.len())})\nTotal output lines: ${text.lines().len()}\n\n$head…${tokens(gone)} tokens truncated…$tail\n\n[Full output: $HERE (read with offset/limit)]"
     }
     let pictures: Vec<str> = []
     for i in 0..out.images.len() { pictures.push(named(out.images[i], i + 1)) }
@@ -92,5 +92,5 @@ test "what the model reads of a script" {
     assert report(failed, 0, MOST_TOKENS, { _, _ => "" }).text.ends_with("Script error:\nError: no\n    at x\n\nTool calls made before the failure (they are not undone): bash (ok), read (cancelled)")
     assert report(End { kind: "timeout", message: "too long." }, 0, MOST_TOKENS, { _, _ => "" }).text.ends_with("Script timed out: too long.\n\nNo tool calls were made.")
     let long = report(End { value: std.json.encode("é".repeat(100)) }, 0, 10, { _, _ => "" })
-    assert long.text.contains("éé…40 tokens truncated…é") && long.text.ends_with("[Full output: $HERE]") && long.all == "é".repeat(100)
+    assert long.text.contains("éé…40 tokens truncated…é") && long.text.ends_with("[Full output: $HERE (read with offset/limit)]") && long.all == "é".repeat(100)
 }

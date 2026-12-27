@@ -13,10 +13,10 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 28 | 12 | 3 |
-| Their features, with the base | 154 | 53 | 167 | 7 |
-| Studio's features | 29 | 9 | 2 | 0 |
+| Their features, with the base | 166 | 51 | 159 | 7 |
+| Studio's features | 30 | 9 | 1 | 0 |
 
-Of 44 design decisions, 24 are the same, 17 differ and 3 are missing here.
+Of 44 design decisions, 26 are the same, 15 differ and 3 are missing here.
 
 The marks, as in the lists below:
 
@@ -95,7 +95,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | | Decision | State | Do |
 | --- | --- | --- | --- |
 | A1 | Places | same | keep |
-| A2 | Things and kinds | same | keep, add mentions |
+| A2 | Things and kinds | same | keep |
 | A3 | What comes down from above | same | keep |
 | A4 | Making, moving, archiving, deleting | same | keep |
 | A5 | Many kinds behind one shape | missing | follow, later |
@@ -107,7 +107,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | A11 | Which role wins | same | keep |
 
 - **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: the same. `chats` has the kind project. `world/table.blood`.
-- **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: the same, without mentions. `roam/part.blood` (`Kind`), `host/things.blood`, `world/things.blood`, `plugins/things`.
+- **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: the same. `roam/part.blood` (`Kind`), `host/things.blood`, `world/things.blood`, `plugins/things`.
 - **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: the same, but a place can't have back what one above it disabled. `world/table.blood` (`held`).
 - **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same, but for a report of what a move takes away. An archived session's agents rest where they are, as in Pi. `world/{table,things}.blood`, `plugins/things`.
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
@@ -130,8 +130,8 @@ These get costlier with every plugin, because each plugin would build on what is
 | B6 | Prompt sections | differs | follow, later |
 | B7 | Tool names and sets | differs | follow |
 | B8 | Code mode | same | keep, add the switch |
-| B9 | Sending while it works, and Stop | differs | follow |
-| B10 | Tools at the same time | differs | follow |
+| B9 | Sending while it works, and Stop | same | keep |
+| B10 | Tools at the same time | same | keep |
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
 | B12 | Hooks | same | keep, add the rest |
 
@@ -143,8 +143,8 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
 - **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, all on. `agent/plugin_tools.blood`.
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: the same. `codemode/`, `agent/script.blood`. See "Code mode" below.
-- **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: always at the next step. After Stop the agent reads it with the next message. `agent/log.blood`.
-- **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: one after the other, and only waiting ones overlap. Those of one script run together. `agent/main.blood` (`run_calls`), `agent/script.blood`.
+- **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: the same, as events in the log. An `asking` event says what the agent was given, and until then a message can be taken back. A stop gives people their messages back, drops those of other chats' agents, and keeps the rest, as in Pi. `host/queue.blood`, `agent/log.blood` (`claim`, `place_later`).
+- **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: the same, each in a program of its own when there are several. No tool can say no yet. Changes of one file wait for each other. `agent/main.blood` (`run_calls`), `agent/script.blood` (`Hands`).
 - **B11.** Pi: shortens early in the background, by hand and with words of your own, starts fresh with a note, and branches at any entry. `durable/src/harness/compaction.ts`. We: shortens when it must. `agent/shorten.blood`.
 - **B12.** Both: before and after a tool, before a request, before shortening. Pi also: before the provider's request, when the model wants to end, after a run. `durable/README.md` "Hooks". We: `roam/part.blood` (`About`).
 
@@ -345,6 +345,8 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Comment on lines of a change | no | Later. The comments are only in the browser until they are sent | `pi.vcs` |
 | Read what agents are told | yes | `prompt__here` | `config` |
 | Write instructions, turn skills and files off | with a role: admin there | `prompt__write`, `prompt__set` | the same |
+| Attach files to a message, name things with `@` | no need | It writes paths and ids. In a message to another chat they are words. In Pi too | the same |
+| Send after the work, take a message back | people only | They are about what a person wrote. An agent that writes to another chat is read at its next step | the same |
 | Copy and paste, open `/safe` | people only | They are about the person's own browser | none |
 
 Two things to know. The page uses `things` for what a chat's menu does. To write, stop and choose a model it still asks the server itself. And `plugin ask` asks as the owner, for a person at the command line and for trying a plugin, so `people_only` doesn't stop it.
@@ -494,8 +496,8 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [ ] Sound, video, PDF and web pages
 - [ ] Colored code, line numbers, open at a line
 - [ ] Upload to a folder
-- [ ] Attach files to a message, also by drop and paste
-- [ ] `@` finds files
+- [x] Attach files to a message, also by drop and paste, up to 25 MB. They are copied to the computer the chat works on
+- [x] `@` finds files and folders, also among 30,000 and on another computer
 - [ ] A path in an answer opens the file
 - [ ] Someone who may only look sees the chat's folder
 - [ ] Pickers for a folder or a file that other plugins use
@@ -523,8 +525,8 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Who wrote a message, also when an agent or a plugin did
 - [x] The agent asks a person: answers to press, or words of their own, in the chat and the inbox, also only some people
 - [~] Code mode. Missing: its switch and length of output in a place. See "Code mode" in part 2
-- [~] Tools at the same time. Those of one script do. Missing: several calls of one reply
-- [ ] The output of a tool while it runs
+- [x] Tools at the same time
+- [x] The output of a command while it runs
 - [~] The agent finds, renames, moves, archives and deletes chats. Missing: opens them for the person, and the same for things and places
 - [x] The agent gives roles, invites people and makes groups, where it is admin
 - [x] The agent asks to be admin for a while, and gives it back
@@ -580,11 +582,11 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 
 ### pi.mentions · part
 
-- [~] A list under `@` while you type. It has skills only. Missing: people, places, chats, files, things, models
-- [ ] What is named shows as a chip, and opens it
-- [ ] The agent gets what each one holds, with its ids
-- [ ] A sign when the agent can't read it
-- [ ] Other plugins add what can be named
+- [~] A list under `@` while you type: people, chats, projects, things, skills and files in one, the best first. Missing: models, a name with a space in it while you type it, and Tab to go into a folder
+- [~] What is named is a link in the chat. Missing: a chip in the message box, where it is only words, and people have no page to open
+- [x] The agent gets what each one holds in a `<mention>` block, with its ids, as its own tools could read it
+- [ ] A sign in the box when the agent can't read it. The agent is told
+- [x] Other plugins add what can be named
 - [ ] A path or name in an answer is a chip too
 
 ### pi.model-tools · part
@@ -788,9 +790,10 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 
 - [x] `read`, `write`, `edit` and `bash`, here or on the other computer
 - [x] `read` looks at pictures
-- [~] `read`: the end of a long file. Missing: from which line, and how many
-- [~] `edit`: one change. Missing: several at once
-- [~] `bash`: stops after 10 minutes. Missing: a limit the agent sets, and output while it runs
+- [x] `read` from a line on, and how many. It says how to go on
+- [x] A picture that is too large for a model is made smaller, and a photo is turned upright
+- [~] `edit`: several changes at once. Missing: a match when only quotes, dashes or spaces at a line's end differ
+- [x] `bash` with a limit the agent sets, else 10 minutes. The chat shows its output while it runs
 - [~] A card for each: name, input and output. Missing: diffs, code and a link to the file
 - [ ] A switch for each, in each place
 - [ ] How much output they give
@@ -813,8 +816,9 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] A button to the end
 - [ ] Colored code and formulas
 - [x] A picture opens large
-- [ ] Send after the run, and take it back
-- [ ] Stop puts what was queued back in the box
+- [x] Send after the run: hold Send, or Alt+Enter. What waits has Edit and Cancel
+- [x] Stop puts what was queued back in the box, on whichever browser is there first
+- [x] A message can be edited and sent again
 - [ ] Shorten by hand, with `/compact`
 - [ ] How full the context is, the cache and the cost
 - [~] A link to one message works. Missing: a button that copies it
@@ -932,7 +936,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 - [x] Messages of agents and plugins as one quiet line that unfolds
 - [x] Several in a row as one, "4 updates"
 - [x] A question, a yes or no and a failure always show, as a card. An answered one is a quiet line
-- [ ] A picture you sent, over your words
+- [x] A picture you sent, over your words
 - [x] Copy, Quote and the time come under the pointer or at a press
 - [x] What you read stays where it is while more loads
 
@@ -974,11 +978,11 @@ These touch the same few files, so one worker does them one after another: `host
 5. A switch for each tool and for code mode (B7, B8)
 
 **3. Every day.**
-1. Subagents, and tools at the same time (B5, B10)
+1. Subagents, and tools at the same time (B5, B10). Done
 2. Requests and the inbox (A10)
 3. Studio's Home, the sidebar and the foot of the phone
 4. Preferences and settings (D5)
-5. Attach files, `@`, Copy, Quote, send later, Stop gives back
+5. Attach files, `@`, Copy, Quote, send later, Stop gives back. Done
 6. Search and the context tools
 7. The page of plugins, with on and off
 

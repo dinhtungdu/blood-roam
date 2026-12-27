@@ -1,0 +1,116 @@
+/// What became of the messages in a log: which ones the agent has read, which wait for the end of its work, and which were taken back.
+///
+/// A message is in the log from the moment it was sent. Before a request with new ones the agent writes an `asking` event, and what came before that is read.
+/// Until then its sender can take it back, which a `taken` event says. A `queued` message waits until the work is done. Then the agent writes it once more, as
+/// a user event with the number of the first in `seen`. A stop gives people back what wasn't read, and drops what agents of other chats wrote, as in Pi.
+namespace host
+
+/// What is needed here of an event. `by` is the kind of who wrote it.
+pub struct Sign { pub kind: str, pub seen: u64 = 0, pub by: str = "" }
+
+/// `gone` are the messages that nobody reads any more, `later` the ones that wait for the end of the work, and `read` says how many events the agent was given.
+pub struct Queue { pub gone: Vec<u64> = [], pub later: Vec<u64> = [], pub read: u64 = 0 }
+
+pub fn queue_of(all: [Sign]) -> Queue {
+    let out = Queue {}
+    // People's messages and those of other chats that weren't read yet.
+    let new: Vec<u64> = []
+    let i: u64 = 0
+    for e in all {
+        match e.kind {
+            "asking" | "assistant" => if e.seen > out.read {
+                out.read = e.seen
+                new.retain { n => n >= e.seen }
+            }
+            "user" => {
+                if e.seen > 0 { out.later.retain { n => n != e.seen } }
+                if e.by == "person" || e.by == "agent" { new.push(i) }
+            }
+            "queued" => out.later.push(i)
+            "taken" => {
+                // One that a stop gave back is gone already.
+                if new.contains(e.seen) || out.later.contains(e.seen) { out.gone.push(e.seen) }
+                new.retain { n => n != e.seen }
+                out.later.retain { n => n != e.seen }
+            }
+            "stopped" => {
+                for n in new { out.gone.push(n) }
+                for n in out.later { out.gone.push(n) }
+                new = []
+                out.later = []
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    out
+}
+
+/// The messages in a log, without what is gone.
+priv fn without_gone(move all: Vec<Line>) -> Vec<Line> {
+    let signs: Vec<Sign> = []
+    for l in all { signs.push(Sign { kind: l.kind.clone(), seen: l.seen, by: l.by.clone().map({ move w => w.kind }) ?? "" }) }
+    for n in queue_of(signs).gone { all[n] = Line { kind: "gone" } }
+    all
+}
+
+/// Takes back a message that the agent hasn't read, or one that a stop gave back. Each can be taken once, and only by who wrote it.
+pub fn take_in(root: str, id: str, message: u64, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) {
+        let all = lines_of(root, id)
+        let signs: Vec<Sign> = []
+        let taken = false
+        for l in all {
+            signs.push(Sign { kind: l.kind.clone(), seen: l.seen, by: l.by.clone().map({ move w => w.kind }) ?? "" })
+            if l.kind == "taken" && l.seen == message { taken = true }
+        }
+        let q = queue_of(signs)
+        let l = all.get_cloned(message) ?? fail Refused { message: "There is no such message." }
+        if l.by.clone().map({ move w => w.id }) != .Some(by.id.clone()) || !(l.kind == "user" || l.kind == "queued") { fail Refused { message: "Only who wrote a message can take it back." } }
+        if taken { fail Refused { message: "It was taken back already." } }
+        if !q.gone.contains(message) && !q.later.contains(message) && (l.kind == "queued" || message < q.read) { fail Refused { message: "The agent has read it already." } }
+        log_line(root, id, Line { kind: "taken", seen: message, by: who(by) })?
+    }?
+}
+
+test "a message can be taken back until it was read, and a stop gives back what wasn't" {
+    let user = Sign { kind: "user", by: "person" }
+    let log: Vec<Sign> = [Sign { kind: "start" }, user.clone(), Sign { kind: "asking", seen: 2 }, user.clone(), Sign { kind: "queued", by: "person" }, Sign { kind: "user", by: "plugin" }]
+    let q = queue_of(log)
+    assert q.gone.is_empty() && q.read == 2 && q.later.len() == 1 && q.later[0] == 4
+    let took = log.clone()
+    for n in [3u64, 4, 1] { took.push(Sign { kind: "taken", seen: n }) }
+    assert queue_of(took).gone.len() == 2 && queue_of(took).later.is_empty()
+    let ended = log.clone()
+    ended.push(Sign { kind: "stopped" })
+    assert queue_of(ended).gone.len() == 2 && !queue_of(ended).gone.contains(5)
+    // Once its turn came it is a message like any other.
+    log.push(Sign { kind: "user", seen: 4, by: "person" })
+    assert queue_of(log).later.is_empty()
+    log.push(Sign { kind: "assistant", seen: 7 })
+    log.push(Sign { kind: "stopped" })
+    assert queue_of(log).gone.is_empty()
+}
+
+test "a queued message waits only while the agent works, and its files come along" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        std.sys.Fs.make_dir_all("/r/uploads/5")?
+        let kim = roam.Who { kind: "person", id: "5", name: "Kim" }
+        let s = begin_in("/r", Begin { text: "a", cwd: "/", from: kim.clone() }, "")?
+        std.sys.write_text("/r/uploads/5/ab-a.png", "x")?
+        say_with("/r", s.id, Said { text: "b", by: kim.clone(), later: true, files: ["ab-a.png"] })?
+        assert std.sys.Fs.exists("${session_dir("/r", session_of(s.id))}/files/ab-a.png")? && log_of("/r", s.id)[2].kind == "queued"
+        let none: Option<()> = try say_with("/r", s.id, Said { text: "c", by: kim.clone(), files: ["cd-gone.png"] })
+        let outside: Option<()> = try say_with("/r", s.id, Said { text: "c", by: kim.clone(), files: ["../../x"] })
+        assert none.is_none() && outside.is_none()
+        let other: Option<()> = try take_in("/r", s.id, 2, roam.Who { kind: "person", id: "6" })
+        take_in("/r", s.id, 2, kim.clone())?
+        let again: Option<()> = try take_in("/r", s.id, 2, kim.clone())
+        assert other.is_none() && again.is_none() && log_of("/r", s.id)[2].kind == "gone"
+        // At rest there is nothing to wait for. A file that was sent before can be sent again.
+        std.sys.Fs.remove("${conversation_dir("/r", s.id)}/working")?
+        say_with("/r", s.id, Said { text: "b", by: kim, later: true, files: ["ab-a.png"] })?
+        assert log_of("/r", s.id)[4].kind == "user" && log_of("/r", s.id)[4].files.len() == 1
+    }
+}

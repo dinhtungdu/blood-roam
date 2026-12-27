@@ -52,6 +52,22 @@ function stored(where, name, none) {
   }
 }
 
+// Sends a file that someone attaches. `sent(share)` tells how much of it is there, from 0 to 1. Answers what the server calls it, or why it isn't there.
+function upload(file, sent) {
+  return new Promise((done) => {
+    const send = new XMLHttpRequest()
+    send.open("POST", `/api/uploads/${encodeURIComponent(file.name || "file")}`)
+    send.setRequestHeader("X-Roam", "1")
+    send.setRequestHeader("X-Roam-At", current?.conversation ?? (placeNow().at || "roam"))
+    send.upload.onprogress = (event) => event.total && sent(event.loaded / event.total)
+    send.onload = () => done(send.status === 201 ? JSON.parse(send.responseText) : { problem: send.status === 413 ? TOO_LARGE : send.responseText || "It could not be sent" })
+    send.onerror = () => done({ problem: file.size > MOST_UPLOAD ? TOO_LARGE : "The server can't be reached" })
+    send.send(file)
+  })
+}
+const MOST_UPLOAD = 26_214_400
+const TOO_LARGE = "Larger than 25 MB"
+
 const versions = new Map()
 const broken = new Set()
 const page = createPage(document.getElementById("page"), {
@@ -70,6 +86,7 @@ const page = createPage(document.getElementById("page"), {
   // What parts remember, such as a half-written message, survives a reload of the page. How the person set something up is kept in this browser for good.
   saved: safe ? [] : [...stored(sessionStorage, "states", []), ...stored(localStorage, "kept", [])],
   atEnd: () => seen(),
+  upload,
 })
 addEventListener("pagehide", () => {
   if (safe) return
@@ -86,7 +103,7 @@ function publicPart(s) {
   const work = own?.cwd ? own : s
   return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read }
 }
-const opened = (known, conversation) => ({ ...known, conversation, upTo: 0, next: 1, items: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false })
+const opened = (known, conversation) => ({ ...known, conversation, upTo: 0, next: 1, items: [], waiting: [], given: 0, back: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false })
 // The page's data of a conversation. One beside the one on screen has its id in front of each name.
 const named = (s, data) => (s === current ? data : Object.fromEntries(Object.entries(data).map(([name, value]) => [`${s.conversation}|${name}`, value])))
 
@@ -98,6 +115,28 @@ function clock(ms) {
 }
 
 const NOBODY = { kind: "", id: "", name: "" }
+
+// The longest end of a command's output that shows while it runs.
+const MOST_OUTPUT = 4000
+
+// The agent was given all before an event. Messages from before that are read, and those that came while it worked now stand where it read them.
+function readTo(s, seen, changed) {
+  if (seen <= s.given) return
+  s.given = seen
+  for (const item of s.waiting.filter((i) => i.queued === "next" && Number(i.id) < seen)) {
+    s.waiting.splice(s.waiting.indexOf(item), 1)
+    Object.assign(item, { queued: "", key: String(s.next++) })
+    s.items.push((changed[`item/${item.key}`] = item))
+  }
+}
+
+// Takes a message off the chat, because its sender took it back or a stop did.
+function without(s, id) {
+  for (const list of [s.waiting, s.items]) {
+    const at = list.findIndex((i) => i.kind === "user" && i.id === id)
+    if (at >= 0) return list.splice(at, 1)[0]
+  }
+}
 
 // Puts one event of the log into the session's items. `changed` collects the data that must be drawn again.
 function take(s, e, changed) {
@@ -116,21 +155,41 @@ function take(s, e, changed) {
   const dropPieces = () => {
     while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
   }
-  if (e.kind === "user") {
-    s.said.set(s.lines, add({ kind: "user", text: e.text, by: e.by ?? NOBODY, failed: e.by?.kind === "subagent" && e.text.startsWith("It failed") }))
+  if (e.kind === "user" || e.kind === "queued") {
+    const text = e.text ?? ""
+    const said = { kind: "user", text, by: e.by ?? NOBODY, files: e.files ?? [], mentions: e.mentions ?? [], failed: e.by?.kind === "subagent" && text.startsWith("It failed") }
+    // Its turn came, so it stands at the end of what was done meanwhile.
+    if (e.kind === "user" && e.seen) without(s, String(e.seen))
+    // What a person says to an agent at work waits below all that goes on, until it is read.
+    if (e.kind === "queued" || (s.busy && e.by?.kind === "person")) {
+      const key = `w${s.lines}`
+      const item = { key, id: String(s.lines), at: e.at ?? 0, from: s.last, session: s.id, conversation: s.conversation, ...said, queued: e.kind === "queued" ? "later" : "next" }
+      s.waiting.push((changed[`item/${key}`] = item))
+      s.said.set(s.lines, item)
+    } else s.said.set(s.lines, add(said))
     s.busy = true
+  } else if (e.kind === "asking") {
+    readTo(s, e.seen, changed)
+  } else if (e.kind === "taken") {
+    without(s, String(e.seen))
+    s.back = s.back.filter((one) => one.id !== String(e.seen))
+  } else if (e.kind === "output") {
+    const item = s.calls.get(e.call_id)
+    if (item) changed[`item/${item.key}`] = Object.assign(item, { text: ((item.text ?? "") + e.text).slice(-MOST_OUTPUT) })
   } else if (e.kind === "entry") {
     add({ kind: "entry", entry: e.entry, text: e.text ?? "", by: e.by ?? NOBODY, data: e.data ?? null })
     if (e.text) s.busy = true
   } else if (e.kind === "given") {
     const item = s.said.get(e.seen)
-    if (item) changed[`item/${item.key}`] = Object.assign(item, { given: e.text })
+    // It also says what the agent read of the files and names, and then the words are the same.
+    if (item && e.text !== item.text) changed[`item/${item.key}`] = Object.assign(item, { given: e.text })
   } else if (e.kind === "delta") {
     more("reply")
   } else if (e.kind === "thinking") {
     more("thinking")
   } else if (e.kind === "assistant") {
     dropPieces()
+    readTo(s, e.seen, changed)
     // A reply that calls something is a word on the way, and only the last one is the answer.
     const final = !(e.blocks ?? []).some((b) => b.kind === "call")
     for (const b of e.blocks ?? []) {
@@ -179,8 +238,13 @@ function take(s, e, changed) {
       item.waits = ""
       item.person = false
       item.ended = e.at ?? 0
-      if (item.kind === "tool") Object.assign(item, { failed: e.kind === "error", text: "Stopped" })
+      if (item.kind === "tool") Object.assign(item, { failed: e.kind === "error", text: [item.text, "Stopped"].filter(Boolean).join("\n") })
       changed[`item/${item.key}`] = item
+    }
+    // A stop gives people back what the agent hadn't read.
+    if (e.kind === "stopped") for (const item of [...s.items, ...s.waiting].filter((i) => i.kind === "user" && Number(i.id) >= s.given && (i.queued || ["person", "agent"].includes(i.by.kind)))) {
+      without(s, item.id)
+      if (item.by.kind === "person") s.back.push(item)
     }
     add({ kind: e.kind === "error" ? "error" : "note", text: e.text || "Stopped" })
   } else if (e.kind === "done") {
@@ -214,14 +278,29 @@ async function read(s) {
     reveal()
   }
   s.reading = false
+  giveBack(s)
 }
 
+// What a stop gave back goes into the box of who wrote it, on whichever of their browsers is there first. The server lets only one have it.
+const draftOf = (item) => JSON.stringify({ text: item.text, files: item.files, mentions: item.mentions })
+let me = ""
+async function giveBack(s) {
+  const scope = s === current ? "" : s.conversation
+  if (!me || document.visibilityState !== "visible" || !page.has(COMPOSER, scope)) return
+  for (const item of s.back.filter((one) => one.by.id === me)) {
+    s.back = s.back.filter((one) => one !== item)
+    const done = await ask(`/api/sessions/${s.conversation}/take`, { message: item.id })
+    if (done.ok) page.tell(COMPOSER, { name: "back", value: draftOf(item) }, scope)
+  }
+}
+const COMPOSER = "composer/composer"
+
 // What the chat needs to know of every item, to say which ones show and which stand together. It is told only when one of these changes.
-const lineOf = ({ key, kind, tool, entry, call, of, by, at, from, ended, live, failed, final, person, ask, images, text }) => ({
+const lineOf = ({ key, kind, tool, entry, call, of, by, at, from, ended, live, failed, final, person, ask, images, text, queued }) => ({
   key, kind, tool, entry, call, of, at, from, ended, live, failed, final, person,
-  by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓",
+  by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓", queued,
 })
-const view = (s) => ({ session: publicPart(s), items: s?.items.map(lineOf) ?? [] })
+const view = (s) => ({ session: publicPart(s), items: s ? [...s.items, ...s.waiting].map(lineOf) : [] })
 
 // Reads what `roam/address.blood` writes: PLACE, /t/THING or /m/MESSAGE in it, and after -/ the view with its own part.
 function placeNow() {
@@ -325,6 +404,7 @@ function seen() {
   post(`/api/sessions/${s.id}/read`, { at: s.answered }).catch(() => {})
 }
 document.addEventListener("visibilitychange", seen)
+document.addEventListener("visibilitychange", () => [current, ...beside.values()].forEach((s) => s && giveBack(s)))
 
 // ---- Data that is only fetched when a part reads it
 
@@ -387,6 +467,8 @@ async function fetchData(name, plugin, method, rest, one) {
     page.setData(got.ok || got.refused ? { [name]: got.answer ?? null } : rest.length ? { [name]: { problem: got.value } } : { problem: `${name}: ${got.value}` })
   } while (one.again)
   asking.delete(name)
+  // What was searched before is asked anew the next time.
+  if (rest.length) page.tidy()
 }
 const phone = matchMedia("(width < 48rem)")
 
@@ -421,10 +503,11 @@ async function loadMe() {
   const res = await post("/api/people/me").catch(() => null)
   if (res?.status === 401) return location.reload() // signed out, here or from another browser
   if (!res?.ok) return
-  const me = await res.json()
-  const news = JSON.stringify(projects) !== JSON.stringify(me.projects)
-  projects = me.projects
-  page.setData({ me: { ...me, origin: location.origin } })
+  const known = await res.json()
+  const news = JSON.stringify(projects) !== JSON.stringify(known.projects)
+  projects = known.projects
+  me = known.id
+  page.setData({ me: { ...known, origin: location.origin } })
   if (news && sessions) show()
 }
 
@@ -471,14 +554,22 @@ const ACTIONS = {
     return done
   },
   // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
-  async say({ conversation, text }) {
+  async say({ conversation, text, files, mentions, later }) {
     const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
     page.toEnd("log", conversation === current?.conversation ? "" : conversation)
     for (let wait = 500; ; wait *= 2) {
-      const done = await ask(`/api/sessions/${conversation}/say`, { text, key })
+      const done = await ask(`/api/sessions/${conversation}/say`, { text, key, files: files ?? [], mentions: mentions ?? [], later: later ?? false })
       if (done.ok || !done.lost || wait > 4000) return done
       await new Promise((go) => setTimeout(go, wait))
     }
+  },
+  // Takes back a message that the agent hasn't read. With `edit` it goes back into the box.
+  async take({ conversation, message, edit }, scope) {
+    const s = [current, ...beside.values()].find((one) => one?.conversation === conversation)
+    const item = [...(s?.waiting ?? []), ...(s?.items ?? [])].find((one) => one.id === message)
+    const done = await ask(`/api/sessions/${conversation}/take`, { message })
+    if (done.ok && edit && item) page.tell(COMPOSER, { name: "back", value: draftOf(item) }, scope)
+    return done
   },
   people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
   // What a plugin asks on its own belongs to no chat, and its id is the call.
@@ -494,8 +585,8 @@ const ACTIONS = {
     if (done.ok) page.setData({ choice: { model, level } })
     return done
   },
-  async new({ cwd, at, on, text }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "", at: at ?? "roam", on: on ?? "", text: text ?? "" })
+  async new({ cwd, at, on, text, files, mentions }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", at: at ?? "roam", on: on ?? "", text: text ?? "", files: files ?? [], mentions: mentions ?? [] })
     if (!made.ok) return made
     await refresh()
     page.go(made.answer.id)
@@ -532,7 +623,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
 async function call(to, args, scope) {
