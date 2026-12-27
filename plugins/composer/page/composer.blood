@@ -9,6 +9,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     let d = roam.from<Draft>(a.state) ?? Draft {}
     if a.what == "happened" { return happened(a.happened, s, d) }
+    if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>" } }
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
     let stop = if s.busy { "<button type=\"button\" on-click=\"stop\">Stop</button>" } else { "" }
     roam.Answer { html: """

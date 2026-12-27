@@ -16,6 +16,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if s.model.is_empty() { return roam.Answer {} }
     let name = if found(all, s.model) is .Some(m) { m.name.clone() } else { s.model.clone() }
     let level = if s.level == "off" { "" } else { " · ${s.level}" }
+    if !roam.may(s.role, "editor") { return roam.Answer { html: "<span class=\"model\">${roam.safe("$name$level")}</span>" } }
     roam.Answer { html: "<button class=\"model\" on-click=\"open\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
 }
 

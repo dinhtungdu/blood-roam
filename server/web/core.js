@@ -323,7 +323,7 @@ export function createPage(root, { call, need, report, saved }) {
   function tidy() {
     const used = new Set([...root.querySelectorAll("roam-slot[from]")].map((slot) => slot.getAttribute("from")))
     for (const name of asked) {
-      if (name.split("/").length < 3 || used.has(name)) continue
+      if ((name.split("/").length < 3 && !name.startsWith("access/")) || used.has(name)) continue
       asked.delete(name)
       delete data[name]
     }

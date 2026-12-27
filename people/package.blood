@@ -1,0 +1,5 @@
+Package {
+    name: "people"
+    deps: []
+    caps: [.Clock, .Fs, .Random]
+}

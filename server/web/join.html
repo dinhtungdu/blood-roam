@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Join Roam</title>
+<style>
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 22rem; margin: 15vh auto; padding: 0 1rem }
+input, button { font: inherit; width: 100%; box-sizing: border-box; padding: .6rem; margin-top: .5rem }
+</style>
+<h1>Join Roam</h1>
+<form hidden>
+<label for="name">Your name</label>
+<input id="name" name="name" maxlength="200" autocomplete="name" required>
+<small>The others here see it.</small>
+<button>Join</button>
+</form>
+<p role="alert"></p>
+<noscript>Roam needs JavaScript.</noscript>
+<script type="module" src="/join.js"></script>

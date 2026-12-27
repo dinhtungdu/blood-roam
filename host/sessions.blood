@@ -15,6 +15,9 @@ pub struct Session {
     @std.Json(omit_empty: true) pub parent: str = ""
     @std.Json(omit_empty: true) pub call: str = ""
     @std.Json(omit_empty: true) pub key: str = ""
+    /// The project it is in, and the id of the person who made it. Both can be empty.
+    @std.Json(omit_empty: true) pub project: str = ""
+    @std.Json(omit_empty: true) pub by: str = ""
 }
 
 /// For `begin_session`. `text` is the first message. Without a `cwd` or `model` it gets the parent's.
@@ -29,6 +32,8 @@ pub struct Begin {
     /// "provider/model", and how much it thinks.
     pub model: str = ""
     pub level: str = ""
+    pub project: str = ""
+    pub by: str = ""
 }
 
 /// How a session is doing. `how` is new, working, waiting, done, failed or stopped. `text` is its last reply, or what went wrong.
@@ -43,6 +48,7 @@ struct Line {
     @std.Json(omit_empty: true) pub text: str = ""
     @std.Json(omit_empty: true) pub model: str = ""
     @std.Json(omit_empty: true) pub call_id: str = ""
+    @std.Json(omit_empty: true) pub by: str = ""
     @std.Json(omit_empty: true) pub blocks: Vec<Said> = []
 }
 
@@ -64,6 +70,21 @@ pub fn is_id(id: str) -> bool {
 pub fn session_in(root: str, id: str) -> Option<Session> needs { std.sys.Fs } {
     if !is_id(id) { return .None }
     (try std.json.decode<Session>(std.sys.Fs.read_text("${session_dir(root, id)}/session.json") ?? "")).ok()
+}
+
+/// Where a session is, from itself up to all of Roam, for looking up a role. One that belongs to another session is where that one is.
+/// Empty when there is no such session, so nobody has a role in it.
+pub fn places_in(root: str, id: str) -> Vec<str> needs { std.sys.Fs } {
+    let s = session_in(root, id) ?? return []
+    let steps: u64 = 0
+    while !s.parent.is_empty() && steps < 100 {
+        s = session_in(root, s.parent) ?? return []
+        steps += 1
+    }
+    let out = [s.id.clone()].to_vec()
+    if !s.project.is_empty() { out.push("project/${s.project}") }
+    out.push("roam")
+    out
 }
 
 /// All sessions, the newest first.
@@ -113,7 +134,7 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
         let at = now_ms()
         while std.sys.Fs.exists(session_dir(root, "$at"))? { at += 1 }
         let title = if b.title.is_empty() { title_of(b.text) } else { b.title.clone() }
-        let s = Session { id: "$at", title, cwd: b.cwd.clone(), created: at, parent: b.parent.clone(), call: b.call.clone(), key: b.key.clone() }
+        let s = Session { id: "$at", title, cwd: b.cwd.clone(), created: at, parent: b.parent.clone(), call: b.call.clone(), key: b.key.clone(), project: b.project.clone(), by: b.by.clone() }
         std.sys.Fs.make_dir_all(session_dir(root, s.id))?
         log_line(root, s.id, Line { kind: "start" })?
         if !b.model.is_empty() { log_line(root, s.id, Line { kind: "model", model: b.model.clone(), text: b.level.clone() })? }
@@ -124,12 +145,13 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
     }?
 }
 
-pub fn say_in(root: str, move s: Session, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `by` is the name of the person who wrote it, empty when a plugin did.
+pub fn say_in(root: str, move s: Session, text: str, by: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if s.title == NO_TITLE {
         s.title = title_of(text)
         keep_session(root, s)?
     }
-    log_line(root, s.id, Line { kind: "user", text: text.clone() })?
+    log_line(root, s.id, Line { kind: "user", text: text.clone(), by: by.clone() })?
     wake(root, s.id)?
 }
 
@@ -235,7 +257,7 @@ pub fn begin_session(move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } f
 /// Sends a message to a session, as the person does. A busy agent reads it after the step it is on.
 pub fn say(session: str, text: str) needs { std.sys.Fs } fails { Refused } {
     let s = known(session)?
-    say_in(ROOT, s, text) catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
+    say_in(ROOT, s, text, "") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
 
 /// Gives a waiting tool call what it waits for, as JSON. `Call.session` and `Call.call` say which one it is.

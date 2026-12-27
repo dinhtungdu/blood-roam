@@ -37,7 +37,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tab", slot: "side.tabs", order: 100, reads: ["place"] },
         roam.Part { name: "pane", slot: "side.files", reads: ["place", "session"] },
         roam.Part { name: "folder", slot: "files.folder", reads: ["place"] },
-        roam.Part { name: "file", slot: "files.file" },
+        roam.Part { name: "file", slot: "files.file", reads: ["place"] },
     ] } }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a, look) }
@@ -45,7 +45,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let html = match a.part {
         "tab" => "<a href=\"#${roam.safe(place.name)}/files\"${if place.pane == "files" { " aria-current=\"page\"" } else { "" }}>Files</a>"
         "folder" => folder(roam.from<Folder>(a.given), place.name, look)
-        "file" => file(roam.from<File>(a.given), look)
+        "file" => file(roam.from<File>(a.given), place.name, look)
         _ => pane(place, roam.data<roam.Session>(a, "session") ?? return roam.Answer {})
     }
     roam.Answer { html }
@@ -123,12 +123,13 @@ fn is_picture(path: str) -> bool {
     false
 }
 
-fn file(got: Option<File>, look: Look) -> str {
+fn file(got: Option<File>, session: str, look: Look) -> str {
     let f = got ?? return "<p class=\"note center\">Loading…</p>"
     if !f.problem.is_empty() { return wrong(f.problem) }
-    let raw = "/api/raw${address(f.path)}"
+    // The session says where the person has the role that lets them read files.
+    let raw = "/api/raw${address(f.path)}?at=${roam.safe(session)}"
     let markdown = std.text.lower(f.path).ends_with(".md")
-    let shown = if is_picture(f.path) { "<div class=\"shown\"><img src=\"$raw?${f.size}\" alt=\"${roam.safe(f.path)}\"></div>" } else {
+    let shown = if is_picture(f.path) { "<div class=\"shown\"><img src=\"$raw&amp;${f.size}\" alt=\"${roam.safe(f.path)}\"></div>" } else {
         match f.text {
             .Some(t) => if markdown && !look.source { "<div class=\"shown reply\">${roam.markdown(t)}</div>" } else { "<pre class=\"source\">${roam.safe(t)}</pre>" }
             .None => "<p class=\"note center\">This file isn't text, or is too large to show. You can download it.</p>"

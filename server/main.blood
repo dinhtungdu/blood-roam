@@ -5,7 +5,11 @@ namespace server
 struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
-struct NewSession { cwd: str = "" }
+struct NewSession { cwd: str = "", project: str = "" }
+
+/// A session as the page gets it, with the role of whoever asks.
+@derive(std.Json)
+struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str }
 
 @derive(std.Json)
 struct Say { text: str }
@@ -48,6 +52,10 @@ const SAFE_SCRIPT: u32 = 28
 const SAFE_CORE: u32 = 29
 const VERSION: u32 = 30
 const RAW: u32 = 31
+const PEOPLE: u32 = 32
+const JOIN_PAGE: u32 = 33
+const JOIN_SCRIPT: u32 = 34
+const JOIN: u32 = 35
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -100,7 +108,15 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
     http.Response.bytes(200, std.bytes.Bytes.into_vec(move out)).with_content_type("application/x-ndjson")
 }
 
-priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, std.Malformed, http.Answered } {
+/// Where the page asks from: the session in the header X-Roam-At, or all of Roam. Someone who is let into one session can
+/// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
+priv fn asked_at(data: str, a: Asker, req: http.Request) -> Vec<str> needs { std.sys.Fs } {
+    places_of(data, a.book, req.header("X-Roam-At") ?? people.ROOT)
+}
+
+/// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
+priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno, http.Answered, people.Refused } {
+    let all = [people.ROOT.clone()]
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
     let safe = req.route_id == SAFE_PAGE || req.route_id == SAFE_SCRIPT || req.route_id == SAFE_CORE || req.route_id == BUILT_IN
     let home = if safe { setup.shipped.clone() } else { setup.home.clone() }
@@ -111,7 +127,15 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     }
     if req.route_id == SCRIPT || req.route_id == SAFE_SCRIPT { return file("$home/server/web/app.js", "text/javascript; charset=utf-8") }
     if req.route_id == CORE || req.route_id == SAFE_CORE { return file("$home/server/web/core.js", "text/javascript; charset=utf-8") }
+    if req.route_id == PEOPLE {
+        let out = about_people(setup.data, a, req.param(0) ?? "", req.json<Act>()?, std.sys.Clock.wall().ns / 1_000_000)?
+        return http.Response.bytes(200, std.bytes.of_str(out)).with_content_type("application/json").with_header("Cache-Control", "no-store")
+    }
     if req.route_id == RAW {
+        // An <img> can't send a header, so the session is in the address.
+        let at = people.ROOT.clone()
+        for part in (std.bytes.to_str(req.query())?).split("&") { if part.starts_with("at=") { at = part[3..part.len()].clone() } }
+        a.need(places_of(setup.data, a.book, at), people.EDITOR)?
         let path = "/"
         std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
         return raw(path)
@@ -125,27 +149,46 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
         return file(path, "application/wasm").with_header("Cache-Control", "private, max-age=31536000, immutable")
     }
     if req.route_id == BROKE {
+        // This can take a plugin back to the version before it.
+        a.need(all, people.EDITOR)?
         let b = req.json<Broke>()?
         plugin.note_problem(setup.data, b.plugin, b.version, b.error)?
         return http.Response.no_content()
     }
     if req.route_id == DRAWN {
+        a.need(all, people.EDITOR)?
         let d = req.json<Drawn>()?
         plugin.note_drawn(setup.data, d.plugin, d.version, d.parts)?
         return http.Response.no_content()
     }
-    if req.route_id == SESSIONS { return http.Response.json(200, host.sessions_in(setup.data)?) }
-    if req.route_id == PLUGINS { return http.Response.json(200, plugin.list(setup.data)?) }
+    if req.route_id == SESSIONS {
+        let out: Vec<Seen> = []
+        for s in host.sessions_in(setup.data)? {
+            let role = a.role(host.places_in(setup.data, s.id))
+            if role == people.NONE { continue }
+            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: role_name(role) })
+        }
+        return http.Response.json(200, out)
+    }
+    if req.route_id == PLUGINS {
+        // The list has the keys that open the apps.
+        let none: Vec<plugin.Listed> = []
+        return http.Response.json(200, if a.role(all) < people.EDITOR { none } else { plugin.list(setup.data)? })
+    }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
+        a.need(places_of(setup.data, a.book, if asked.project.is_empty() { people.ROOT.clone() } else { "project/${asked.project}" }), people.EDITOR)?
         let cwd = if asked.cwd.is_empty() { std.sys.Env.var("HOME") ?? "/" } else { asked.cwd.clone() }
         if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
         let last = last_choice(setup.data)
-        return http.Response.json(201, host.begin_in(setup.data, host.Begin { text: "", cwd, model: last.model.clone(), level: last.level.clone() })?)
+        let made = host.begin_in(setup.data, host.Begin { text: "", cwd, model: last.model.clone(), level: last.level.clone(), project: asked.project.clone(), by: a.id.clone() })?
+        give_to_maker(setup.data, made.id, a.id)?
+        return http.Response.json(201, made)
     }
     let id = req.param(0) ?? ""
     let s = host.session_in(setup.data, id) ?? return http.Response.status(404)
     let dir = host.session_dir(setup.data, id)
+    a.need(host.places_in(setup.data, id), if req.route_id == LOG || req.route_id == PICTURE { people.VIEWER } else if req.route_id == CHOOSE { people.EDITOR } else { people.PARTICIPANT })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
     if req.route_id == PICTURE { return picture(dir, req.param(1) ?? "") }
     if req.route_id == STOP {
@@ -158,7 +201,7 @@ priv fn answer(setup: Setup, mut req: http.Request) -> http.Response needs { std
     }
     let say = req.json<Say>()?
     if say.text.trim().is_empty() { return http.Response.text(400, "the message is empty") }
-    host.say_in(setup.data, s.clone(), say.text)?
+    host.say_in(setup.data, s.clone(), say.text, a.name)?
     start_agent(setup, s)?
     http.Response.no_content()
 }
@@ -185,13 +228,31 @@ priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { std.sy
     }
 }
 
-/// Whether the request comes from the signed-in page. Answers what to say when it doesn't.
+/// Who sends a request. Fails with what to say when that is nobody known, or not our own page.
 /// Another site can't add the X-Roam header, so it can't make the signed-in browser act for it.
-priv fn turned_away(req: http.Request, token: str) -> Option<http.Response> {
-    let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? ""
-    if !same(cookie, token) { return .Some(http.Response.text(401, "Open the sign-in link that the server printed when it started.")) }
-    if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { return .Some(http.Response.status(403)) }
-    .None
+priv fn who(req: http.Request, data: str, token: str) -> Asker needs { std.sys.Clock, std.sys.Fs } fails { http.Answered } {
+    let a = asker(data, token, http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? "", std.sys.Clock.wall().ns / 1_000_000)?
+    if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { fail http.Answered { answer: http.Response.status(403) } }
+    a
+}
+
+priv fn cookie_of(shown: str) -> str { "roam=$shown; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000" }
+
+/// Lets in whoever has an invite or a device link, or the owner's link. `j` is none for the owner's.
+priv fn let_in(setup: Setup, req: http.Request, j: Option<Joining>) -> http.Response needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let label = label_of(req.header("User-Agent") ?? "")
+    try {
+        let one = j ?? return http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", cookie_of(sign_in_owner(setup.data, label, now)?))
+        // Someone who is signed in gets the role as themself.
+        let signed_in = (try who(req, setup.data, setup.token)).ok().map({ move a => a.id.clone() }) ?? ""
+        let shown = join(setup.data, one, signed_in, label, now)?
+        if shown.is_empty() { http.Response.no_content() } else { http.Response.no_content().with_header("Set-Cookie", cookie_of(shown)) }
+    } catch {
+        people.Refused { message } => http.Response.text(400, message.clone())
+        std.sys.IoError { kind, path } => http.Response.text(500, "$kind: $path")
+        std.os.Errno { .. } => http.Response.text(500, "This computer gave no random numbers.")
+    }
 }
 
 /// Runs what can be slow on other threads: plugins, and asking providers. The rest of the server goes on meanwhile.
@@ -199,10 +260,14 @@ layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler need
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", host) { return .Reply(http.Response.text(421, "unknown host name")) }
         if meta.route_id != PLUGIN && meta.route_id != PLUGIN_POST {
-            if turned_away(req, token) is .Some(no) { return .Reply(no.clone()) }
+            let a = try { who(req, data, token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+            let places = if meta.route_id == ASK { asked_at(data, a, req) } else { [people.ROOT.clone()].to_vec() }
+            // Plugins reach files and terminals, and keys are everybody's.
+            let lowest = if meta.route_id == ASK { people.EDITOR } else { people.ADMIN }
+            if meta.route_id != MODELS { a.need(places, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
             if meta.route_id == ASK {
                 let method = req.param(1) ?? ""
-                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone() }, 60)?)).with_content_type("application/json") } catch {
+                let asked = try { http.Response.bytes(200, std.bytes.of_str(plugin.ask(data, req.param(0) ?? "", host.Call { method: method.clone(), input: std.bytes.to_str(req.body_bytes())?.clone(), person: a.id.clone(), role: role_name(a.role(places)) }, 60)?)).with_content_type("application/json") } catch {
                     host.Refused { message } => http.Response.text(400, message.clone())
                     std.Malformed { .. } => http.Response.text(400, "that is not text")
                 }
@@ -226,7 +291,7 @@ layer Slow(data: str, host: str, token: str, keys: str): http.WorkerHandler need
     }
 }
 
-layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/safe", SAFE_PAGE)?
@@ -252,6 +317,10 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         b.add(.Get, "/api/plugins", PLUGINS)?
         b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
         b.add(.Get, "/signed-in", RETURNED)?
+        b.add(.Post, "/api/people/{what}", PEOPLE)?
+        b.add(.Get, "/join", JOIN_PAGE)?
+        b.add(.Get, "/join.js", JOIN_SCRIPT)?
+        b.add(.Post, "/api/join", JOIN)?
         b.add_with_plan(.Get, "/api/models", MODELS, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/api/keys", KEY, http.BodyPlan.Worker {})?
         b.add_with_plan(.Post, "/api/sign-in", SIGN_IN, http.BodyPlan.Worker {})?
@@ -264,19 +333,29 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         let query = std.bytes.to_str(req.query()) ?? ""
         if meta.route_id == PAGE && query.starts_with("token=") && same(query[6..query.len()], setup.token) {
-            return .Reply(http.Response.empty(303).with_header("Location", "/").with_header("Set-Cookie", "roam=${setup.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"))
+            return .Reply(let_in(setup, req, .None))
         }
         if meta.route_id == RETURNED { return .Reply(http.Response.html(200, http.SafeHtml.raw_trusted(RETURN_PAGE.clone()))) }
-        if turned_away(req, setup.token) is .Some(no) { return .Reply(no.clone()) }
+        // People who aren't signed in yet open these. The link's secret is after the #, so it never gets into an address the server sees.
+        if meta.route_id == JOIN_PAGE { return .Reply(file("${setup.home}/server/web/join.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer")) }
+        if meta.route_id == JOIN_SCRIPT { return .Reply(file("${setup.home}/server/web/join.js", "text/javascript; charset=utf-8")) }
+        if meta.route_id == JOIN {
+            if !(req.header("X-Roam") is .Some(_)) { return .Reply(http.Response.status(403)) }
+            let j = try { req.json<Joining>()? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
+            return .Reply(let_in(setup, req, .Some(j)))
+        }
+        let a = try { who(req, setup.data, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.match_status != 200 && meta.match_status != 0 { return .Reply(http.Response.status(meta.match_status)) }
         if meta.route_id == CHANGES {
             let _ = http.SseHub.subscribe(meta.conn_id, "changes")
             return .Sse { head: http.ResponseHead.sse() }
         }
-        try { .Reply(answer(setup, mut req)?) } catch {
+        try { .Reply(answer(setup, a, mut req)?) } catch {
             std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
             std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
             http.Answered { answer } => .Reply(answer.clone())
+            people.Refused { message } => .Reply(http.Response.text(400, message.clone()))
+            std.os.Errno { .. } => .Reply(http.Response.text(500, "This computer gave no random numbers."))
         }
     }
 }
@@ -306,6 +385,14 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             })
             if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "plugin", data: p.name.clone() }) }
         }
+        // Roles, names and sign-ins. The page asks again what it may see.
+        let book = (try std.sys.Fs.stat("$data/people.json")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
+        let moved = Shared.with_mutex(sizes, { mut known =>
+            let changed = known.lookup("people") != .Some(book)
+            known.insert("people", book)
+            changed
+        })
+        if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "people", data: "changed" }) }
         for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
             let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()
             let changed = Shared.with_mutex(sizes, { mut known =>

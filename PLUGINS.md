@@ -126,11 +126,12 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `sidebar` | the sidebar | `sidebar/sidebar` |
 | `sidebar.header` | its top | `keys/keys`, `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
-| `sidebar.foot` | its end | |
+| `sidebar.foot` | its end | `people/you` |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300) |
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane` |
 | `chat` | the main side of a session | `chat/chat` |
-| `chat.header` | the end of the chat's header | `models/model` |
+| `chat.header` | the end of the chat's header | `models/model` (100), `people/share` (150), `frame/toggle` (200) |
+| `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
 | `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
 | `chat.tool.TOOL` | the calls of one tool, instead of `chat.tool` | |
@@ -149,7 +150,7 @@ Many people read Roam on a phone: check that nothing is wider than 360 pixels.
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
-`apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
 
 A file of this computer is at `/api/raw/PATH`, for an `<img>` or a download. `roam.address(path)` makes a path fit for an address.
 
@@ -165,12 +166,22 @@ A file of this computer is at `/api/raw/PATH`, for an `<img>` or a download. `ro
 | `NAME/METHOD` | anything: it goes to the server side of the plugin NAME |
 | `roam/say` | `session`, `text`: sends a message |
 | `roam/stop` | `session` |
-| `roam/new` | `cwd`: makes a session and opens it. The answer has its `id` |
+| `roam/new` | `cwd`, `project`: makes a session and opens it. The answer has its `id` |
+| `roam/people` | `what` and what it needs: see `plugins/people` |
 | `roam/choose` | `session`, `model` ("provider/model"), `level` |
 | `roam/go` | `to`: what comes after `#` in the address |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
 | `roam/key`, `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |
+
+### People and roles
+
+Several people can use one Roam. Each has a role in all of Roam, in a project or in one session: `viewer` looks, `participant` also writes to the agent, `editor` also uses plugins' server sides, files and terminals,
+and `admin` also decides who gets in. `session.role` says what the person may do in the session on screen, and `me.role` in all of Roam. Leave out what they can't use: `roam.may(s.role, "editor")`.
+The server checks every request, so forgetting it only shows a button that gets refused.
+
+A plugin's server side is only asked for someone who is an editor of the session on screen, or of all of Roam. `c.person` is that person's id and `c.role` their role there. Both are empty when an agent, another plugin or a command asks.
+Everyone who may ask gets the same data, so a plugin with something private for each person must keep it by `c.person`.
 
 ## The server side
 

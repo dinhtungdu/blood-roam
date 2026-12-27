@@ -12,6 +12,8 @@ namespace agent
 pub struct Event {
     pub kind: str
     @std.Json(omit_empty: true) pub text: str = ""
+    /// For a message: the name of the person who wrote it.
+    @std.Json(omit_empty: true) pub by: str = ""
     /// A reply's text, thinking and tool calls.
     @std.Json(omit_empty: true) pub blocks: Vec<ai.Block> = []
     @std.Json(omit_empty: true) pub call_id: str = ""

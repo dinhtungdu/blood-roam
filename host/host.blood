@@ -24,6 +24,9 @@ pub struct Call {
     /// The signal, and the `state` it waited with. Both are JSON.
     pub value: str = "null"
     pub state: str = "null"
+    /// For a call from the page: the id of the person, and their role where they are: viewer, participant, editor or admin.
+    pub person: str = ""
+    pub role: str = ""
 }
 
 @derive(std.Json)

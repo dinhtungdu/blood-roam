@@ -27,6 +27,9 @@ pub struct Session {
     pub level: str = ""
     /// Whether the agent is working or waits for something.
     pub busy: bool = false
+    /// The project it is in, and what the person may do here: viewer, participant, editor or admin.
+    pub project: str = ""
+    pub role: str = ""
 }
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
@@ -50,6 +53,8 @@ pub struct Item {
     /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
+    /// For a message: the name of the person who wrote it.
+    pub by: str = ""
 }
 
 /// "apps" is a list of these.
@@ -67,6 +72,67 @@ pub struct Provider { pub id: str, pub key: str, pub models: Vec<Model> }
 /// "sign-in": a sign-in that is under way. `step` is paste when the person must paste an address, and back when they came back.
 @derive(std.Json)
 pub struct SignIn { pub step: str = "", pub url: str = "", pub problem: str = "" }
+
+/// Whether a role is at least another one.
+pub fn may(role: str, least: str) -> bool { rank(role) >= rank(least) }
+
+fn rank(role: str) -> u64 {
+    match role {
+        "viewer" => 1
+        "participant" => 2
+        "editor" => 3
+        "admin" => 4
+        _ => 0
+    }
+}
+
+@derive(std.Json)
+pub struct Browser { pub id: str, pub label: str, pub used: i64, pub here: bool }
+
+@derive(std.Json)
+pub struct Named { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct Project { pub id: str, pub name: str, pub role: str }
+
+@derive(std.Json)
+pub struct Group { pub id: str, pub name: str, pub people: Vec<str> = [] }
+
+/// "me": the person who looks at the page. `role` is the one in all of Roam, and `none` for someone who was let into less.
+/// `projects` are the ones they can see. Only an admin of all of Roam gets `everyone` and `groups`.
+@derive(std.Json)
+pub struct Me {
+    pub id: str
+    pub name: str
+    pub owner: bool = false
+    pub role: str = "none"
+    /// What the address of the page starts with, for a link.
+    pub origin: str = ""
+    pub browsers: Vec<Browser> = []
+    pub projects: Vec<Project> = []
+    pub everyone: Vec<Named> = []
+    pub groups: Vec<Group> = []
+}
+
+/// Someone with a role in a place. `who` is "person/ID" or "group/ID", and `from` is the place that gives the role.
+@derive(std.Json)
+pub struct Has { pub who: str, pub name: str, pub role: str, pub from: str }
+
+/// An invite. `left` is how often it can still be used, -1 for any number, and `came` names the people it brought.
+@derive(std.Json)
+pub struct Link { pub id: str, pub role: str, pub note: str, pub left: i64, pub until: i64, pub path: str, pub came: Vec<str> }
+
+/// "access/PLACE": who may do what in a place, which is a session's id, "project/ID" or "roam". Only its admins get `links`.
+@derive(std.Json)
+pub struct Access {
+    pub at: str = ""
+    pub private: bool = false
+    pub role: str = ""
+    pub people: Vec<Has> = []
+    pub links: Vec<Link> = []
+    pub now: i64 = 0
+    pub problem: str = ""
+}
 
 /// "now": the time, once a second. `offset` is what to add for the person's own clock, in minutes.
 @derive(std.Json)

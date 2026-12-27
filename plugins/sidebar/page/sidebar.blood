@@ -7,15 +7,15 @@ struct Making { pub open: bool = false, pub problem: str = "" }
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "sidebar", slot: "sidebar" },
-        roam.Part { name: "new", slot: "sidebar.header", order: 200 },
-        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place"] },
+        roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me"] },
+        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place", "me"] },
         roam.Part { name: "apps", slot: "sidebar.list", order: 300, reads: ["apps", "place"] },
     ] } }
     if a.what == "happened" { return happened(a.happened) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
-        "new" => new(roam.from<Making>(a.state) ?? Making {})
-        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place)
+        "new" => new(roam.from<Making>(a.state) ?? Making {}, roam.data<roam.Me>(a, "me") ?? return roam.Answer {})
+        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects)
         "apps" => apps(roam.data<Vec<roam.App>>(a, "apps") ?? [], place)
         _ => "<header><strong>Roam</strong><span class=\"gap\"></span>${roam.slot("sidebar.header", "", "null")}</header>${roam.slot("sidebar.list", "", "null")}<div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"
     }
@@ -29,12 +29,22 @@ fn happened(h: roam.Happened) -> roam.Answer {
     roam.state(Making {})
 }
 
-fn new(m: Making) -> str {
+fn new(m: Making, me: roam.Me) -> str {
+    let options = if roam.may(me.role, "editor") { "<option value=\"\">None</option>" } else { "" }
+    let any = !options.is_empty()
+    let projects = false
+    for p in me.projects { if roam.may(p.role, "editor") {
+        projects = true
+        options.push("<option value=\"${roam.safe(p.id)}\">${roam.safe(p.name)}</option>")
+    } }
+    if !any && !projects { return "" }
+    let pick = if projects { "<label for=\"project\">Project</label><select id=\"project\" name=\"project\">$options</select>" } else { "" }
     let dialog = if !m.open { "" } else {
         """
 <dialog on-close="close"><form on-submit="create">
 <label for="folder">Folder to work in</label>
 <input id="folder" name="cwd" placeholder="Your home folder">
+$pick
 <p class="error" role="alert">${roam.safe(m.problem)}</p>
 <menu><button type="button" on-click="close">Cancel</button><button class="primary">Create</button></menu>
 </form></dialog>
@@ -48,13 +58,23 @@ fn line(to: str, text: str, now: bool) -> str {
     "<a href=\"#${roam.safe(to)}\" key=\"${roam.safe(to)}\"${if now { " aria-current=\"page\"" } else { "" }}>${roam.safe(text)}</a>"
 }
 
-fn sessions(all: [roam.Session], place: roam.Place) -> str {
+fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project]) -> str {
     let out = "<div class=\"list\">"
     // One that belongs to another session is reached from there, so that one is marked.
     let now = place.name.clone()
     for s in all { if s.id == now && !s.parent.is_empty() { now = s.parent.clone() } }
-    for s in all { if s.parent.is_empty() { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
+    // The ones without a project the person can see come first.
+    for s in all { if s.parent.is_empty() && !known(projects, s.project) { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
+    for p in projects {
+        out.push("<h2 key=\"project${roam.safe(p.id)}\">${roam.safe(p.name)}</h2>")
+        for s in all { if s.parent.is_empty() && s.project == p.id { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
+    }
     "$out</div>"
+}
+
+fn known(projects: [roam.Project], id: str) -> bool {
+    for p in projects { if p.id == id { return true } }
+    false
 }
 
 fn apps(all: [roam.App], place: roam.Place) -> str {

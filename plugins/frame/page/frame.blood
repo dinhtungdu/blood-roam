@@ -7,7 +7,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "home", slot: "home" },
         roam.Part { name: "app", slot: "app", reads: ["apps", "place"] },
         roam.Part { name: "side", slot: "side", reads: ["place"] },
-        roam.Part { name: "toggle", slot: "chat.header", order: 200, reads: ["place"] },
+        roam.Part { name: "toggle", slot: "chat.header", order: 200, reads: ["place", "session"] },
         roam.Part { name: "problem", slot: "over", reads: ["problem"] },
     ] } }
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] } }
@@ -16,7 +16,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "home" => "<p class=\"note center\">Pick a session or make a new one</p>"
         "app" => app(roam.data<Vec<roam.App>>(a, "apps") ?? [], place.name)
         "side" => side(place)
-        "toggle" => if place.pane.is_empty() { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Tools</a>" } else { "" }
+        "toggle" => if place.pane.is_empty() && roam.may((roam.data<roam.Session>(a, "session") ?? return roam.Answer {}).role, "editor") { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Tools</a>" } else { "" }
         "problem" => problem(roam.data<str>(a, "problem") ?? "")
         _ => frame(place)
     }

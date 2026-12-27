@@ -1,0 +1,95 @@
+/// Who may do what, with the rules of Pi Roam.
+///
+/// Places are inside each other: all of Roam, projects in it, and sessions in those. A row gives someone a role in one place and everything in it.
+/// - viewer: sees it.
+/// - participant: also writes to its agents and stops them.
+/// - editor: also makes, renames, moves and removes things in it.
+/// - admin: also decides who else gets in.
+/// - none: takes them out of it, whatever they have further up.
+namespace people
+
+pub const NONE: u64 = 0
+pub const VIEWER: u64 = 1
+pub const PARTICIPANT: u64 = 2
+pub const EDITOR: u64 = 3
+pub const ADMIN: u64 = 4
+
+/// `who` is "person/ID" or "group/ID". There is one row for each of them in a place.
+@derive(std.Json)
+pub struct Row { pub at: str, pub who: str, pub role: str }
+
+/// A place on the way up. A private one lets no role in from further up, except admin.
+pub struct Step { pub at: str, pub private: bool = false }
+
+/// A role as a number, so that a higher one can do more. An unknown word gives nothing.
+pub fn rank(role: str) -> u64 {
+    match role {
+        "viewer" => VIEWER
+        "participant" => PARTICIPANT
+        "editor" => EDITOR
+        "admin" => ADMIN
+        _ => NONE
+    }
+}
+
+/// The role of a person in the first place of `path`, which goes from there up to all of Roam. `groups` are the ones they are in.
+/// Their own nearest row decides. A row of a group that is nearer than that can raise them, but never lower them.
+/// Between groups the nearest place decides, and the highest role in it. An admin from further up stays one everywhere below.
+pub fn role_at(path: [Step], rows: [Row], person: str, groups: Vec<str>) -> u64 {
+    let own: Option<u64> = Option.None
+    let group: u64 = NONE
+    let out_of: Vec<str> = []
+    let closed = false
+    for step in path {
+        let mine: Option<u64> = Option.None
+        let best: u64 = NONE
+        for r in rows {
+            if r.at != step.at || r.who != person && !groups.contains(r.who) { continue }
+            let role = rank(r.role)
+            if role == ADMIN { return ADMIN }
+            if closed { continue }
+            if r.who == person { mine = .Some(role) }
+            else if role == NONE { out_of.push(r.who.clone()) }
+            else if !out_of.contains(r.who) && role > best { best = role }
+        }
+        if own.is_none() {
+            if mine.is_none() { if group == NONE { group = best } } else { own = mine }
+        }
+        if step.private { closed = true }
+    }
+    let role = own ?? return group
+    if role == NONE || role > group { role } else { group }
+}
+
+fn kim(at: str, role: str) -> Row { Row { at: at.clone(), who: "person/kim", role: role.clone() } }
+fn g(at: str, role: str) -> Row { Row { at: at.clone(), who: "group/g", role: role.clone() } }
+fn h(at: str, role: str) -> Row { Row { at: at.clone(), who: "group/h", role: role.clone() } }
+
+/// Kim's role in session s, which is in project p and may be private.
+fn in_session(private: bool, rows: [Row]) -> u64 {
+    role_at([Step { at: "s", private }, Step { at: "p" }, Step { at: "roam" }], rows, "person/kim", ["group/g", "group/h"])
+}
+
+test "roles come out as in Pi Roam's table" {
+    assert in_session(false, [g("p", "editor"), kim("s", "viewer")]) == VIEWER
+    assert in_session(false, [kim("p", "editor"), g("s", "none")]) == EDITOR
+    assert in_session(false, [kim("roam", "viewer"), g("p", "admin")]) == ADMIN
+    assert in_session(false, [kim("p", "editor"), g("s", "viewer")]) == EDITOR
+    assert in_session(false, [h("p", "viewer"), g("p", "editor")]) == EDITOR
+    assert in_session(false, [g("p", "editor"), h("p", "viewer"), g("s", "none")]) == VIEWER
+    assert in_session(false, [h("p", "editor"), g("s", "viewer")]) == VIEWER
+    assert in_session(false, [kim("p", "none"), g("s", "editor")]) == NONE
+    assert in_session(true, [kim("roam", "admin"), kim("s", "none")]) == ADMIN
+    assert in_session(true, [kim("p", "editor")]) == NONE
+}
+
+test "nobody gets in without a row, and a nearer group raises a lower role" {
+    let path = [Step { at: "s" }, Step { at: "roam" }]
+    let rows = [g("s", "editor"), kim("roam", "viewer")]
+    assert role_at(path, rows, "person/kim", ["group/g"]) == EDITOR
+    assert role_at(path, rows, "person/kim", []) == VIEWER
+    assert role_at(path, rows, "person/leo", []) == NONE
+    // The row in the session says nothing about the place around it.
+    assert role_at([Step { at: "roam" }], rows, "person/leo", ["group/g"]) == NONE
+    assert rank("owner") == NONE
+}

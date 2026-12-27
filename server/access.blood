@@ -1,5 +1,35 @@
-/// Who may use this server. It can run any command on the machine, so every request is checked.
+/// Who may use this server, and for what. It can run any command on the machine, so every request is checked.
 namespace server
+
+/// Who sent a request, with everybody's roles as they are now.
+struct Asker { id: str, name: str, sign_in: str, book: people.Book }
+
+/// The role they have in the first of these places, which go up from there to all of Roam.
+fn Asker.role(a: Asker, places: [str]) -> u64 { a.book.role(a.id, places) }
+
+fn no(status: u16, text: str) -> http.Answered { http.Answered { answer: http.Response.text(status, text.clone()) } }
+
+/// Says no to someone whose role is too low. A place they can't even see looks like one that isn't there.
+fn Asker.need(a: Asker, places: [str], role: u64) fails { http.Answered } {
+    let has = a.role(places)
+    if has == people.NONE { fail no(404, "There is nothing here that you can see.") }
+    if has < role { fail no(403, "Your role here doesn't allow that.") }
+}
+
+/// The person whose browser shows this. The token in the owner's own file counts as the owner, for programs on this computer.
+fn asker(data: str, token: str, shown: str, now: i64) -> Asker needs { std.sys.Fs } fails { http.Answered } {
+    let book = people.read_book(data) catch { people.Refused { message } => fail no(500, message) }
+    if same(shown, token) { return Asker { id: people.OWNER.clone(), name: book.person(people.OWNER).map({ move p => p.name }) ?? "", sign_in: "", book } }
+    let (person, sign_in) = book.who(shown, now) ?? fail no(401, "Open the sign-in link that the server printed when it started, or an invite link.")
+    Asker { id: person.id.clone(), name: person.name.clone(), sign_in, book }
+}
+
+/// Where something is, from itself up to all of Roam: "roam", "project/ID" or a session's id. Empty when it isn't there.
+fn places_of(data: str, book: people.Book, at: str) -> Vec<str> needs { std.sys.Fs } {
+    if at == people.ROOT { return [at.clone()] }
+    for p in book.projects { if at == "project/${p.id}" { return [at.clone(), people.ROOT.clone()] } }
+    host.places_in(data, at)
+}
 
 /// The token is made once and kept in a file only the owner can read.
 pub fn load_token(path: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {

@@ -9,9 +9,10 @@ struct Keys { pub open: bool = false, pub problem: str = "", pub saved: u64 = 0 
 struct Key { pub provider: str, pub key: str = "" }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "sidebar.header", reads: ["providers", "sign-in"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "sidebar.header", reads: ["providers", "sign-in", "me"] }] } }
     let k = roam.from<Keys>(a.state) ?? Keys {}
     if a.what == "happened" { return happened(a.happened, k) }
+    if (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).role != "admin" { return roam.Answer {} }
     let sign_in = roam.data<roam.SignIn>(a, "sign-in") ?? roam.SignIn {}
     let open = k.open || sign_in.step == "back"
     roam.Answer { html: "<button on-click=\"open\">Keys</button>${if open { dialog(roam.data<Vec<roam.Provider>>(a, "providers") ?? [], sign_in, k) } else { "" }}" }

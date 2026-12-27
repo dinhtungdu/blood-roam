@@ -1,7 +1,8 @@
 import { createPage } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
-const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
+// Says which session is on screen, because someone can have a role in only that one.
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Roam": "1", "X-Roam-At": current?.id ?? "roam", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
@@ -47,7 +48,7 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role }
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -74,7 +75,7 @@ function take(s, e, changed) {
     while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
   }
   if (e.kind === "user") {
-    add({ kind: "user", text: e.text })
+    add({ kind: "user", text: e.text, by: e.by ?? "" })
     s.busy = true
   } else if (e.kind === "delta") {
     more("reply")
@@ -176,6 +177,11 @@ async function load(name) {
     return setTimeout(tick)
   }
   if (name === "providers") return loadProviders()
+  if (name === "me") return loadMe()
+  if (name.startsWith("access/")) {
+    const got = await ask("/api/people/shared", { at: name.slice(7) })
+    return page.setData({ [name]: got.ok ? got.answer : { problem: got.value } })
+  }
   if (name === "sign-in") return setTimeout(() => page.setData({ "sign-in": signIn }))
   if (name === "problem") return
   const [plugin, method, ...rest] = name.split("/")
@@ -204,6 +210,12 @@ async function loadProviders() {
   return { ok: true, answer: null }
 }
 
+async function loadMe() {
+  const res = await post("/api/people/me").catch(() => null)
+  if (res?.status === 401) return location.reload() // signed out, here or from another browser
+  if (res?.ok) page.setData({ me: { ...(await res.json()), origin: location.origin } })
+}
+
 async function refresh() {
   ;[sessions, apps] = await Promise.all([get("/api/sessions", sessions), get("/api/plugins", apps)])
   show()
@@ -220,10 +232,11 @@ async function changeKeys(path, body) {
 
 const ACTIONS = {
   say: ({ session, text }) => ask(`/api/sessions/${session}/say`, { text }),
+  people: ({ what, ...rest }) => ask(`/api/people/${what}`, rest),
   stop: ({ session }) => ask(`/api/sessions/${session}/stop`),
   choose: ({ session, model, level }) => ask(`/api/sessions/${session}/model`, { model, level }),
-  async new({ cwd }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "" })
+  async new({ cwd, project }) {
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", project: project ?? "" })
     if (!made.ok) return made
     await refresh()
     location.hash = made.answer.id
@@ -259,7 +272,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { people: ["what"], say: ["session", "text"], stop: ["session"], choose: ["session", "model", "level"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 async function call(to, args) {
   const [plugin, name] = to.split("/")
@@ -312,6 +325,7 @@ if (location.hash.startsWith("#signed-in?")) {
 const changes = new EventSource("/api/changes")
 // Also runs after a lost connection, so nothing written meanwhile is missed.
 let version = ""
+const hidden = new Set()
 changes.onopen = async () => {
   // Roam's own code can change too. What parts remember survives the reload.
   const now = await fetch("/api/version").then((res) => (res.ok ? res.text() : ""), () => "")
@@ -319,13 +333,19 @@ changes.onopen = async () => {
   version ||= now
   refresh()
   pluginsChanged()
-  for (const name of page.names("")) if (name.includes("/")) load(name)
+  for (const name of page.names("")) if (name.includes("/") || name === "me") load(name)
 }
 changes.onmessage = (event) => {
   const known = sessions.find((s) => s.id === event.data)
-  if (!known || known.title === "New session") refresh()
+  // One that isn't in the list even after asking is a session this person can't see.
+  if (known ? known.title === "New session" : !hidden.has(event.data)) refresh().then(() => sessions.some((s) => s.id === event.data) || hidden.add(event.data))
   if (event.data === current?.id) read(current)
 }
+changes.addEventListener("people", () => {
+  hidden.clear()
+  refresh()
+  for (const name of [...page.names("me"), ...page.names("access/")]) load(name)
+})
 changes.addEventListener("plugin", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {
