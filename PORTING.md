@@ -29,9 +29,9 @@ The marks, as in the lists below:
 
 Keep the counts true with:
 
-    sed -n '/^## 3/,/^## 5/p' PORTING.md > /tmp/p
-    for m in '- \[x\]' '- \[~\]' '- \[ \]' '- Left out:'; do grep -c "^$m" /tmp/p; done
-    grep '^### pi\.' /tmp/p | sed 's/.* · //' | sort | uniq -c
+    lists() { sed -n '/^## 3/,/^## 5/p' PORTING.md; }
+    lists | grep -oE '^- (\[[x~ ]\]|Left out)' | sort | uniq -c      # Studio's are in it
+    lists | grep '^### pi\.' | sed 's/.* · //' | sort | uniq -c
 
 ## 2. Architecture
 
