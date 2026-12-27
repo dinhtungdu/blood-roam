@@ -7,8 +7,8 @@
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
 - [ ] **Linux again.** Everything in `test/` passes on the Mac. Since then nothing ran on Linux: agents start in another way there now, and SSH uses other options
-- [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`: places, things of a kind, their roles, and what comes down from above, with `prompt`, `computers` and the keys moved over
-- [ ] **Subagents** as Pi has them: tools, the bar over the message box, the list and a tab. A session holds several conversations already
+- [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`. People, roles, projects and chats are in one table. Left: kinds of things, the steps plugins do when something goes, what comes down from above, and `prompt`, `computers` and the keys moved over. After that `roam/contract/1.json` is frozen: a change then needs a new version and an answer for older plugins
+- [ ] **Subagents** are built and tested on `work/subagents`. Left: merge them onto the new table, and one try with a real model
 - [ ] **Code mode.** Scripts run and go on after a restart, and tools have full names and typed answers. The agent can get it now. `PORTING.md` lists what wiring it in needs
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
