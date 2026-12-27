@@ -1,0 +1,326 @@
+/// The items of all boards, in `tables.db`.
+///
+/// Every change of a board has a number, `rev`, and each item has the number of the change that touched it last. So a page asks for what is newer than the number it knows,
+/// and nothing has to be put in order twice: the server takes one change after the other, and each touches only what it names. An erased item stays with its number,
+/// which is how pages hear of it and how it can come back. `forgot` is the number up to which some of these are gone for good. Who knows less than that reads all of it.
+namespace canvas.server
+
+const FILE: str = "tables.db"
+/// So many erased items of a board can come back, as in Pi.
+const ERASED: i64 = 1_000
+
+fn tables() -> bool needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    provide { sql.sqlite.Open(FILE, trusted: true) } { make_tables()? }
+    true
+}
+
+priv fn make_tables() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "boards", up: "CREATE TABLE boards(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, z INTEGER NOT NULL, forgot INTEGER NOT NULL, at INTEGER NOT NULL)" }
+        sql.Migration { version: 2, name: "items", up: "CREATE TABLE items(board TEXT NOT NULL, id TEXT NOT NULL, z INTEGER NOT NULL, rev INTEGER NOT NULL, gone INTEGER NOT NULL, points INTEGER NOT NULL, letters INTEGER NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(board, id))" }
+        sql.Migration { version: 3, name: "newest", up: "CREATE INDEX newest ON items(board, rev)" }
+    ])?
+}
+
+@derive(sql.Row)
+struct Board { rev: i64, z: i64, forgot: i64 }
+
+@derive(sql.Row)
+struct Row { z: i64, rev: i64, gone: i64, body: str }
+
+@derive(sql.Row)
+struct Sums { items: i64, points: i64, letters: i64 }
+
+@derive(sql.Row)
+struct Touched { id: str, at: i64 }
+
+/// What a change did: the ids it touched, and its number.
+@derive(std.Json, roam.Shape)
+struct Done { pub items: Vec<str>, pub rev: i64 }
+
+/// What a page doesn't know yet, the oldest change first. With `whole` it begins anew. `rev` is how far this goes, and `more` says that there is more.
+@derive(std.Json, roam.Shape)
+struct News { pub whole: bool, pub items: Vec<Item>, pub rev: i64, pub more: bool }
+
+priv fn item_of(r: Row) -> Item {
+    let i = std.json.decode<Item>(r.body) ?? Item { id: "", kind: "text" }
+    i.z = r.z
+    i.rev = r.rev
+    i.gone = r.gone != 0
+    i
+}
+
+fn board(id: str) -> Board needs { sql.Db } fails { sql.Error } { sql"SELECT rev, z, forgot FROM boards WHERE id = $id".query_opt<Board>()? ?? Board { rev: 0, z: 0, forgot: 0 } }
+
+priv fn board_in(tx: sql.Tx, id: str) -> Board needs { sql.Db } fails { sql.Error } { tx.query_opt<Board>(sql"SELECT rev, z, forgot FROM boards WHERE id = $id")? ?? Board { rev: 0, z: 0, forgot: 0 } }
+
+priv fn keep_board(tx: sql.Tx, id: str, b: Board, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"INSERT OR REPLACE INTO boards(id, rev, z, forgot, at) VALUES($id, ${b.rev}, ${b.z}, ${b.forgot}, $now)")?
+}
+
+priv fn find_in(tx: sql.Tx, board: str, id: str) -> Option<Item> needs { sql.Db } fails { sql.Error } {
+    let r = tx.query_opt<Row>(sql"SELECT z, rev, gone, body FROM items WHERE board = $board AND id = $id")? ?? return .None
+    .Some(item_of(r))
+}
+
+priv fn put(tx: sql.Tx, board: str, i: Item) needs { sql.Db } fails { sql.Error } {
+    let points = if i.kind == "pencil" { i.points.len().to_i64() / 2 } else { 0 }
+    let gone: i64 = if i.gone { 1 } else { 0 }
+    let body = std.json.encode(i)
+    let _ = tx.exec(sql"INSERT OR REPLACE INTO items(board, id, z, rev, gone, points, letters, a, b, body) VALUES($board, ${i.id}, ${i.z}, ${i.rev}, $gone, $points, ${count(i.text)}, ${i.from}, ${i.to}, $body)")?
+}
+
+/// Refuses a change that made the board too full. What the change did goes with it.
+priv fn fits(tx: sql.Tx, board: str) needs { sql.Db } fails { sql.Error, host.Refused } {
+    let s = tx.query_one<Sums>(sql"SELECT count(*) AS items, coalesce(sum(points), 0) AS points, coalesce(sum(letters), 0) AS letters FROM items WHERE board = $board AND gone = 0")?
+    if s.items > ITEMS { fail no("This board is full: it holds $ITEMS items at most. Erase some to add more.") }
+    if s.points > POINTS { fail no("This board is full: its strokes have $POINTS points at most together. Erase some to draw more.") }
+    if s.letters > LETTERS_IN_ALL { fail no("This board is full: its texts have $LETTERS_IN_ALL letters at most together. Erase some to write more.") }
+}
+
+priv fn some_of(n: u64) fails { host.Refused } { if n == 0 || n > EACH_CALL { fail no("Give 1 to $EACH_CALL items in one call.") } }
+
+/// Draws items over everything there, in their order, and answers their ids. One whose id is there already, or was erased, is only sent twice.
+fn draw(board: str, all: [Draw], by: roam.Who, now: i64) -> Done needs { sql.Db } fails { sql.Error, host.Refused } {
+    some_of(all.len())?
+    sql.tx_write(|mut tx: sql.Tx| -> Done {
+        let b = board_in(tx, board)?
+        b.rev += 1
+        let new: Vec<Item> = []
+        let named: std.Map<str, u64> = std.Map.new()
+        let out = Done { items: [], rev: b.rev }
+        for d in all {
+            if d.id.len() > 64 { fail no("An id has at most 64 letters.") }
+            b.z += 1
+            let i = made(d, if d.id.is_empty() { "i${b.z}" } else { d.id }, by)?
+            i.z = b.z
+            i.rev = b.rev
+            out.items.push(i.id.clone())
+            if !d.name.is_empty() {
+                if named.contains(d.name) { fail no("Two items are called ${d.name}.") }
+                named.insert(d.name.clone(), new.len())
+            }
+            new.push(i)
+        }
+        for n in 0..new.len() {
+            if find_in(tx, board, new[n].id)?.is_some() { continue }
+            let i = new[n].clone()
+            if !i.from.is_empty() {
+                let ends: Vec<Item> = []
+                for name in [i.from.clone(), i.to.clone()] {
+                    let one = if named.lookup(name) is .Some(at) { Option.Some(new[at].clone()) } else { find_in(tx, board, name)? }
+                    let end = one ?? fail no("A line can't hold on to \"$name\": no item in this call has that name, and none on the board that id.")
+                    if end.gone || end.kind == "line" || end.id == i.id { fail no("A line can't hold on to \"$name\".") }
+                    ends.push(end)
+                }
+                i.from = ends[0].id.clone()
+                i.to = ends[1].id.clone()
+                i.hold(ends[0], ends[1])
+            }
+            put(tx, board, i)?
+        }
+        fits(tx, board)?
+        keep_board(tx, board, b, now)?
+        out
+    })?
+}
+
+/// Changes items, all or none. One that isn't there is left out. Lines that hold on to one follow it.
+fn change(board: str, all: [Change], now: i64) -> Done needs { sql.Db } fails { sql.Error, host.Refused } {
+    some_of(all.len())?
+    sql.tx_write(|mut tx: sql.Tx| -> Done {
+        let b = board_in(tx, board)?
+        b.rev += 1
+        let out = Done { items: [], rev: b.rev }
+        for c in all {
+            let i = find_in(tx, board, c.id)? ?? continue
+            if i.gone { continue }
+            i.change(c)?
+            i.rev = b.rev
+            put(tx, board, i)?
+            if !out.items.contains(i.id) { out.items.push(i.id.clone()) }
+        }
+        for id in out.items { for r in tx.query_as<Row>(sql"SELECT z, rev, gone, body FROM items WHERE board = $board AND gone = 0 AND (a = $id OR b = $id)")? {
+            let line = item_of(r)
+            let from = find_in(tx, board, line.from)? ?? continue
+            let to = find_in(tx, board, line.to)? ?? continue
+            line.hold(from, to)
+            line.rev = b.rev
+            put(tx, board, line)?
+        } }
+        fits(tx, board)?
+        keep_board(tx, board, b, now)?
+        out
+    })?
+}
+
+/// Erases items, or with `back` has erased ones back as they were. Answers those it did that with.
+fn erase(board: str, ids: [str], back: bool, now: i64) -> Done needs { sql.Db } fails { sql.Error, host.Refused } {
+    some_of(ids.len())?
+    sql.tx_write(|mut tx: sql.Tx| -> Done {
+        let b = board_in(tx, board)?
+        b.rev += 1
+        let out = Done { items: [], rev: b.rev }
+        for id in ids {
+            let i = find_in(tx, board, id)? ?? continue
+            if i.gone != back { continue }
+            i.gone = !back
+            i.rev = b.rev
+            put(tx, board, i)?
+            out.items.push(i.id.clone())
+        }
+        if back { fits(tx, board)? }
+        // Those that were erased long ago go for good.
+        let over = tx.scalar<i64>(sql"SELECT count(*) FROM items WHERE board = $board AND gone = 1")? - ERASED
+        if over > 0 {
+            b.forgot = tx.scalar<i64>(sql"SELECT max(rev) FROM (SELECT rev FROM items WHERE board = $board AND gone = 1 ORDER BY rev LIMIT $over)")?
+            let _ = tx.exec(sql"DELETE FROM items WHERE board = $board AND gone = 1 AND rev <= ${b.forgot}")?
+        }
+        keep_board(tx, board, b, now)?
+        out
+    })?
+}
+
+/// Takes everything off the board, for good.
+fn clear(board: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let b = board_in(tx, board)?
+        b.rev += 1
+        b.forgot = b.rev
+        let _ = tx.exec(sql"DELETE FROM items WHERE board = $board")?
+        keep_board(tx, board, b, now)?
+    })?
+}
+
+/// What is there of a board that was deleted.
+fn drop_board(board: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"DELETE FROM items WHERE board = $board")?
+        let _ = tx.exec(sql"DELETE FROM boards WHERE id = $board")?
+    })?
+}
+
+/// All items, from the lowest on.
+fn items(board: str) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Item> = []
+    for r in sql"SELECT z, rev, gone, body FROM items WHERE board = $board AND gone = 0 ORDER BY z, id".query_as<Row>()? { out.push(item_of(r)) }
+    out
+}
+
+const PAGE: i64 = 500
+const PAGE_BYTES: u64 = 1_000_000
+
+/// What came after the change `after`. A page that is far behind asks several times.
+fn news(id: str, after: i64) -> News needs { sql.Db } fails { sql.Error } {
+    let b = board(id)?
+    // A number that is still to come is from a board that was put back from a copy.
+    let whole = after < b.forgot || after > b.rev
+    let from = if whole { 0 } else { after }
+    let out = News { whole, items: [], rev: b.rev, more: false }
+    let bytes: u64 = 0
+    let last: i64 = 0
+    // All of one change come together, so the next page begins with another one.
+    let rows = sql"SELECT z, rev, gone, body FROM items WHERE board = $id AND rev > $from AND rev <= ${b.rev} ORDER BY rev".query_as<Row>()?
+    for r in rows {
+        if r.rev != last && (out.items.len().to_i64() >= PAGE || bytes > PAGE_BYTES) {
+            out.rev = last
+            out.more = true
+            break
+        }
+        last = r.rev
+        bytes += r.body.len()
+        if r.gone == 0 || from > 0 { out.items.push(item_of(r)) }
+    }
+    out
+}
+
+/// When each board was last drawn on.
+fn touched() -> std.Map<str, i64> needs { sql.Db } fails { sql.Error } {
+    let out: std.Map<str, i64> = std.Map.new()
+    for t in sql"SELECT id, at FROM boards".query_as<Touched>()? { out.insert(t.id.clone(), t.at) }
+    out
+}
+
+priv fn kim() -> roam.Who { roam.Who { kind: "person", id: "1", name: "Kim" } }
+
+priv fn dot(id: str) -> Draw { Draw { kind: "pencil", id: id.clone(), points: [1.0, 1.0, 5.0, 5.0] } }
+
+priv fn ids(all: [Item]) -> str {
+    let out: Vec<str> = []
+    for i in all { out.push(if i.gone { "-${i.id}" } else { i.id.clone() }) }
+    std.text.join(out, " ")
+}
+
+test "what is sent twice is drawn once, and what was erased comes back where it was" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        make_tables()?
+        let _ = draw("5", [dot("a"), dot("b")], kim(), 1)?
+        let _ = draw("5", [dot("b"), dot("c")], kim(), 1)?
+        let _ = draw("6", [dot("a")], kim(), 1)?
+        assert ids(items("5")?) == "a b c" && news("5", 1)?.items.len() == 1 && news("5", 2)?.items.is_empty()
+        assert erase("5", ["a", "x"], false, 1)?.items == ["a"].to_vec() && erase("5", ["a"], false, 1)?.items.is_empty()
+        // One that was erased meanwhile isn't drawn again by its late copy.
+        let _ = draw("5", [dot("a")], kim(), 1)?
+        assert ids(items("5")?) == "b c" && ids(news("5", 2)?.items) == "-a" && ids(news("5", 0)?.items) == "b c"
+        assert erase("5", ["a"], true, 1)?.items.len() == 1 && ids(items("5")?) == "a b c" && ids(items("6")?) == "a"
+        let r = board("5")?.rev
+        clear("5", 1)?
+        assert news("5", r)?.whole && news("5", r)?.items.is_empty() && !news("5", r + 1)?.whole && erase("5", ["a"], true, 1)?.items.is_empty()
+    }
+}
+
+test "a line holds on to what moves" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        make_tables()?
+        let box = Draw { kind: "rect", name: "start", w: 100.0, h: 50.0, text: "Start" }
+        let end = Draw { kind: "rect", name: "end", x: 200.0, w: 100.0, h: 50.0 }
+        let done = draw("5", [Draw { kind: "line", from: "start", to: "end" }, box, end], kim(), 1)?
+        assert done.items == ["i1", "i2", "i3"].to_vec() && items("5")?[0].from == "i2" && items("5")?[0].arrow == "end" && items("5")?[0].y == 25.0
+        let _ = change("5", [Change { id: "i3", y: .Some(20.0) }], 1)?
+        assert items("5")?[0].y == 35.0 && items("5")?[0].rev == 2 && items("5")?[1].rev == 1
+        // One that can't be made takes the others with it.
+        let bad: Option<Done> = (try draw("5", [dot("z"), Draw { kind: "line", from: "i2", to: "nobody" }], kim(), 1)).ok()
+        assert bad.is_none() && items("5")?.len() == 3 && board("5")?.rev == 2
+    }
+}
+
+test "a page that is far behind reads on, and one that is further begins anew" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        make_tables()?
+        for n in 0..4 {
+            let some: Vec<Draw> = []
+            for m in 0..400 { some.push(dot("$n-$m")) }
+            let _ = draw("5", some, kim(), 1)?
+        }
+        let at: i64 = 0
+        let seen: u64 = 0
+        let asked: u64 = 0
+        loop {
+            let n = news("5", at)?
+            seen += n.items.len()
+            at = n.rev
+            asked += 1
+            if !n.more { break }
+        }
+        assert seen == 1600 && at == 4 && asked == 2
+        for n in 0..3 {
+            let some: Vec<str> = []
+            for m in 0..400 { some.push("$n-$m") }
+            let _ = erase("5", some, false, 1)?
+        }
+        assert news("5", 4)?.whole && ids(news("5", 6)?.items).starts_with("-2-0")
+    }
+}
+
+test "a full board takes nothing more" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        make_tables()?
+        for n in 0..10 {
+            let some: Vec<Draw> = []
+            for m in 0..500 { some.push(dot("$n-$m")) }
+            let _ = draw("5", some, kim(), 1)?
+        }
+        let more: Option<Done> = (try draw("5", [dot("x")], kim(), 1)).ok()
+        assert more.is_none() && items("5")?.len() == 5000
+    }
+}

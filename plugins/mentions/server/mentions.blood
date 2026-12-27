@@ -184,7 +184,7 @@ fn block(n: u64, m: roam.Mention, x: roam.Expanded) -> Vec<roam.Piece> {
     if !x.cut.is_empty() { head.push(" cut=\"${escaped(short(x.cut))}\"") }
     if x.text.is_empty() && x.picture.is_empty() { return [roam.Piece { text: "$head/>" }].to_vec() }
     if x.picture.is_empty() { return [roam.Piece { text: "$head>\n${x.text}\n</mention>" }].to_vec() }
-    [roam.Piece { text: "$head>", image: x.picture.clone() }, roam.Piece { text: "</mention>" }].to_vec()
+    [roam.Piece { text: "$head>", image: x.picture.clone() }, roam.Piece { text: if x.text.is_empty() { "</mention>" } else { "${x.text}\n</mention>" } }].to_vec()
 }
 
 fn read(c: host.Call, m: roam.Message) -> roam.Hooked needs { host.Reach, std.sys.Stdio } {
@@ -242,12 +242,12 @@ pub fn main() fails { std.sys.IoError } {
 test "a mention is a block with its ids, and says what is missing" {
     let m = roam.Mention { kind: "files/file", label: "a \"b\".md" }
     let got: Vec<str> = []
-    for x in [roam.Expanded { has: [pair("path", "/a & b")].to_vec(), text: "hi", cut: "more" }, roam.Expanded { closed: "no" }, roam.Expanded { failed: "gone" }, roam.Expanded { picture: "p.png" }, roam.Expanded {}] {
+    for x in [roam.Expanded { has: [pair("path", "/a & b")].to_vec(), text: "hi", cut: "more" }, roam.Expanded { closed: "no" }, roam.Expanded { failed: "gone" }, roam.Expanded { picture: "p.png" }, roam.Expanded {}, roam.Expanded { picture: "p.png", text: "hi" }] {
         let text = ""
         for p in block(2, m, x) { text.push("${p.text}${if p.image.is_empty() { "" } else { "[${p.image}]" }}") }
         got.push(text.replace(" label=\"a &quot;b&quot;.md\"", ""))
     }
     let head = "<mention n=\"2\" type=\"files__file\""
     assert got[0] == "$head path=\"/a &amp; b\" cut=\"more\">\nhi\n</mention>" && got[1] == "$head available=\"false\" reason=\"no\"/>" && got[2] == "$head failed=\"gone\"/>"
-    assert got[3] == "$head>[p.png]</mention>" && got[4] == "$head/>"
+    assert got[3] == "$head>[p.png]</mention>" && got[4] == "$head/>" && got[5] == "$head>[p.png]hi\n</mention>"
 }

@@ -177,6 +177,8 @@ const capsOf = (key) => key.split(" ").map((step) => {
 // What an iframe with `page` always is. The server says the same about its address, so it has no origin of ours even when one of them is lost.
 const FRAME = { src: "/frame", sandbox: "allow-scripts allow-forms allow-modals", referrerpolicy: "no-referrer" }
 const MOST_WAITING = 100 // calls of one frame that aren't answered yet
+const MOST_KEPT = 1_000_000 // letters that one frame keeps in this browser
+const FRAMES_KEPT = 50
 
 // The name of a file that something in a frame chose, as a plain one: without a path, signs that can't be seen or that turn the text around, and not too long.
 function plainName(name) {
@@ -616,6 +618,28 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   const listed = (el, name) => (el.getAttribute(name) ?? "").split(" ").filter(Boolean)
   const dataOf = (el, name) => `${el.closest("roam-part").entry.plugin}/${name}/${JSON.stringify(about(el))}`
   const post = (el, message) => el.contentWindow?.postMessage(message, "*")
+  // What a frame with `keeps` has in this browser for the next time, such as what it couldn't send yet. A frame has no storage of its own.
+  // It is kept for the plugin and what `with` says, so no other frame gets it. The oldest goes when there are too many.
+  const keptAs = (el) => `frame ${dataOf(el, "")}`
+  const keptIn = (el) => {
+    try {
+      return JSON.parse(localStorage.getItem(keptAs(el))).value
+    } catch {
+      return null
+    }
+  }
+  function keepFor(el, value) {
+    const text = JSON.stringify({ at: Date.now(), value: value ?? null })
+    if (text.length > MOST_KEPT) return
+    const others = Object.keys(localStorage).filter((name) => name.startsWith("frame ") && name !== keptAs(el))
+    const old = others.length < FRAMES_KEPT ? [] : others.toSorted((a, b) => JSON.parse(localStorage.getItem(a)).at - JSON.parse(localStorage.getItem(b)).at)
+    for (const name of old.slice(0, others.length - FRAMES_KEPT + 1)) localStorage.removeItem(name)
+    try {
+      localStorage.setItem(keptAs(el), text)
+    } catch (error) {
+      console.error(error) // the browser has no more room
+    }
+  }
   function tellFrame(el) {
     const { told } = frames.get(el)
     for (const name of listed(el, "gets")) {
@@ -638,7 +662,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     if (frames.get(el) !== f || !el.isConnected) return
     if (!got.ok) return setData({ problem: got.value })
     const look = getComputedStyle(root)
-    post(el, { roam: "page", name: f.name, html: String(got.answer?.html ?? ""), look: listed(el, "look").map((name) => `${name}: ${look.getPropertyValue(name)}`).join("; ") })
+    post(el, { roam: "page", name: f.name, html: String(got.answer?.html ?? ""), kept: el.hasAttribute("keeps") ? keptIn(el) : null, look: listed(el, "look").map((name) => `${name}: ${look.getPropertyValue(name)}`).join("; ") })
     tellFrame(el)
   }
   function endFrame(el) {
@@ -659,6 +683,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     if (said.roam === "ready") return openFrame(el)
     const f = frames.get(el)
     if (!f) return
+    if (said.roam === "keep") return void (el.hasAttribute("keeps") && keepFor(el, said.value))
     const { id } = said
     const answer = (done) => frames.get(el) === f && post(el, { roam: "answer", id, ok: done.ok, answer: done.answer, value: done.value })
     const refuse = (value) => answer({ ok: false, value })

@@ -1,0 +1,135 @@
+/// Who has a board open now, what of it they see, and what they are drawing. All of it is only in memory: a frame says again and again that it is there, so after a restart
+/// it is known again. The page made up a frame's name, so the first person who says one has it, and nobody else can speak for it.
+namespace canvas.server
+
+/// What a frame says of itself. `cursor` is empty where there is none, as between two touches. `drafts` are what its person draws or writes at the moment.
+@derive(std.Json, roam.Shape)
+struct Here { pub thing: str, pub frame: str, pub view: Region, pub cursor: Vec<f64> = [], pub drafts: Vec<Item> = [] }
+
+/// An open board. An agent has one while it draws.
+@derive(std.Json, roam.Shape)
+struct Viewer { pub frame: str, pub who: roam.Who, pub view: Region, pub cursor: Vec<f64> = [], pub drafts: Vec<Item> = [] }
+
+struct Open { priv thing: str, priv row: Viewer, priv heard: i64 }
+
+/// A change of a board that was made just now.
+@derive(Copy)
+struct Fresh { priv rev: i64, priv at: i64 }
+
+/// `gone` are the names of those that closed last, because what one said before that can still be on its way.
+struct Known { priv open: Vec<Open> = [], priv gone: Vec<str> = [], priv fresh: std.Map<str, Vec<Fresh>> = std.Map.new() }
+
+/// A frame says every 20 seconds that it is there, but a browser lets a page in the background speak only once a minute.
+const GONE_MS: i64 = 150_000
+/// What someone draws is let go of after this time without a word of it, as when their browser went away in the middle.
+const DRAFT_MS: i64 = 10_000
+/// What was changed in this time goes to the pages with the news, so that they needn't ask for it.
+const FRESH_MS: i64 = 2_000
+const NAME: u64 = 64
+const DRAFTS: u64 = 40
+
+fn nobody() -> std.sync.Mutex<Known> { std.sync.Mutex.new(Known {}) }
+
+priv fn Known.at(k: Known, frame: str) -> Option<u64> {
+    for i in 0..k.open.len() { if k.open[i].row.frame == frame { return .Some(i) } }
+    .None
+}
+
+/// Takes in what a frame says. Answers whether that is new.
+fn Known.hear(mut k: Known, h: Here, by: roam.Who, now: i64) -> bool fails { host.Refused } {
+    if h.frame.is_empty() || h.frame.len() > NAME { fail no("that is no frame") }
+    if h.drafts.len() > DRAFTS { fail no("that is too much at once") }
+    let points: u64 = 0
+    for d in h.drafts { points += d.points.len() }
+    if points > 40 * POINTS_EACH { fail no("that is too much at once") }
+    if k.gone.contains(h.frame) { return false }
+    let row = Viewer { frame: h.frame.clone(), who: by.clone(), view: h.view.clone(), cursor: h.cursor.clone(), drafts: h.drafts.clone() }
+    if k.at(h.frame) is .Some(i) {
+        if k.open[i].row.who.id != by.id || k.open[i].thing != h.thing { fail no("that frame is someone else's") }
+        k.open[i].heard = now
+        if std.json.encode(row) == std.json.encode(k.open[i].row) { return false }
+        k.open[i].row = row
+        return true
+    }
+    k.open.push(Open { thing: h.thing.clone(), row, heard: now })
+    true
+}
+
+fn Known.close(mut k: Known, frame: str, by: str) -> bool {
+    let at = k.at(frame) ?? return false
+    if k.open[at].row.who.id != by { return false }
+    let _ = try k.open.remove(at)
+    k.gone.push(frame.clone())
+    if k.gone.len() > 200 { k.gone = k.gone.slice(100, k.gone.len()) }
+    true
+}
+
+/// Takes out who wasn't heard of for long, and what they didn't finish. Answers whether there was any.
+fn Known.tidy(mut k: Known, now: i64) -> bool {
+    let left: Vec<Open> = []
+    let some = false
+    for o in k.open {
+        if now - o.heard >= GONE_MS {
+            some = true
+            continue
+        }
+        let one = o.clone()
+        if !one.row.drafts.is_empty() && now - one.heard >= DRAFT_MS {
+            one.row.drafts = []
+            some = true
+        }
+        left.push(one)
+    }
+    k.open = left
+    some
+}
+
+fn Known.rows(k: Known, thing: str) -> Vec<Viewer> {
+    let out: Vec<Viewer> = []
+    for o in k.open { if o.thing == thing { out.push(o.row.clone()) } }
+    out
+}
+
+/// Whether a person looks at a board now.
+fn Known.watched(k: Known, thing: str) -> bool {
+    for o in k.open { if o.thing == thing && o.row.who.kind == "person" { return true } }
+    false
+}
+
+fn Known.changed(mut k: Known, thing: str, rev: i64, now: i64) {
+    let all = k.fresh.lookup(thing) ?? []
+    let left: Vec<Fresh> = []
+    for f in all { if now - f.at < FRESH_MS { left.push(f) } }
+    left.push(Fresh { rev, at: now })
+    k.fresh.insert(thing.clone(), left)
+}
+
+/// The number before the first change of just now, or `rev` when there is none.
+fn Known.before(k: Known, thing: str, rev: i64, now: i64) -> i64 {
+    let out = rev
+    for f in k.fresh.lookup(thing) ?? [] { if now - f.at < FRESH_MS && f.rev - 1 < out { out = f.rev - 1 } }
+    out
+}
+
+test "a frame is of who opened it, and goes when it isn't heard of" {
+    let k = Known {}
+    let kim = roam.Who { kind: "person", id: "1", name: "Kim" }
+    let ana = roam.Who { kind: "person", id: "2", name: "Ana" }
+    let h = Here { thing: "5", frame: "a", view: Region { x: 0.0, y: 0.0, w: 10.0, h: 10.0 } }
+    assert k.hear(h, kim, 1000)? && !k.hear(h, kim, 2000)?
+    let other: Option<bool> = (try k.hear(h, ana, 2000)).ok()
+    assert other.is_none() && !k.close("a", "2") && k.watched("5") && !k.watched("6") && k.rows("5").len() == 1
+    h.cursor = [1.0, 2.0]
+    assert k.hear(h, kim, 3000)? && !k.tidy(4000) && k.tidy(3000 + GONE_MS) && !k.watched("5")
+    h.drafts = [Item { id: "x", kind: "text", text: "half" }]
+    assert k.hear(h, kim, 3500)? && !k.tidy(4000) && k.tidy(3500 + DRAFT_MS) && k.rows("5")[0].drafts.is_empty()
+    assert k.hear(h, kim, 4000)? && k.close("a", "1") && !k.hear(h, kim, 4001)?
+}
+
+test "what changed just now goes with the news" {
+    let k = Known {}
+    assert k.before("5", 7, 100) == 7
+    k.changed("5", 7, 100)
+    k.changed("5", 8, 1500)
+    assert k.before("5", 8, 1600) == 6 && k.before("5", 8, 2200) == 7 && k.before("5", 8, 9000) == 8 && k.before("6", 3, 1600) == 3
+}

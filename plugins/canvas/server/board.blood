@@ -1,0 +1,917 @@
+/// The page of a board. It runs in a frame (`server/web/frame.html`), because a stroke has to be under the finger at once, and only a program in the browser can do that.
+///
+/// What its person does is drawn first and sent after it, in order, from a list that this browser keeps until the server has it. So a server that is away, or a page that
+/// is loaded anew, loses nothing. What the server has comes with a number for each change, and what is still in the list lies over it.
+/// Everything is drawn on two canvases: `still` has the items, and `live` what is being drawn now, by this person or another one.
+namespace canvas.server
+
+fn page_of(me: str, draw: bool, clear: bool, agent: bool) -> str {
+    let icons = ""
+    for one in [("pen", roam.icons.DRAW), ("text", roam.icons.TITLE), ("eraser", roam.icons.INK_ERASER), ("undo", roam.icons.UNDO), ("redo", roam.icons.REDO), ("send", roam.icons.CHAT_BUBBLE), ("clear", roam.icons.DELETE)] {
+        icons.push("${one.0}: ${std.json.encode(roam.icon(one.1))},")
+    }
+    "$STYLE$BODY<script>const PERSON = ${std.json.encode(me)}, MAY = { draw: $draw, clear: $clear, agent: $agent }, ICONS = { $icons }</script>$SCRIPT"
+}
+
+const STYLE: str = r#"<style>
+/* Registered as colors, because a canvas can't read `light-dark()`. */
+@property --ink { syntax: "<color>"; inherits: true; initial-value: black }
+@property --gray { syntax: "<color>"; inherits: true; initial-value: gray }
+@property --red { syntax: "<color>"; inherits: true; initial-value: red }
+@property --orange { syntax: "<color>"; inherits: true; initial-value: orange }
+@property --yellow { syntax: "<color>"; inherits: true; initial-value: yellow }
+@property --green { syntax: "<color>"; inherits: true; initial-value: green }
+@property --blue { syntax: "<color>"; inherits: true; initial-value: blue }
+@property --violet { syntax: "<color>"; inherits: true; initial-value: purple }
+@property --pane { syntax: "<color>"; inherits: true; initial-value: white }
+:root {
+  --ink: var(--studio-ink); --gray: var(--semantic-color-text-secondary); --red: var(--studio-coral); --yellow: var(--studio-amber); --green: var(--studio-mint); --blue: var(--studio-blue); --violet: var(--studio-violet); --pane: var(--studio-pane);
+  /* The look has no orange. This one stands between its coral and its amber. */
+  --orange: light-dark(rgb(233 137 44), rgb(255 166 87));
+}
+* { box-sizing: border-box }
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; color: var(--ink); font: 400 13px/20px var(--semantic-font-family-ui); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100% }
+body { position: fixed; inset: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent }
+/* A dot each 24 units, which goes along with the board. */
+.paper { position: absolute; inset: 0; touch-action: none; cursor: crosshair; background: radial-gradient(circle, var(--semantic-color-border-secondary) 1px, transparent 1.5px) var(--dot-x, 0) var(--dot-y, 0) / var(--dot, 24px) var(--dot, 24px) }
+.paper[data-tool=text] { cursor: text }
+.paper[data-tool=look] { cursor: grab }
+.paper.moving { cursor: grabbing }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+button { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: 500 13px/20px var(--semantic-font-family-ui); cursor: pointer }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--semantic-color-focus-ring); outline-offset: -2px }
+button:disabled { opacity: 0.35; cursor: default }
+@media (hover: hover) { button:not(:disabled):hover { background: var(--semantic-color-background-fill-secondary) } }
+button[aria-pressed=true] { background: var(--semantic-color-background-fill-secondary-hover) }
+.icon { width: 18px; height: 18px }
+.float { position: absolute; border-radius: 14px; background: var(--studio-raised); box-shadow: var(--studio-float) }
+.bar { bottom: max(12px, env(safe-area-inset-bottom)); left: 50%; display: flex; align-items: center; gap: 2px; padding: 4px; translate: -50% 0 }
+.bar > hr { flex: none; width: 1px; height: 20px; margin: 0 4px; border: 0; background: var(--semantic-color-border-secondary) }
+.looks { display: flex; align-items: center; gap: 2px }
+.looks > hr { flex: none; width: 1px; height: 20px; margin: 0 4px; border: 0; background: var(--semantic-color-border-secondary) }
+.color { min-width: 28px }
+.color > i { width: 16px; height: 16px; border-radius: 50%; background: var(--of) }
+.color[aria-pressed=true] { background: none }
+.color[aria-pressed=true] > i { outline: 2px solid var(--of); outline-offset: 2px }
+.wide > i { width: 16px; border-radius: 4px; background: currentColor }
+.pick { display: none }
+.top { position: absolute; top: 8px; right: 8px; left: 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; pointer-events: none }
+.top > * { pointer-events: auto }
+.asks { position: static; display: flex; gap: 2px; padding: 4px }
+.who { max-width: 160px; height: 24px; padding: 0 8px; overflow: hidden; border-radius: 12px; background: var(--of) !important; color: var(--pane); text-overflow: ellipsis; white-space: nowrap }
+.who > span { overflow: hidden; text-overflow: ellipsis }
+.who[aria-pressed=true] { outline: 2px solid var(--of); outline-offset: 2px }
+.cursor { position: absolute; top: 0; left: 0; display: flex; align-items: center; gap: 2px; color: var(--of); pointer-events: none; transition: transform 100ms linear }
+.cursor > i { width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: currentColor }
+.cursor > b { max-width: 120px; padding: 0 6px; overflow: hidden; border-radius: 10px; background: currentColor; font: 500 12px/18px var(--semantic-font-family-ui); text-overflow: ellipsis; white-space: nowrap }
+.cursor > b > span { color: var(--pane) }
+.hint { position: absolute; top: 50%; right: 24px; left: 24px; margin: 0; color: var(--gray); text-align: center; translate: 0 -50%; pointer-events: none }
+.said { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 56px); left: 50%; width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 8px 12px; translate: -50% 0 }
+.said.bad { color: var(--studio-failed) }
+.field { position: absolute; top: 0; left: 0; margin: 0; padding: 0; overflow: hidden; border: 0; border-radius: 0; outline: 1px dashed var(--semantic-color-focus-ring) !important; outline-offset: 4px !important; background: none; font-family: var(--semantic-font-family-ui); line-height: 1.25; resize: none; transform-origin: 0 0; white-space: pre-wrap; overflow-wrap: break-word; -webkit-user-select: text; user-select: text }
+.sheet { top: 56px; right: 8px; display: grid; gap: 8px; width: min(340px, calc(100% - 16px)); padding: 12px }
+.sheet > b { font-weight: 600 }
+.sheet > p { margin: 0; color: var(--gray) }
+.sheet > p.bad { color: var(--studio-failed) }
+.sheet textarea { width: 100%; height: 72px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--semantic-color-background-fill-secondary); color: inherit; font: 400 16px/20px var(--semantic-font-family-ui); resize: none; -webkit-user-select: text; user-select: text }
+.sheet > div { display: flex; justify-content: flex-end; gap: 8px }
+.sheet button { padding: 0 12px }
+.sheet button.main { background: var(--semantic-color-background-fill-primary); color: var(--semantic-color-text-on-primary-fill) }
+.sheet button.danger { background: var(--studio-failed); color: var(--pane) }
+[hidden] { display: none !important }
+@media (width < 48rem) {
+  .bar button, .asks button, .sheet button { min-width: 44px; height: 44px }
+  .icon { width: 22px; height: 22px }
+  .who { height: 32px; border-radius: 16px }
+  .pick { display: inline-flex }
+  .looks { position: absolute; bottom: calc(100% + 8px); left: 50%; display: none; flex-wrap: wrap; justify-content: center; width: 200px; padding: 8px; border-radius: 14px; background: var(--studio-raised); box-shadow: var(--studio-float); translate: -50% 0 }
+  .looks.open { display: flex }
+  .looks > hr { width: 100%; height: 1px; margin: 4px 0 }
+  .color > i { width: 24px; height: 24px }
+  .said { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 64px) }
+  .sheet { top: 68px; font-size: 14px }
+}
+</style>"#
+
+const BODY: str = r#"<div class="paper" id="paper" role="img" aria-label="Board"><canvas id="still"></canvas><canvas id="live"></canvas></div>
+<div id="cursors"></div>
+<p class="hint" id="hint" hidden></p>
+<div class="top" id="top"><div class="float asks" id="asks" hidden></div></div>
+<div class="float bar" id="bar" role="toolbar" aria-label="Tools"></div>
+<p class="float said" id="said" role="status" hidden></p>
+"#
+
+const SCRIPT: str = r#"<script>
+(() => {
+  const { name: FRAME, call, watch, keep, kept } = roam
+  const at = (id) => document.getElementById(id)
+  const paper = at("paper"), still = at("still"), live = at("live"), bar = at("bar"), top = at("top"), asks = at("asks")
+  const COLORS = ["ink", "gray", "red", "orange", "yellow", "green", "blue", "violet"]
+  const WIDTHS = { thin: 2, medium: 4, thick: 8 }
+  const TEXT_SIZE = 24, LINE = 1.25, MOST_TEXT = 2000, MOST_POINTS = 2000, MOST_UNDO = 100
+  const CLOSEST = 8, FARTHEST = 0.1, REACH = 1000000
+  const TOUCH = 8 // so near to an item is on it, in pixels
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+  const hundredth = (x) => Math.round(x * 100) / 100
+  const within = (x, from, to) => Math.min(to, Math.max(from, x))
+  const newId = () => "p" + [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join("")
+
+  // ---- What is on the board
+
+  let items = new Map() // as the server has them, by id
+  let gone = new Map() // what was erased, to have it back at once
+  let rev = 0
+  let ready = false
+  // What this person did and the server may not have yet: { to, args, sent, rev }. With `rev` it has it, and it stays here until that comes back with the news.
+  let queue = (kept?.queue ?? []).map(({ to, args }) => ({ to, args }))
+  let undos = kept?.undos ?? []
+  let redos = kept?.redos ?? []
+  let camera = kept?.camera ?? null // the board's place at the top left, and how many pixels a unit takes
+  let tool = !MAY.draw ? "look" : ["text", "eraser"].includes(kept?.tool) ? kept.tool : "pen"
+  let color = kept?.color ?? "ink"
+  let stroke = kept?.stroke ?? "medium"
+  let others = []
+
+  let saving
+  const save = (now) => {
+    clearTimeout(saving)
+    const go = () => keep({ queue: queue.filter((one) => !one.rev).map(({ to, args }) => ({ to, args })), undos, redos, camera, tool, color, stroke })
+    if (now) go()
+    else saving = setTimeout(go, 400)
+  }
+
+  let all = null
+  // The items as they are drawn, the lowest first: the server's, with what isn't there yet over them.
+  function list() {
+    if (all) return all
+    const now = new Map(items)
+    const mine = new Map()
+    for (const { to, args } of queue) for (const one of args.items) {
+      if (to === "draw") {
+        const it = { ...one, z: Infinity }
+        mine.set(one.id, it)
+        if (!now.has(one.id) && !gone.has(one.id)) now.set(one.id, it)
+      } else if (to === "erase") now.delete(one)
+      else if (to === "restore") {
+        const it = gone.get(one) ?? items.get(one) ?? mine.get(one)
+        if (it) now.set(one, it)
+      } else if (now.has(one.id)) now.set(one.id, { ...now.get(one.id), text: one.text })
+    }
+    return (all = [...now.values()].sort((a, b) => (a.z === b.z ? 0 : a.z - b.z)))
+  }
+  const changed = () => {
+    all = null
+    paint(true)
+    tools()
+  }
+
+  function take(news) {
+    for (const one of news) {
+      if ((items.get(one.id) ?? gone.get(one.id))?.rev >= one.rev) continue
+      if (one.gone) items.delete(one.id), gone.set(one.id, one)
+      else gone.delete(one.id), items.set(one.id, one)
+    }
+  }
+  const settle = () => {
+    queue = queue.filter((one) => !(one.rev && one.rev <= rev))
+    changed()
+  }
+
+  let reading = false
+  let again = false
+  // Reads what this page doesn't know, at its start and when it was away.
+  async function read() {
+    again = true
+    if (reading) return
+    reading = true
+    while (again) {
+      again = false
+      try {
+        for (let more = true; more; ) {
+          const news = await call("news", { after: rev })
+          if (news.whole) items = new Map(), gone = new Map()
+          take(news.items)
+          rev = news.rev
+          more = news.more
+        }
+        const first = !ready
+        ready = true
+        settle()
+        if (first && !camera) fit()
+      } catch (error) {
+        say(error.message, true)
+      }
+    }
+    reading = false
+  }
+  function hear(now) {
+    others = now.people.filter((one) => one.frame !== FRAME)
+    if (!ready || (now.rev > rev && now.from > rev)) read()
+    else if (now.rev > rev) {
+      take(now.items)
+      rev = now.rev
+      settle()
+    }
+    people()
+    paint(typed() !== hidden)
+  }
+
+  let sending = false
+  async function send() {
+    if (sending) return
+    sending = true
+    for (let one; (one = queue.find((other) => !other.rev)); ) {
+      one.sent = true
+      try {
+        const done = await call(one.to, one.args)
+        one.rev = done.rev
+        // What someone else erased first isn't this person's to have back.
+        if (one.entry && one.to === "erase") one.entry.ids = done.items
+      } catch (error) {
+        queue.splice(queue.indexOf(one), 1)
+        if (one.entry) undos = undos.filter((entry) => entry !== one.entry)
+        say(error.message, true)
+      }
+      settle()
+      save(true)
+    }
+    sending = false
+  }
+  // Does something: it shows at once and is sent after what was done before it.
+  function act(to, items, entry) {
+    const last = queue.at(-1)
+    if (to === "draw" && last?.to === "draw" && !last.sent && last.args.items.length < 50) last.args.items.push(...items)
+    else queue.push({ to, args: { items }, entry })
+    changed()
+    save(true)
+    send()
+  }
+  // The same as something that this person can take back.
+  function step(to, items, entry) {
+    undos.push(entry)
+    if (undos.length > MOST_UNDO) undos.shift()
+    redos = []
+    act(to, items, entry)
+  }
+  function back(from, to, undoing) {
+    const entry = from.pop()
+    if (!entry) return
+    to.push(entry)
+    if (entry.id) act("change", [{ id: entry.id, text: undoing ? entry.old : entry.new, was: undoing ? entry.new : entry.old }])
+    else if (entry.ids.length) act((entry.to === "draw") === undoing ? "erase" : "restore", entry.ids)
+    else back(from, to, undoing)
+  }
+  const undo = () => back(undos, redos, true)
+  const redo = () => back(redos, undos, false)
+
+  // ---- Where things are
+
+  const toBoard = (x, y) => [camera.x + x / camera.zoom, camera.y + y / camera.zoom]
+  const view = () => ({ x: hundredth(camera.x), y: hundredth(camera.y), w: hundredth(innerWidth / camera.zoom), h: hundredth(innerHeight / camera.zoom) })
+  function look(next) {
+    const zoom = within(next.zoom, FARTHEST, CLOSEST)
+    camera = { x: within(next.x, -REACH, REACH), y: within(next.y, -REACH, REACH), zoom }
+    paint(true)
+    tell()
+    save()
+  }
+  // Nearer or farther, with what is under the point staying there.
+  function zoomed(from, much, x, y) {
+    const zoom = within(from.zoom * much, FARTHEST, CLOSEST)
+    return { x: from.x + x / from.zoom - x / zoom, y: from.y + y / from.zoom - y / zoom, zoom }
+  }
+  // The camera that shows a part of the board whole and in the middle, with room for what lies over the board at its sides, its top and its foot.
+  function showing(part, closest, side, above, below) {
+    const high = Math.max(innerHeight - above - below, 1)
+    const zoom = within(Math.min((innerWidth - 2 * side) / Math.max(part.w, 1), high / Math.max(part.h, 1)), FARTHEST, closest)
+    return { x: part.x + part.w / 2 - innerWidth / 2 / zoom, y: part.y + part.h / 2 - (above + high / 2) / zoom, zoom }
+  }
+  function fit() {
+    const boxes = list().map(bounds)
+    if (!boxes.length) return look({ x: 0, y: 0, zoom: 1 })
+    const x = Math.min(...boxes.map((b) => b.x)), y = Math.min(...boxes.map((b) => b.y))
+    look(showing({ x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y }, 1, 24, 64, 80))
+  }
+
+  const turned = (it, x, y) => {
+    if (!it.rotation) return [x, y]
+    const cx = it.x + it.w / 2, cy = it.y + it.h / 2, sin = Math.sin(it.rotation), cos = Math.cos(it.rotation)
+    return [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos]
+  }
+  // The box of an item. Words are as wide as this page draws them.
+  const boxOf = (it) => {
+    if (it.kind !== "text") return it
+    const { w, h } = words(it)
+    return { x: it.x, y: it.y, w, h, rotation: it.rotation }
+  }
+  function bounds(it) {
+    const b = boxOf(it)
+    if (!b.rotation) return b
+    const ends = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([x, y]) => turned(b, x, y))
+    const xs = ends.map(([x]) => x), ys = ends.map(([, y]) => y)
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }
+  }
+  function far(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, long = dx * dx + dy * dy
+    const t = long ? within(((px - ax) * dx + (py - ay) * dy) / long, 0, 1) : 0
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+  }
+  // Whether a place on the board is on an item, or as near as `near`.
+  function touches(it, x, y, near) {
+    const b = boxOf(it)
+    const [px, py] = b.rotation ? turned({ ...b, rotation: -b.rotation }, x, y) : [x, y]
+    if (px < b.x - near || px > b.x + b.w + near || py < b.y - near || py > b.y + b.h + near) return false
+    if (it.kind === "text") return true
+    if (it.kind === "rect") return it.fill !== "none" || Boolean(it.text) || Math.min(px - b.x, b.x + b.w - px, py - b.y, b.y + b.h - py) <= near
+    if (it.kind === "ellipse") {
+      const rx = Math.max(b.w / 2, 0.01), ry = Math.max(b.h / 2, 0.01), out = Math.hypot((px - b.x - rx) / rx, (py - b.y - ry) / ry), more = near / Math.min(rx, ry)
+      return it.fill !== "none" || it.text ? out <= 1 + more : Math.abs(out - 1) <= more
+    }
+    for (let i = 0; i + 3 < it.points.length; i += 2) if (far(px, py, it.points[i], it.points[i + 1], it.points[i + 2], it.points[i + 3]) <= near) return true
+    return false
+  }
+
+  // ---- Drawing
+
+  const penOf = (canvas) => canvas.getContext("2d")
+  const stillPen = penOf(still), livePen = penOf(live)
+  let family = "sans-serif"
+  let colors = {}
+  let dots = 1
+  function size() {
+    dots = devicePixelRatio || 1
+    for (const canvas of [still, live]) {
+      canvas.width = Math.round(innerWidth * dots)
+      canvas.height = Math.round(innerHeight * dots)
+    }
+    if (camera) paint(true)
+  }
+  const cache = { words: new WeakMap(), paths: new WeakMap(), labels: new WeakMap() }
+  // The lines of a text, no wider than `width`, and how much room they take.
+  function lines(text, size, width) {
+    stillPen.font = `400 ${size}px ${family}`
+    const out = []
+    let most = 0
+    const put = (line) => {
+      out.push(line)
+      most = Math.max(most, stillPen.measureText(line).width)
+    }
+    for (const own of text.split("\n")) {
+      let line = ""
+      for (const word of width ? own.split(" ") : [own]) {
+        const more = line ? `${line} ${word}` : word
+        if (line && stillPen.measureText(more).width > width) put(line), (line = word)
+        else line = more
+      }
+      put(line)
+    }
+    return { out, w: most, h: out.length * size * LINE }
+  }
+  const cached = (map, it, make) => {
+    if (!map.has(it)) map.set(it, make())
+    return map.get(it)
+  }
+  const words = (it) => cached(cache.words, it, () => {
+    const made = lines(it.text, it.size || TEXT_SIZE, it.width)
+    return { ...made, w: Math.max(it.width || 0, made.w, 1) }
+  })
+  // Words in a shape are made to fit it.
+  const labelOf = (it) => cached(cache.labels, it, () => {
+    if (it.kind === "line") return { ...lines(it.text, it.size || 18, 0), size: it.size || 18 }
+    const inner = it.kind === "ellipse" ? 0.75 : 1
+    const w = Math.max(it.w * inner - 16, 1), h = it.h * inner - 8
+    for (let size = it.size || 18; ; size *= 0.9) {
+      const made = lines(it.text, size, w)
+      if (size <= 6 || (made.w <= w && made.h <= h)) return { ...made, size }
+    }
+  })
+  // A stroke through the middles of its pieces, so that it reads as one of a pen.
+  function smooth(p) {
+    const path = new Path2D()
+    path.moveTo(p[0], p[1])
+    if (p.length <= 4) path.lineTo(p[2] ?? p[0], (p[3] ?? p[1]) + (p.length < 4 || (p[2] === p[0] && p[3] === p[1]) ? 0.01 : 0))
+    else {
+      for (let i = 2; i + 3 < p.length; i += 2) path.quadraticCurveTo(p[i], p[i + 1], (p[i] + p[i + 2]) / 2, (p[i + 1] + p[i + 3]) / 2)
+      path.lineTo(p.at(-2), p.at(-1))
+    }
+    return path
+  }
+  function head(pen, fx, fy, x, y, long) {
+    const turn = Math.atan2(y - fy, x - fx) + Math.PI
+    pen.moveTo(x + long * Math.cos(turn - 0.45), y + long * Math.sin(turn - 0.45))
+    pen.lineTo(x, y)
+    pen.lineTo(x + long * Math.cos(turn + 0.45), y + long * Math.sin(turn + 0.45))
+  }
+  function label(pen, it, ink) {
+    const { out, size, w, h } = labelOf(it)
+    const cx = it.x + it.w / 2, top = it.y + it.h / 2 - h / 2
+    pen.font = `400 ${size}px ${family}`
+    pen.textAlign = "center"
+    if (it.kind === "line") {
+      pen.fillStyle = colors.pane
+      pen.fillRect(cx - w / 2 - 4, top, w + 8, h)
+    }
+    pen.fillStyle = ink
+    out.forEach((line, i) => pen.fillText(line, cx, top + (i + 0.5) * size * LINE))
+  }
+  function drawItem(pen, it, much) {
+    pen.save()
+    pen.globalAlpha = much
+    const b = boxOf(it)
+    if (b.rotation) {
+      pen.translate(b.x + b.w / 2, b.y + b.h / 2)
+      pen.rotate(b.rotation)
+      pen.translate(-b.x - b.w / 2, -b.y - b.h / 2)
+    }
+    const ink = colors[it.color] ?? colors.ink
+    pen.strokeStyle = pen.fillStyle = ink
+    pen.lineWidth = WIDTHS[it.stroke] ?? 4
+    pen.lineCap = pen.lineJoin = "round"
+    pen.textBaseline = "middle"
+    if (it.kind === "pencil") pen.stroke(cached(cache.paths, it, () => smooth(it.points)))
+    else if (it.kind === "text") {
+      const { out } = words(it), size = it.size || TEXT_SIZE
+      pen.font = `400 ${size}px ${family}`
+      out.forEach((line, i) => pen.fillText(line, it.x, it.y + (i + 0.5) * size * LINE))
+    } else {
+      pen.beginPath()
+      if (it.kind === "rect") pen.roundRect(it.x, it.y, it.w, it.h, Math.min(10, it.w / 2, it.h / 2))
+      else if (it.kind === "ellipse") pen.ellipse(it.x + it.w / 2, it.y + it.h / 2, it.w / 2, it.h / 2, 0, 0, 2 * Math.PI)
+      else {
+        const [ax, ay, bx, by] = it.points, long = Math.max(10, pen.lineWidth * 3.5)
+        pen.moveTo(ax, ay)
+        pen.lineTo(bx, by)
+        if (it.arrow === "end" || it.arrow === "both") head(pen, ax, ay, bx, by, long)
+        if (it.arrow === "both") head(pen, bx, by, ax, ay, long)
+      }
+      if (it.kind !== "line" && it.fill !== "none") {
+        pen.globalAlpha = much * (it.fill === "tint" ? 0.18 : 1)
+        pen.fill()
+        pen.globalAlpha = much
+      }
+      pen.stroke()
+      if (it.text && editing?.id !== it.id) label(pen, it, it.fill !== "solid" || it.kind === "line" ? colors.ink : it.color === "ink" || it.color === "gray" ? colors.pane : "rgb(22 22 21)")
+    }
+    pen.restore()
+  }
+  function begin(pen) {
+    pen.setTransform(1, 0, 0, 1, 0, 0)
+    pen.clearRect(0, 0, still.width, still.height)
+    const much = dots * camera.zoom
+    pen.setTransform(much, 0, 0, much, -camera.x * much, -camera.y * much)
+  }
+
+  let drafts = [] // what this person draws now
+  let erasing = new Set()
+  let editing = null // the text that is being written: { id, at, size, color, old, it }
+  let hidden = ""
+  // The texts that others write now are drawn as they write them, in place of what the board has.
+  const typed = () => others.flatMap((one) => one.drafts.filter((it) => it.kind === "text").map((it) => it.id)).join(" ")
+  let painting = 0
+  let stale = false
+  function paint(everything) {
+    stale ||= everything
+    painting ||= requestAnimationFrame(() => {
+      painting = 0
+      if (!camera) return
+      if (stale) paintStill()
+      stale = false
+      begin(livePen)
+      for (const it of drafts) drawItem(livePen, it, 1)
+      for (const one of others) for (const it of one.drafts) if (it.kind === "text" ? editing?.id !== it.id : !items.has(it.id) && !gone.has(it.id)) drawItem(livePen, it, 1)
+      place()
+    })
+  }
+  function paintStill() {
+    const looks = getComputedStyle(document.documentElement)
+    family = looks.fontFamily
+    colors = Object.fromEntries([...COLORS, "pane"].map((name) => [name, looks.getPropertyValue(`--${name}`)]))
+    begin(stillPen)
+    const v = view(), near = 12
+    hidden = typed()
+    const away = new Set(hidden.split(" "))
+    for (const it of list()) {
+      if (away.has(it.id) || (editing?.id === it.id && it.kind === "text")) continue
+      const b = bounds(it)
+      if (b.x > v.x + v.w + near || b.y > v.y + v.h + near || b.x + b.w < v.x - near || b.y + b.h < v.y - near) continue
+      drawItem(stillPen, it, erasing.has(it.id) ? 0.25 : 1)
+    }
+    let dot = 24 * camera.zoom
+    while (dot < 14) dot *= 2
+    paper.style.setProperty("--dot", `${dot}px`)
+    paper.style.setProperty("--dot-x", `${(-camera.x * camera.zoom) % dot - dot / 2}px`)
+    paper.style.setProperty("--dot-y", `${(-camera.y * camera.zoom) % dot - dot / 2}px`)
+    const hint = at("hint")
+    hint.hidden = !ready || list().length > 0 || drafts.length > 0 || Boolean(editing) || others.some((one) => one.drafts.length)
+    hint.textContent = MAY.draw ? "Draw with the pen, or write a text" : "There is nothing on this board yet"
+  }
+
+  // ---- The others
+
+  const HUES = ["--studio-blue", "--studio-violet", "--studio-coral", "--studio-mint", "--studio-sky", "--studio-amber"]
+  const hue = (id) => `var(${HUES[[...id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, 0) % HUES.length]})`
+  let following = ""
+  const shown = new Map() // the cursors, by the frame they are of
+  function people() {
+    // One for each person, by the frame that said something last. One's own other pages have no name here.
+    const each = new Map(others.filter((one) => one.who.id !== PERSON || one.who.kind !== "person").map((one) => [`${one.who.kind} ${one.who.id}`, one]))
+    if (following && !each.has(following)) following = ""
+    top.querySelectorAll(".who").forEach((el) => each.has(el.dataset.who) || el.remove())
+    for (const [key, one] of each) {
+      let el = [...top.querySelectorAll(".who")].find((other) => other.dataset.who === key)
+      if (!el) {
+        el = Object.assign(document.createElement("button"), { className: "who", onclick: () => follow(following === key ? "" : key) })
+        el.dataset.who = key
+        el.append(document.createElement("span"))
+        el.style.setProperty("--of", hue(one.who.id))
+        top.prepend(el)
+      }
+      el.firstChild.textContent = one.who.name
+      el.title = following === key ? `Stop following ${one.who.name}` : `Follow ${one.who.name}`
+      el.setAttribute("aria-pressed", following === key)
+    }
+    for (const [frame, el] of shown) if (![...each.values()].some((one) => one.frame === frame && one.cursor.length)) el.remove(), shown.delete(frame)
+    for (const one of each.values()) if (one.cursor.length && !shown.has(one.frame)) {
+      const el = document.createElement("div")
+      el.className = "cursor"
+      el.innerHTML = "<i></i><b><span></span></b>"
+      el.querySelector("span").textContent = one.who.name
+      el.style.setProperty("--of", hue(one.who.id))
+      at("cursors").append(el)
+      shown.set(one.frame, el)
+    }
+    if (following) target = showing(each.get(following).view, CLOSEST, 0, 0, 0), glide()
+  }
+  const place = () => {
+    for (const one of others) if (shown.has(one.frame)) shown.get(one.frame).style.transform = `translate(${(one.cursor[0] - camera.x) * camera.zoom}px, ${(one.cursor[1] - camera.y) * camera.zoom}px)`
+  }
+  let target = null
+  let gliding = 0
+  // Goes to where the one who is followed looks. What they do comes ten times a second, and this fills the time between.
+  function glide() {
+    gliding ||= requestAnimationFrame(() => {
+      gliding = 0
+      if (!following || !target) return
+      const to = target, part = 0.25, near = Math.abs(to.x - camera.x) * to.zoom < 0.5 && Math.abs(to.y - camera.y) * to.zoom < 0.5 && Math.abs(to.zoom / camera.zoom - 1) < 0.001
+      look(near ? to : { x: camera.x + (to.x - camera.x) * part, y: camera.y + (to.y - camera.y) * part, zoom: camera.zoom + (to.zoom - camera.zoom) * part })
+      if (!near) glide()
+    })
+  }
+  function follow(key) {
+    following = key
+    people()
+  }
+
+  // Says where this person looks and what they draw, at most ten times a second, and that they are still here.
+  let cursor = []
+  let telling = false
+  let timer
+  let last = { text: "", at: 0 }
+  function tell() {
+    timer ??= setTimeout(async () => {
+      timer = undefined
+      if (telling || !camera) return
+      const text = JSON.stringify({ view: view(), cursor: cursor.map(hundredth), drafts: [...drafts, ...(editing?.it ? [editing.it] : [])].slice(0, 40) })
+      if (text === last.text && Date.now() - last.at < 19_000) return
+      last = { text, at: Date.now() }
+      telling = true
+      await call("here", JSON.parse(text)).catch(() => {})
+      telling = false
+      tell()
+    }, Math.max(0, last.at + 100 - Date.now()))
+  }
+  setInterval(tell, 20_000)
+
+  // ---- What a hand does
+
+  const down = new Map() // the fingers on the board, by their ids
+  let doing = null
+  let space = false
+  const strokeOf = (points, id) => ({ id, kind: "pencil", color, stroke, points })
+  // The strokes of one drawing: a very long one is several.
+  function strokes(points, ids) {
+    const out = []
+    for (let from = 0, n = 0; from === 0 || from + 2 < points.length; from += 2 * (MOST_POINTS - 1), n++) {
+      ids[n] ??= newId()
+      const part = points.slice(from, from + 2 * MOST_POINTS)
+      out.push(strokeOf(part.length < 4 ? [...part, ...part] : part, ids[n]))
+    }
+    return out
+  }
+  function rub(x, y) {
+    const near = TOUCH / camera.zoom
+    for (const it of list()) if (!erasing.has(it.id) && touches(it, x, y, near)) erasing.add(it.id), paint(true)
+  }
+  const placeOf = (event) => [event.clientX, event.clientY]
+  const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+  function drop() {
+    doing = null
+    drafts = []
+    if (erasing.size) erasing = new Set()
+    paint(true)
+    tell()
+  }
+  paper.addEventListener("pointerdown", (event) => {
+    event.preventDefault()
+    if (!camera || event.button > 1) return
+    close()
+    follow("")
+    focus()
+    // A press beside a text that is being written only ends it.
+    const wrote = Boolean(editing)
+    if (wrote) editing.field.blur()
+    down.set(event.pointerId, placeOf(event))
+    try { paper.setPointerCapture(event.pointerId) } catch {}
+    if (down.size === 2) {
+      drop()
+      const [a, b] = [...down.values()]
+      doing = { kind: "pinch", apart: Math.max(apart(a, b), 1), middle: middle(a, b), from: camera }
+      return
+    }
+    if (down.size > 2) return
+    const [x, y] = toBoard(...placeOf(event))
+    if (event.button === 1 || space || !MAY.draw) doing = { kind: "pan", last: placeOf(event) }
+    else if (wrote) doing = null
+    else if (tool === "pen") {
+      doing = { kind: "stroke", points: [hundredth(x), hundredth(y)], last: placeOf(event), ids: [] }
+      drafts = strokes(doing.points, doing.ids)
+      paint(at("hint").hidden === false)
+      tell()
+    } else if (tool === "eraser") {
+      doing = { kind: "erase", last: [x, y] }
+      rub(x, y)
+    } else doing = { kind: "text", from: placeOf(event) }
+    paper.classList.toggle("moving", doing?.kind === "pan")
+  })
+  paper.addEventListener("pointermove", (event) => {
+    if (!camera) return
+    const now = placeOf(event)
+    if (down.has(event.pointerId)) down.set(event.pointerId, now)
+    cursor = toBoard(...now)
+    tell()
+    if (!doing) return
+    if (doing.kind === "pinch") {
+      if (down.size < 2) return
+      const [a, b] = [...down.values()], mid = middle(a, b)
+      const next = zoomed(doing.from, apart(a, b) / doing.apart, ...doing.middle)
+      look({ ...next, x: next.x - (mid[0] - doing.middle[0]) / next.zoom, y: next.y - (mid[1] - doing.middle[1]) / next.zoom })
+    } else if (doing.kind === "pan") {
+      look({ ...camera, x: camera.x - (now[0] - doing.last[0]) / camera.zoom, y: camera.y - (now[1] - doing.last[1]) / camera.zoom })
+      doing.last = now
+    } else if (doing.kind === "stroke") {
+      // A browser tells of a quick finger only once for each picture, and has the places between.
+      for (const one of event.getCoalescedEvents?.().length ? event.getCoalescedEvents() : [event]) {
+        const place = placeOf(one)
+        if (apart(place, doing.last) < 2) continue
+        doing.last = place
+        doing.points.push(...toBoard(...place).map(hundredth))
+      }
+      drafts = strokes(doing.points, doing.ids)
+      paint(false)
+    } else if (doing.kind === "erase") {
+      const [ax, ay] = doing.last, [bx, by] = cursor
+      const steps = Math.max(1, Math.ceil((Math.hypot(bx - ax, by - ay) * camera.zoom) / TOUCH))
+      for (let i = 1; i <= steps; i++) rub(ax + ((bx - ax) * i) / steps, ay + ((by - ay) * i) / steps)
+      doing.last = cursor
+    }
+  })
+  function up(event) {
+    if (!down.delete(event.pointerId)) return
+    const done = doing
+    if (event.pointerType === "touch") cursor = []
+    paper.classList.remove("moving")
+    if (done?.kind === "pinch") {
+      // The finger that is left does nothing until it is lifted too.
+      if (!down.size) doing = null
+      return tell()
+    }
+    if (event.type !== "pointercancel") {
+      if (done?.kind === "stroke") {
+        const made = strokes(done.points, done.ids)
+        step("draw", made, { to: "draw", ids: made.map((one) => one.id) })
+      }
+      if (done?.kind === "erase" && erasing.size) step("erase", [...erasing], { to: "erase", ids: [...erasing] })
+      if (done?.kind === "text" && apart(done.from, placeOf(event)) < 12) write(...toBoard(...placeOf(event)))
+    }
+    drop()
+  }
+  paper.addEventListener("pointerup", up)
+  paper.addEventListener("pointercancel", up)
+  paper.addEventListener("pointerleave", () => { if (!down.size) cursor = [], tell() })
+  paper.addEventListener("wheel", (event) => {
+    event.preventDefault()
+    if (!camera) return
+    follow("")
+    const lines = event.deltaMode === 1 ? 16 : 1
+    if (event.ctrlKey || event.metaKey) look(zoomed(camera, Math.exp(-event.deltaY * lines * 0.01), event.clientX, event.clientY))
+    else look({ ...camera, x: camera.x + (event.deltaX * lines) / camera.zoom, y: camera.y + (event.deltaY * lines) / camera.zoom })
+  }, { passive: false })
+  // Safari enlarges the page itself by two fingers, and scrolls it, unless it is told not to.
+  for (const name of ["gesturestart", "gesturechange", "touchstart", "touchmove"]) paper.addEventListener(name, (event) => event.preventDefault(), { passive: false })
+
+  // ---- Writing
+
+  // Opens a field for a new text, or for the words of what is there.
+  function write(x, y) {
+    const near = TOUCH / camera.zoom
+    const it = list().findLast((one) => (one.kind === "text" || one.text) && touches(one, x, y, near))
+    const size = it?.size || TEXT_SIZE
+    const field = document.createElement("textarea")
+    field.className = "field"
+    field.maxLength = MOST_TEXT
+    field.value = it?.text ?? ""
+    field.setAttribute("aria-label", "Text")
+    editing = { id: it?.id ?? newId(), at: it ?? { x, y: y - (size * LINE) / 2 }, size, color: it?.color ?? color, old: it?.text ?? "", known: it, field, it: null }
+    document.body.append(field)
+    const grow = () => {
+      const { at: from, known } = editing
+      const own = known && known.kind !== "text"
+      const made = lines(field.value || " ", size, own ? Math.max(known.w - 16, 1) : known?.width)
+      const w = own ? Math.max(known.w - 16, 40) : Math.max(known?.width || 0, made.w + 4, 12)
+      const [left, top] = own ? [known.x + known.w / 2 - w / 2, known.y + known.h / 2 - made.h / 2] : [from.x, from.y]
+      // Letters under 16 pixels make an iPhone enlarge the page, so the field is large and drawn smaller.
+      const much = Math.max(1, 16 / size)
+      Object.assign(field.style, { width: `${w * much}px`, height: `${made.h * much}px`, fontSize: `${size * much}px`, color: `var(--${editing.color})`, textAlign: own ? "center" : "start", whiteSpace: own || known?.width ? "pre-wrap" : "pre" })
+      field.style.transform = `translate(${(left - camera.x) * camera.zoom}px, ${(top - camera.y) * camera.zoom}px) scale(${camera.zoom / much})`
+    }
+    editing.grow = grow
+    grow()
+    field.oninput = () => {
+      const text = field.value
+      editing.it = text.trim() && !(it && it.kind !== "text") ? { ...(it ?? {}), id: editing.id, kind: "text", x: editing.at.x, y: editing.at.y, size, color: editing.color, text } : null
+      grow()
+      tell()
+    }
+    field.onkeydown = (event) => {
+      event.stopPropagation()
+      if (event.key === "Escape") field.blur()
+    }
+    field.onblur = () => {
+      const { id, old, at: from, known, color: ink } = editing
+      const text = field.value.trimEnd()
+      editing = null
+      field.remove()
+      if (!known && text.trim()) {
+        const made = { id, kind: "text", x: hundredth(from.x), y: hundredth(from.y), text, size, color: ink }
+        const { w, h } = words(made)
+        step("draw", [{ ...made, w: hundredth(w), h: hundredth(h) }], { to: "draw", ids: [id] })
+      } else if (known?.kind === "text" && !text.trim()) step("erase", [id], { to: "erase", ids: [id] })
+      else if (known && text !== old) step("change", [{ id, text, was: old }], { id, old, new: text })
+      paint(true)
+      tell()
+    }
+    field.focus()
+    paint(true)
+    tell()
+  }
+
+  // ---- The bar
+
+  let telltale
+  function say(text, bad) {
+    const said = at("said")
+    said.textContent = text
+    said.hidden = false
+    said.classList.toggle("bad", Boolean(bad))
+    clearTimeout(telltale)
+    telltale = setTimeout(() => (said.hidden = true), bad ? 6000 : 2500)
+  }
+  const button = (name, html, press, more = {}) => {
+    const el = Object.assign(document.createElement("button"), { innerHTML: html, title: name, onclick: press, ...more })
+    el.setAttribute("aria-label", name)
+    return el
+  }
+  const mod = MAC ? "⌘" : "Ctrl+"
+  const FIT = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg>`
+  const picks = {}
+  const looks = Object.assign(document.createElement("div"), { className: "looks" })
+  const rule = () => document.createElement("hr")
+  if (MAY.draw) {
+    for (const [name, title] of [["pen", "Pen (P)"], ["text", "Text (T)"], ["eraser", "Eraser (E)"]]) bar.append((picks[name] = button(title, ICONS[name], () => pick(name))))
+    bar.append(rule())
+    for (const name of COLORS) {
+      const el = button(name[0].toUpperCase() + name.slice(1), "<i></i>", () => { color = name; chosen() }, { className: "color" })
+      el.style.setProperty("--of", `var(--${name})`)
+      looks.append((picks[name] = el))
+    }
+    looks.append(rule())
+    for (const [name, wide] of Object.entries(WIDTHS)) looks.append((picks[name] = button(name[0].toUpperCase() + name.slice(1), `<i style="height: ${wide}px"></i>`, () => { stroke = name; chosen() }, { className: "wide" })))
+    picks.looks = button("Color and width", "<i></i>", () => looks.classList.toggle("open"), { className: "pick color" })
+    bar.append(picks.looks, looks, rule())
+    bar.append((picks.undo = button(`Undo (${mod}Z)`, ICONS.undo, undo)), (picks.redo = button(`Redo (${MAC ? "⇧⌘" : "Ctrl+Shift+"}Z)`, ICONS.redo, redo)))
+  }
+  bar.append(button("See all of it (⇧1)", FIT, () => { follow(""); fit() }))
+  if (MAY.agent) asks.append(button("Send to agent", ICONS.send, () => sheet("send"), { id: "send" }))
+  if (MAY.clear) asks.append((picks.clear = button("Clear", ICONS.clear, () => sheet("clear"), { id: "clear" })))
+  asks.hidden = !asks.children.length
+  for (const el of [bar, top]) el.addEventListener("pointerdown", (event) => event.target.closest(".looks") || event.target.closest(".pick") || close())
+  function pick(name) {
+    tool = name
+    tools()
+    save()
+  }
+  function chosen() {
+    looks.classList.remove("open")
+    if (tool === "eraser") tool = "pen"
+    tools()
+    save()
+  }
+  function tools() {
+    paper.dataset.tool = tool
+    if (picks.clear) picks.clear.disabled = !list().length
+    if (!MAY.draw) return
+    for (const name of ["pen", "text", "eraser"]) picks[name].setAttribute("aria-pressed", tool === name)
+    for (const name of COLORS) picks[name].setAttribute("aria-pressed", color === name)
+    for (const name in WIDTHS) picks[name].setAttribute("aria-pressed", stroke === name)
+    picks.looks.style.setProperty("--of", `var(--${color})`)
+    picks.undo.disabled = !undos.length
+    picks.redo.disabled = !redos.length
+  }
+
+  // ---- What asks before it does something
+
+  let open = null
+  let note = ""
+  let sends = 0
+  function close() {
+    looks.classList.remove("open")
+    open?.remove()
+    open = null
+  }
+  function sheet(what) {
+    const was = open?.dataset.what
+    close()
+    if (was === what) return
+    open = Object.assign(document.createElement("form"), { className: "float sheet" })
+    open.dataset.what = what
+    open.innerHTML = what === "send"
+      ? `<textarea aria-label="Note for the agent" placeholder="What should the agent look at?" maxlength="4000"></textarea><p class="bad" hidden></p><div><button class="main">Send</button></div>`
+      : `<b>Clear this board?</b><p>Everything on it goes, for everyone.</p><p class="bad" hidden></p><div><button type="button" class="not">Cancel</button><button class="danger">Clear</button></div>`
+    document.body.append(open)
+    const form = open, field = form.querySelector("textarea"), go = form.querySelector("button:not(.not)")
+    if (field) {
+      field.value = note
+      field.oninput = () => (note = field.value)
+      field.focus()
+    } else form.querySelector(".not").onclick = close
+    form.onkeydown = (event) => {
+      event.stopPropagation()
+      if (event.key === "Escape") close()
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit()
+    }
+    form.onsubmit = async (event) => {
+      event.preventDefault()
+      go.disabled = true
+      try {
+        if (what === "send") {
+          // What isn't sent yet is something that the agent couldn't see.
+          while (sending) await new Promise((done) => setTimeout(done, 50))
+          await call("send", { number: ++sends, view: view(), note })
+          note = ""
+          say("Sent")
+        } else {
+          await call("clear", {})
+          undos = []
+          redos = []
+          save(true)
+        }
+        if (open === form) close()
+      } catch (error) {
+        go.disabled = false
+        Object.assign(form.querySelector(".bad"), { textContent: error.message, hidden: false })
+      }
+    }
+  }
+
+  // ---- Keys, while the board has the focus
+
+  addEventListener("keydown", (event) => {
+    if (event.target.closest?.("textarea")) return
+    const key = event.key.toLowerCase(), command = MAC ? event.metaKey : event.ctrlKey
+    const from = [innerWidth / 2, innerHeight / 2]
+    const does = command
+      ? { z: () => (event.shiftKey ? redo() : undo()), y: redo, "=": () => look(zoomed(camera, 1.25, ...from)), "+": () => look(zoomed(camera, 1.25, ...from)), "-": () => look(zoomed(camera, 0.8, ...from)), 0: () => look(zoomed(camera, 1 / camera.zoom, ...from)) }[key]
+      : event.altKey || event.ctrlKey || event.metaKey ? undefined
+      : event.shiftKey && event.code === "Digit1" ? fit
+      : { p: () => pick("pen"), t: () => pick("text"), e: () => pick("eraser"), "=": () => look(zoomed(camera, 1.25, ...from)), "+": () => look(zoomed(camera, 1.25, ...from)), "-": () => look(zoomed(camera, 0.8, ...from)), 0: () => look(zoomed(camera, 1 / camera.zoom, ...from)), escape: close }[key]
+    if (event.code === "Space" && !event.target.closest?.("button")) event.preventDefault(), (space = true)
+    if (!does || !camera || (!MAY.draw && /^[ptezy]$/.test(key))) return
+    event.preventDefault()
+    does()
+  })
+  addEventListener("keyup", (event) => { if (event.code === "Space") space = false })
+  addEventListener("blur", () => (space = false))
+  addEventListener("resize", () => { size(); editing?.grow(); tell() })
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => paint(true))
+  addEventListener("pagehide", () => save(true))
+
+  size()
+  tools()
+  read()
+  watch("now", hear)
+  if (queue.length) send()
+  // For tests, and for whoever looks for a fault.
+  globalThis.board = { get items() { return list() }, get camera() { return camera }, get queue() { return queue.length }, get others() { return others }, get rev() { return rev } }
+})()
+</script>"#

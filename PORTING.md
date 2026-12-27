@@ -12,9 +12,9 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 4 | 30 | 7 | 3 |
-| Their features, with the base | 204 | 52 | 123 | 7 |
-| Studio's features | 30 | 9 | 1 | 0 |
+| Pi's 44 plugins | 4 | 31 | 6 | 3 |
+| Their features, with the base | 211 | 52 | 119 | 7 |
+| Studio's features | 31 | 8 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 16 differ and 2 are missing here.
 
@@ -318,6 +318,25 @@ The design for `widgets`, and for any other plugin that runs HTML with a script 
 
 **The state.** One JSON object on the server, which steps change ("set this key"). A frame shows its own change at once and sends it with a number. The server's value says which numbers of each frame are in it. So nothing is shown twice, a change that is sent again after a crash counts once, and the page in between needs to know nothing of it. Pi's page puts the answers and the values in order for that.
 
+### Boards
+
+The design for `canvas`. It is in `plugins/canvas/server`.
+
+**What carries a board: a frame.** A part of ours answers HTML and has no program in the browser. Each move of a finger would go through WebAssembly and a new drawing of the whole board, and a pen can't wait for that. So a board is an `<iframe page="page">`, as a widget is, with a program of its own that draws on two canvases: one with the items, and one with what is being drawn. The core knows nothing of boards. It got one small thing for any frame: `keeps`, a value in this browser, because a frame has no storage.
+
+Measured on an M1, in a headless Chrome with a phone's size: a move is drawn in the same picture in which the page hears of it. With 4000 strokes on the board, moving all of it takes 3 ms a picture, 9 at most, and opening it 0.8 s. A finished stroke is on another page after about 0.1 s, 0.2 at most. That is mostly the 0.1 s in which the server looks for changes. No real iPhone was measured.
+
+**How changes are put in order.** Pi has a row for each item and a list that every page follows. We have the same rows, in SQLite, and one number for each board that every change makes one larger.
+- Each item has the number of the change that touched it last. A page asks for what is newer than the number it knows. An erased item stays with its number, so a page hears of it and undo has it back where it was.
+- The server takes one change after the other. A change names only what it touches, and so two people never undo each other. Nothing has to be moved over something else, as in a text.
+- A page gives what it draws an id. So one that is sent twice counts once.
+- A page shows what its person did at once, keeps it in a list, and sends it in order. What is in the list lies over what the server says, until the server's number has it. The list is kept in the browser, so it outlives a reload, a crash of the plugin and a server that is away.
+- What is under way, such as cursors, half strokes and what each one sees, is only in memory and goes along with the news, ten times a second at most. In Pi it is thirty.
+
+`test/canvas.sh` has two people draw while the plugin and the server are killed and a page is closed.
+
+**For a tidy diagram.** In Pi the agent works out where each word and each end of an arrow goes, from the numbers alone. Here a box has its words in it, and a line can say `from` and `to`. The server finds the place of both, and lines follow a box that moves. The agent sees the board as Pi's does, as a picture with a grid of the board's units.
+
 ### Code mode
 
 The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and `codemode`. All that plugins give is for scripts. A request has one line for each plugin, and the model looks up the rest with `api()`. So a request with our plugins is 9 kB where it was 25 kB, and one more app costs 40 bytes.
@@ -380,11 +399,13 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Choose the model and how much it thinks | yes, in its own chat; elsewhere with a role | `chats__choose`, `modeltools__models` | `session.configure`, `models` |
 | Run a command on the page | people only | It is the person's own browser. The agent calls the methods behind it | none |
 | Change their own shortcuts | yes, for the person who asks | `commands__set`, `commands__list` | their settings |
-| Open a view on the person's page | a document or a widget | `documents__show` and `widgets__show`: it opens next to the chat on a desk, unless the person is writing, and a phone has a line to press. Other views it links to in its answer. Later, with tabs | `open` |
+| Open a view on the person's page | a document, a widget or a board | `documents__show`, `widgets__show` and `canvas__show`: it opens next to the chat on a desk, unless the person is writing, and a phone has a line to press. Other views it links to in its answer. Later, with tabs | `open` |
 | Write in a document, comment on it, answer, bring an earlier text back | yes | `documents__edit`, `write`, `comment`, `reply`, `resolve`, `restore` | tools of the kind |
 | Send comments on a document to the agent | people only | It tells the agent what a person said | `send` |
 | Use a widget, look at its versions, see who has it open | yes | `widgets__state`, `change_state`, `read`, `frames`, `run` | tools of the kind |
 | Paste HTML as a new widget | yes | `widgets__make_widget`, `write`, `edit` | `make` |
+| Draw on a board, erase, bring back what was erased | yes | `canvas__draw`, `change`, `erase`, `restore`. It sees one with `canvas__view` | tools of the kind |
+| Clear a board, send a view of one to the agent | people only | The one takes everyone's work at once and can't be taken back. The other tells the agent what a person said | people only, `send` |
 | Send from a widget to the agent, save a file from one | people only | The one tells the agent what a person did. The other is about the person's own computer | `send` |
 | Make a project | with a role | `chats__make_project` | `pi.coding` |
 | Give roles, invite, make groups, make private | with a role: admin there | `things__share`, `things__invite`, `things__private`, `things__group` and others | Share tools |
@@ -445,15 +466,20 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [ ] Restore a new Roam from a backup, on Home and by command
 - Left out: backup to Radius
 
-### pi.canvas · missing
+### pi.canvas · part
 
-- [ ] A board in a chat or a place, live for everyone who has it open
-- [ ] Pen, text, eraser, colors, three widths
-- [ ] Undo and redo of your own steps
-- [ ] Everyone's cursor, and following someone's view
-- [ ] The agent makes, sees, draws, changes and erases
-- [ ] Send a view with a note to the agent
-- [ ] Clear, for an admin
+- [x] A board in a chat or a place, live for everyone who has it open. Also in New…, in lists, with `@` and on Home
+- [x] Pen, text, eraser, colors, three widths
+- [x] Undo and redo of your own steps
+- [x] Everyone's cursor, and following someone's view
+- [x] The agent makes, sees, draws, changes and erases, and people who have the board open watch it draw
+- [x] Send a view with a note to the agent
+- [x] Clear, for an admin
+- [ ] The tools of a board in the command menu, with keys that a person can change. They have Pi's keys while the board has the focus
+- [ ] Two people write in one text with a cursor each. Here each writes in a field of their own, and both texts are put together when they are done
+- [ ] A switch for each tool, in each place
+- Differs: a cleared board can't come back, as in Pi. "Boards" in part 2 has the rest
+- More here: words in a box and on a line, lines that hold on to two items, and `restore` for the agent. What was drawn without a connection outlives a reload
 
 ### pi.chrome · part
 
@@ -980,7 +1006,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 - [x] The message box on top, and New chat with its aurora
 - [x] Needs you, Working, Next, Earlier. What is empty isn't there
-- [~] Everything in one list, at most three of a kind. Missing: boards, which aren't here
+- [x] Everything in one list, at most three of a kind
 - [x] Rows from plugins, such as what comes up today
 - [x] The list holds still while you point at it
 - [x] Cmd+J goes there and back

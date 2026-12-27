@@ -74,6 +74,7 @@ Then on both, the last line in the clone of this repo:
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
 - The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
 - `..old` in a struct moves the fields out of `old`. Change a copy instead when `old` is still needed.
+- `region` is a keyword. For JSON, rename a field with `@std.Json(rename: "region") @roam.Shape(name: "region")`.
 - `is` binds tighter than `??`, so `(a ?? b) is .Some(x)` needs its parentheses. A `const` list of a fixed length has no `contains`.
 - A `const` that nobody names isn't in the build. So a long table, such as the icons, is one `const` for each entry and not one list.
 
@@ -196,6 +197,8 @@ Use what works on both, and don't ask which system it is.
 - Chrome counts the lines of a script that was written in with `document.write` from its `<script>`, and calls the file `<anonymous>`.
 - A canvas can't read `light-dark()`. A variable that is registered as a color with `@property` gives the color itself.
 - **Data that says "there is something to do" needs to say what.** Two in a row look the same when nobody looked between them, and the second was never done. The same goes for a number that begins anew after a restart: the frame took new code for code it had run. So such ids come from the clock.
+- A frame hears what is known already while its script still runs, because `roam.watch` calls at once. So it begins to watch in its last line, or half of its names aren't there yet. It only showed on every third opening.
+- A headless Chrome brings a finger to a page 40 to 100 ms late, also to an empty one. So a test measures from when the page hears of it, and the rest only a real phone can show.
 - A plugin that is killed just before the server is was left out of the kinds of things until something else changed. `learn_kinds` in `server/main.blood` now looks at that too. Only killing both in one test found it.
 
 ## A text that several write

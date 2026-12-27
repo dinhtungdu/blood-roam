@@ -85,7 +85,7 @@ const asked = (message) => new Promise((ok, no) => {
 })
 for (const to of ["write", "edit", "run", "state", "list", "page", "../things/delete", "things/delete", "roam/new", "constructor", ""]) tries["the call " + to] = () => asked({ roam: "call", to, args: { thing: OTHER, html: "gone" } })
 tries["a file without a name"] = () => asked({ roam: "save", file: "x", name: 3 })
-tries["a page of its own"] = () => { parent.postMessage({ roam: "page", html: "<h1>x" }, "*"); parent.postMessage(null, "*"); parent.postMessage({ roam: "answer", id: 1 }, "*"); throw new Error("nobody hears that") }
+tries["a page of its own"] = () => { parent.postMessage({ roam: "page", html: "<h1>x" }, "*"); parent.postMessage(null, "*"); parent.postMessage({ roam: "answer", id: 1 }, "*"); parent.postMessage({ roam: "keep", value: "x" }, "*"); throw new Error("nobody hears that") }
 // This one is allowed, and still can't be about another widget, nor in the name of another frame.
 globalThis.other = asked({ roam: "call", to: "change", args: { thing: OTHER, frame: "someone", changes: [{ number: 1, steps: [["s", ["hacked"], true]] }] } })
 globalThis.done = Promise.all(Object.entries(tries).map(async ([name, go]) => { try { ends[name] = "GOT " + await go() } catch (error) { ends[name] = "no: " + error.message } })).then(() => ends)
@@ -376,6 +376,7 @@ try:
     ends = run(bad, "return await done")
     print(json.dumps(ends, indent=1, ensure_ascii=False)) if os.environ.get("SHOW") else None
     want(ends.pop("origin") == "GOT null", "it has no origin of ours")
+    want(not one.run("Object.keys(localStorage).some((name) => name.startsWith('frame '))"), "it keeps nothing in this browser, because its part doesn't let it")
     want(len(ends) > 30 and all(end.startswith("no: ") for end in ends.values()), "nothing of it works", {k: v[:200] for k, v in ends.items() if not v.startswith("no: ")})
     want(all("can't ask for that" in v for k, v in ends.items() if k.startswith("the call ")), "the page says no to each call", ends)
     want(one.run("location.origin") == url and one.run("!!document.querySelector('.wid-frame')"), "the page is still there")

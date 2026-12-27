@@ -1,0 +1,403 @@
+/// What is on a board. An item has a box in board units (x to the right, y down, without an edge), which can be turned around its middle, and a look.
+/// The points of a stroke and of a line are board units too, as they are before the box is turned.
+namespace canvas.server
+
+/// `z` says what lies over what, and `rev` in which change of the board this came. One that is `gone` was erased and can come back.
+@derive(std.Json, roam.Shape)
+struct Item {
+    pub id: str
+    @roam.Shape(one_of: "pencil,rect,ellipse,line,text") pub kind: str
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub rotation: f64 = 0.0
+    pub color: str = "ink"
+    pub stroke: str = "medium"
+    pub fill: str = "none"
+    @std.Json(omit_empty: true) pub text: str = ""
+    pub size: f64 = 0.0
+    /// The width a text goes on under itself at. With 0 it has only its own lines.
+    pub width: f64 = 0.0
+    @std.Json(omit_empty: true) pub arrow: str = ""
+    @std.Json(omit_empty: true) pub points: Vec<f64> = []
+    /// The items that a line holds on to.
+    @std.Json(omit_empty: true) pub from: str = ""
+    @std.Json(omit_empty: true) pub to: str = ""
+    pub by: roam.Who = roam.Who {}
+    pub z: i64 = 0
+    pub rev: i64 = 0
+    pub gone: bool = false
+}
+
+/// A part of the board.
+@derive(std.Json, roam.Shape)
+struct Region { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// An item as it is drawn, by the page and by an agent.
+@derive(std.Json, roam.Shape)
+struct Draw {
+    /// rect and ellipse fill the box x, y, w, h. line goes from one item to another, or from x1, y1 to x2, y2. text has its top left at x, y. pencil is a freehand stroke through `points`.
+    @roam.Shape(one_of: "pencil,rect,ellipse,line,text") pub kind: str
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    /// The words of a text. In a rect or an ellipse they stand in its middle and are made to fit, and on a line they stand at its middle.
+    pub text: str = ""
+    /// A name for this item in this call only, for `from` and `to` of a line.
+    pub name: str = ""
+    /// For a line: the name of an item in this call, or the id of one on the board. The line then begins and ends at the edges of the two, and stays with them when they move.
+    pub from: str = ""
+    pub to: str = ""
+    pub x1: f64 = 0.0
+    pub y1: f64 = 0.0
+    pub x2: f64 = 0.0
+    pub y2: f64 = 0.0
+    /// The ends of a line with an arrowhead: end, both or none. Without it, end for a line with `from` and `to`.
+    pub arrow: str = ""
+    /// For pencil: x0, y0, x1, y1 and so on.
+    pub points: Vec<f64> = []
+    /// How high the letters are. Without it 24 for a text, and 18 for words in or on something.
+    pub size: f64 = 0.0
+    /// For a text: where it goes on in the next line.
+    pub width: f64 = 0.0
+    /// In radians, clockwise around the middle.
+    pub rotation: f64 = 0.0
+    @roam.Shape(one_of: "ink,gray,red,orange,yellow,green,blue,violet") pub color: str = "ink"
+    @roam.Shape(one_of: "thin,medium,thick") pub stroke: str = "medium"
+    /// For a rect or an ellipse. tint is a light ground, on which words are read well.
+    @roam.Shape(one_of: "none,tint,solid") pub fill: str = "none"
+    /// Leave it out. A page gives one, so that what it sends twice is drawn once.
+    pub id: str = ""
+}
+
+/// A change of an item. What isn't given stays.
+@derive(std.Json, roam.Shape)
+struct Change {
+    /// The item's id.
+    pub id: str
+    pub x: Option<f64> = Option.None
+    pub y: Option<f64> = Option.None
+    pub w: Option<f64> = Option.None
+    pub h: Option<f64> = Option.None
+    pub rotation: Option<f64> = Option.None
+    pub color: Option<str> = Option.None
+    pub stroke: Option<str> = Option.None
+    pub fill: Option<str> = Option.None
+    pub text: Option<str> = Option.None
+    /// Leave it out. A page says what the words were, so that what someone else wrote in them meanwhile stays.
+    pub was: Option<str> = Option.None
+}
+
+/// The most of each on one board, and in one call, as in Pi.
+const ITEMS: i64 = 5_000
+const POINTS: i64 = 200_000
+const LETTERS_IN_ALL: i64 = 500_000
+const POINTS_EACH: u64 = 2_000
+const TEXT: u64 = 2_000
+const EACH_CALL: u64 = 500
+const REACH: f64 = 1_000_000.0
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+/// How many letters a text has.
+fn count(text: str) -> i64 {
+    let n: i64 = 0
+    for _c in std.text.chars(text) { n += 1 }
+    n
+}
+
+priv fn listed(all: str, one: str) -> bool { !one.is_empty() && all.split(",").contains(one) }
+
+/// To a hundredth, which nobody sees and which is short to write.
+fn short_number(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+
+/// Refuses what no board can have.
+fn check(i: Item) fails { host.Refused } {
+    for n in [i.x, i.y, i.w, i.h] { if !(n >= 0.0 - REACH && n <= REACH) { fail no("A board goes from -1000000 to 1000000.") } }
+    for n in i.points { if !(n >= 0.0 - REACH && n <= REACH) { fail no("A board goes from -1000000 to 1000000.") } }
+    if i.w < 0.0 || i.h < 0.0 { fail no("`w` and `h` can't be below 0.") }
+    if !(i.rotation >= -7.0 && i.rotation <= 7.0) { fail no("`rotation` is in radians, from -7 to 7.") }
+    if count(i.text) > TEXT.to_i64() { fail no("A text has at most $TEXT letters.") }
+    if !listed("ink,gray,red,orange,yellow,green,blue,violet", i.color) { fail no("`color` is one of ink, gray, red, orange, yellow, green, blue and violet.") }
+    if !listed("thin,medium,thick", i.stroke) { fail no("`stroke` is one of thin, medium and thick.") }
+    if !listed("none,tint,solid", i.fill) { fail no("`fill` is one of none, tint and solid.") }
+    if !i.arrow.is_empty() && !listed("none,end,both", i.arrow) { fail no("`arrow` is one of none, end and both.") }
+    if i.size != 0.0 && !(i.size >= 4.0 && i.size <= 400.0) { fail no("`size` is from 4 to 400.") }
+}
+
+/// The box around some points.
+fn box_of(points: [f64]) -> Region {
+    if points.len() < 2 { return Region { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let left = points[0]
+    let right = points[0]
+    let top = points[1]
+    let bottom = points[1]
+    let i: u64 = 0
+    while i + 1 < points.len() {
+        left = std.f64.min(left, points[i])
+        right = std.f64.max(right, points[i])
+        top = std.f64.min(top, points[i + 1])
+        bottom = std.f64.max(bottom, points[i + 1])
+        i += 2
+    }
+    Region { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+/// Gives an item points, and the box around them.
+fn Item.follow(mut i: Item, points: [f64]) {
+    i.points = []
+    for p in points { i.points.push(short_number(p)) }
+    let b = box_of(i.points)
+    i.x = b.x
+    i.y = b.y
+    i.w = short_number(b.w)
+    i.h = short_number(b.h)
+}
+
+/// The box that a text takes.
+fn Item.measure(mut i: Item) {
+    let text = plain(i.text)
+    let lines = lines_of(text, i.size, i.width)
+    let most = 0.0
+    for l in lines { most = std.f64.max(most, wide(l)) }
+    i.w = if i.width > 0.0 { i.width } else { short_number(std.f64.max(1.0, most * i.size / EM)) }
+    i.h = short_number(lines.len().to_f64() * LINE * i.size / EM)
+}
+
+/// What is drawn, as an item. A line that holds on to others gets its points later, from `hold`.
+fn made(d: Draw, id: str, by: roam.Who) -> Item fails { host.Refused } {
+    let i = Item { id: id.clone(), kind: d.kind.clone(), rotation: d.rotation, color: d.color.clone(), stroke: d.stroke.clone(), fill: d.fill.clone(), by: by.clone() }
+    match d.kind {
+        "rect" | "ellipse" => {
+            i.x = d.x
+            i.y = d.y
+            i.w = d.w
+            i.h = d.h
+            i.text = d.text.clone()
+            if d.w <= 0.0 || d.h <= 0.0 { fail no("A ${d.kind} needs a width `w` and a height `h`.") }
+        }
+        "line" => {
+            i.text = d.text.clone()
+            i.from = d.from.clone()
+            i.to = d.to.clone()
+            i.rotation = 0.0
+            if d.from.is_empty() != d.to.is_empty() { fail no("A line that holds on to items needs both `from` and `to`.") }
+            i.arrow = if !d.arrow.is_empty() { d.arrow.clone() } else if d.from.is_empty() { "none" } else { "end" }
+            i.follow([d.x1, d.y1, d.x2, d.y2])
+            if d.from.is_empty() && i.w == 0.0 && i.h == 0.0 { fail no("A line needs `from` and `to`, or x1, y1, x2 and y2.") }
+        }
+        "pencil" => {
+            if d.points.len() < 4 || d.points.len() % 2 == 1 || d.points.len() > 2 * POINTS_EACH { fail no("A pencil stroke has 2 to $POINTS_EACH points, each an x and a y.") }
+            i.follow(d.points)
+        }
+        _ => {
+            if d.text.trim().is_empty() { fail no("A text needs words in `text`.") }
+            i.text = d.text.clone()
+            i.x = d.x
+            i.y = d.y
+            i.width = std.f64.max(0.0, d.width)
+        }
+    }
+    if !i.text.is_empty() { i.size = if d.size > 0.0 { d.size } else if d.kind == "text" { 24.0 } else { 18.0 } }
+    // A page knows how wide its own letters are.
+    if d.kind == "text" { if d.w > 0.0 && d.h > 0.0 {
+        i.w = d.w
+        i.h = d.h
+    } else { i.measure() } }
+    check(i)?
+    i
+}
+
+/// Where a line to a point far away leaves an ellipse or a box that holds words, seen from its middle.
+priv fn edge(i: Item, x: f64, y: f64) -> (f64, f64) {
+    let cx = i.x + i.w / 2.0
+    let cy = i.y + i.h / 2.0
+    let dx = x - cx
+    let dy = y - cy
+    let rx = std.f64.max(i.w / 2.0, 1.0)
+    let ry = std.f64.max(i.h / 2.0, 1.0)
+    let far = if i.kind == "ellipse" { std.f64.hypot(dx / rx, dy / ry) } else { std.f64.max(std.f64.abs(dx) / rx, std.f64.abs(dy) / ry) }
+    if far == 0.0 { (cx, cy) } else { (cx + dx / far, cy + dy / far) }
+}
+
+/// The room between an item and a line that holds on to it.
+const ROOM: f64 = 6.0
+
+/// Puts a line between two items. Where they stand beside or under each other it is straight across, and else it goes from side to side, so that a diagram looks tidy.
+fn Item.hold(mut i: Item, a: Item, b: Item) {
+    let ax = a.x + a.w / 2.0
+    let ay = a.y + a.h / 2.0
+    let bx = b.x + b.w / 2.0
+    let by = b.y + b.h / 2.0
+    // How far apart they are, sideways and up and down.
+    let gx = std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w)
+    let gy = std.f64.max(b.y - a.y - a.h, a.y - b.y - b.h)
+    if gx <= 0.0 && gy <= 0.0 {
+        // One lies over the other.
+        let p = edge(a, bx, by)
+        let q = edge(b, ax, ay)
+        return i.follow([p.0, p.1, q.0, q.1])
+    }
+    if gx >= gy {
+        let s = if bx > ax { 1.0 } else { -1.0 }
+        // The height that both have, when there is one.
+        let low = std.f64.max(a.y, b.y)
+        let high = std.f64.min(a.y + a.h, b.y + b.h)
+        let both = high - low >= 16.0 && a.kind != "ellipse" && b.kind != "ellipse"
+        let p = if both { (low + high) / 2.0 } else { ay }
+        let q = if both { p } else { by }
+        return i.follow([ax + s * (a.w / 2.0 + ROOM), p, bx - s * (b.w / 2.0 + ROOM), q])
+    }
+    let s = if by > ay { 1.0 } else { -1.0 }
+    let low = std.f64.max(a.x, b.x)
+    let high = std.f64.min(a.x + a.w, b.x + b.w)
+    let both = high - low >= 16.0 && a.kind != "ellipse" && b.kind != "ellipse"
+    let p = if both { (low + high) / 2.0 } else { ax }
+    let q = if both { p } else { bx }
+    i.follow([p, ay + s * (a.h / 2.0 + ROOM), q, by - s * (b.h / 2.0 + ROOM)])
+}
+
+/// `new` as it is written over `old` when both were made from `was`. What someone else put in stays. A page that got no answer sends it again, and then it is there already.
+priv fn words_of(was: str, old: str, new: str) -> str {
+    if was == old || new == old { return new.clone() }
+    roam.together.made(old, roam.together.after(roam.together.between(was, new), roam.together.between(was, old), false)) ?? new.clone()
+}
+
+/// Makes a change. Points go along with their box.
+fn Item.change(mut i: Item, c: Change) fails { host.Refused } {
+    if c.text is .Some(t) {
+        if i.kind == "pencil" { fail no("${i.id} is a pencil stroke, which has no words. Nothing was changed.") }
+        let new = words_of(c.was ?? i.text, i.text, t)
+        if i.kind == "text" && new.trim().is_empty() { fail no("${i.id} would have no words. Erase it instead. Nothing was changed.") }
+        i.text = new
+        if i.size == 0.0 { i.size = 18.0 }
+    }
+    i.rotation = c.rotation ?? i.rotation
+    if c.color is .Some(one) { i.color = one.clone() }
+    if c.stroke is .Some(one) { i.stroke = one.clone() }
+    if c.fill is .Some(one) { i.fill = one.clone() }
+    let old = Region { x: i.x, y: i.y, w: i.w, h: i.h }
+    let new = Region { x: c.x ?? i.x, y: c.y ?? i.y, w: c.w ?? i.w, h: c.h ?? i.h }
+    if !i.points.is_empty() && (new.x != old.x || new.y != old.y || new.w != old.w || new.h != old.h) {
+        let points: Vec<f64> = []
+        for n in 0..i.points.len() {
+            let p = i.points[n]
+            points.push(if n % 2 == 0 { new.x + (p - old.x) * (if old.w > 0.0 { new.w / old.w } else { 1.0 }) } else { new.y + (p - old.y) * (if old.h > 0.0 { new.h / old.h } else { 1.0 }) })
+        }
+        i.follow(points)
+    } else {
+        i.x = new.x
+        i.y = new.y
+        i.w = new.w
+        i.h = new.h
+    }
+    if i.kind == "text" {
+        if c.w.is_some() && c.h.is_none() { i.width = new.w }
+        if c.h.is_none() && (c.text.is_some() || c.w.is_some()) { i.measure() }
+    }
+    check(i)?
+}
+
+// ---- Where things are
+
+/// Where a place in an item's box is once it is turned.
+fn Item.turned(i: Item, x: f64, y: f64) -> (f64, f64) {
+    if i.rotation == 0.0 { return (x, y) }
+    let cx = i.x + i.w / 2.0
+    let cy = i.y + i.h / 2.0
+    let sin = std.f64.sin(i.rotation)
+    let cos = std.f64.cos(i.rotation)
+    (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos)
+}
+
+/// The box that an item takes on the board, turned.
+fn Item.bounds(i: Item) -> Region {
+    let all: Vec<f64> = []
+    for c in [(i.x, i.y), (i.x + i.w, i.y), (i.x + i.w, i.y + i.h), (i.x, i.y + i.h)] {
+        let p = i.turned(c.0, c.1)
+        all.push(p.0)
+        all.push(p.1)
+    }
+    box_of(all)
+}
+
+fn meets(a: Region, b: Region) -> bool { a.x + a.w >= b.x && a.x <= b.x + b.w && a.y + a.h >= b.y && a.y <= b.y + b.h }
+
+/// The part of the board that items cover, with some room around it.
+fn region_of(all: [Item]) -> Region {
+    if all.is_empty() { return Region { x: 0.0, y: 0.0, w: 800.0, h: 600.0 } }
+    let ends: Vec<f64> = []
+    for i in all {
+        let b = i.bounds()
+        ends.push(b.x)
+        ends.push(b.y)
+        ends.push(b.x + b.w)
+        ends.push(b.y + b.h)
+    }
+    let b = box_of(ends)
+    let room = std.f64.max(40.0, 0.05 * std.f64.max(b.w, b.h))
+    Region { x: short_number(b.x - room), y: short_number(b.y - room), w: short_number(b.w + 2.0 * room), h: short_number(b.h + 2.0 * room) }
+}
+
+/// The words as the picture's letters can write them: without the marks of letters.
+fn plain(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let one = text[i..i + d.len].clone()
+        i += d.len
+        if d.c < 0xC0 {
+            out.push(one)
+            continue
+        }
+        let small = std.text.lower(one)
+        let bare = roam.bare(small)
+        out.push(if small == one { bare } else { std.text.upper(bare) })
+    }
+    out
+}
+
+priv fn some(kind: str, x: f64, y: f64, w: f64, h: f64) -> Item { Item { id: "$kind$x", kind: kind.clone(), x, y, w, h } }
+
+priv fn spelled(points: [f64]) -> str { std.json.encode(points.to_vec()) }
+
+test "a line between two boxes is straight where it can be" {
+    let line = some("line", 0.0, 0.0, 0.0, 0.0)
+    line.hold(some("rect", 0.0, 0.0, 100.0, 50.0), some("rect", 200.0, 10.0, 100.0, 80.0))
+    assert spelled(line.points) == spelled([106.0, 30.0, 194.0, 30.0]) && line.w == 88.0 && line.h == 0.0
+    line.hold(some("rect", 0.0, 200.0, 100.0, 50.0), some("rect", 0.0, 0.0, 100.0, 50.0))
+    assert spelled(line.points) == spelled([50.0, 194.0, 50.0, 56.0])
+    // One to two below it goes from side to side.
+    line.hold(some("ellipse", 100.0, 0.0, 100.0, 50.0), some("rect", 0.0, 200.0, 80.0, 50.0))
+    assert spelled(line.points) == spelled([150.0, 56.0, 40.0, 194.0])
+}
+
+test "points go along with their box, and words with what others wrote" {
+    let kim = roam.Who { kind: "person", id: "1" }
+    let i = made(Draw { kind: "pencil", points: [10.0, 10.0, 20.0, 30.0] }, "a", kim)?
+    i.change(Change { id: "a", x: .Some(0.0), w: .Some(20.0) })?
+    assert spelled(i.points) == spelled([0.0, 10.0, 20.0, 30.0]) && i.w == 20.0 && i.h == 20.0
+    let t = made(Draw { kind: "text", text: "buy milk", x: 5.0 }, "b", kim)?
+    assert t.size == 24.0 && t.h == 30.0 && t.w > 50.0
+    t.change(Change { id: "b", text: .Some("buy milk and tea") })?
+    t.change(Change { id: "b", was: .Some("buy milk"), text: .Some("go and buy milk") })?
+    assert t.text == "go and buy milk and tea"
+    t.change(Change { id: "b", was: .Some("buy milk and tea"), text: .Some("go and buy milk and tea") })?
+    assert t.text == "go and buy milk and tea"
+    let empty: Option<()> = (try t.change(Change { id: "b", text: .Some(" ") })).ok()
+    let odd: Option<Item> = (try made(Draw { kind: "pencil", points: [1.0, 2.0, 3.0] }, "c", kim)).ok()
+    let flat: Option<Item> = (try made(Draw { kind: "rect", w: 10.0 }, "c", kim)).ok()
+    let half: Option<Item> = (try made(Draw { kind: "line", from: "a" }, "c", kim)).ok()
+    assert empty.is_none() && odd.is_none() && flat.is_none() && half.is_none()
+}
+
+test "a turned box takes more room" {
+    let b = Item { rotation: std.f64.HALF_PI, ..some("rect", 0.0, 0.0, 100.0, 20.0) }.bounds()
+    assert std.f64.abs(b.x - 40.0) < 0.01 && std.f64.abs(b.y + 40.0) < 0.01 && std.f64.abs(b.h - 100.0) < 0.01
+    assert region_of([]).w == 800.0 && region_of([some("rect", 0.0, 0.0, 100.0, 20.0)]).x == -40.0
+}
+
+test "words without the marks of their letters" { assert plain("Hoá Đơn, 日") == "Hoa Don, 日" }

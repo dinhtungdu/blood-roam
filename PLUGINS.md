@@ -44,6 +44,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | something that takes long, with its progress on the page | a job on the server side |
 | something to happen by itself: every hour, when a file changes, while nobody looks | `work` on the server side |
 | a chart, a form, a checklist, a game or a small tool, now | nothing: make a widget with your `widgets` tools |
+| a diagram or a sketch to go on with together, now | nothing: draw on a board with your `canvas` tools |
 | you to do something later or again and again, in this chat | nothing: use your `wait` tool |
 | a tool that needs an answer from the person or from outside, which can take days | a tool that waits |
 | helpers that work next to you | nothing: use your `subagents` tools |
@@ -361,9 +362,10 @@ It runs in a frame that can't reach Roam, the person's sign-in or the page aroun
 - `page` is asked for the HTML, and answers `{"html": "…"}`. `key` has to change when another HTML should run.
 - `gets` are methods whose answers the frame has, now and whenever they change. `calls` are the ones it may ask, and each gets `frame` too, a name for this opening of it. A call can arrive twice, so give it a number and count it once. `gone` is told when the frame closes.
 - `look` names CSS variables of the look that it gets.
+- `keeps` lets it keep one value in this browser, up to 1 MB, for the next time that it is opened with the same `with`: what it couldn't send yet, or where the person was. In the frame `roam.keep(value)` keeps it, and `roam.kept` is what was kept, or null.
 - `on-save` hears that it wants to save a file. `a.happened.fields` has the `frame`, a `name` and the `size`. Ask the person, and answer with `roam/save`. When `frame` is empty, the frame that asked is gone.
 
-In the frame, `roam.watch("places", (value) => …)`, `await roam.call("move", { … })` and `await roam.save(blob, name)` do that. `plugins/widgets` shows all of it.
+In the frame, `roam.watch("places", (value) => …)`, `await roam.call("move", { … })` and `await roam.save(blob, name)` do that. `plugins/widgets` shows all of it, and `plugins/canvas` one that draws first and sends after it.
 
 ## The server side
 

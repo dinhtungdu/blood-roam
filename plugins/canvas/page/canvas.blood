@@ -1,0 +1,72 @@
+/// A board on the page: its frame, which fills the pane. All that is drawn in it is up to the program there, `plugins/canvas/server/board.blood`. It can only ask for what is
+/// named here in `calls`, and only about this board. And how the chat and Home show one.
+namespace canvas.page
+
+@derive(std.Json)
+struct With { pub thing: str }
+
+/// A row of Home.
+@derive(std.Json)
+struct Home { pub id: str, pub name: str, pub line: str = "", pub at: i64 = 0, pub icon: str = "", pub to: str = "" }
+
+@derive(std.Json)
+struct Listed { pub id: str, pub name: str, pub at: str, pub touched: i64 }
+
+@derive(std.Json)
+struct Told { pub thing: str, pub name: str, pub note: str = "" }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+/// The look's values that a board draws with.
+const LOOK: str = "--studio-ink --studio-pane --studio-raised --studio-float --studio-blue --studio-mint --studio-amber --studio-coral --studio-violet --studio-sky --studio-failed --semantic-color-text-secondary --semantic-color-text-on-primary-fill --semantic-color-border-secondary --semantic-color-focus-ring --semantic-color-background-fill-primary --semantic-color-background-fill-secondary --semantic-color-background-fill-secondary-hover --semantic-font-family-ui"
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "board", slot: "thing.canvas/board" },
+        roam.Part { name: "home", slot: "home.rows", reads: ["canvas/list"] },
+        roam.Part { name: "sent", slot: "chat.entry.canvas/sent", reads: ["me"] },
+        roam.Part { name: "shown", slot: "chat.entry.canvas/shown" },
+    ] } }
+    match a.part {
+        "board" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            let with = roam.safe(roam.json(With { thing: t.id.clone() }).encode())
+            // What a person may do is in the page that runs there, so with another role it is another one.
+            let frame = "<iframe class=\"cvs-frame\" key=\"${roam.safe("${t.id} ${t.role}")}\" title=\"${roam.safe(t.name)}\" page=\"page\" with=\"$with\" gets=\"now\" calls=\"news draw change erase restore clear here send\" gone=\"closed\" keeps look=\"$LOOK\"></iframe>"
+            roam.Answer { html: "<style>$STYLE</style><div class=\"cvs\">$frame</div>" }
+        }
+        "home" => {
+            let rows: Vec<Home> = []
+            for r in roam.data<Vec<Listed>>(a, "canvas/list") ?? [] { rows.push(Home { id: r.id.clone(), name: r.name.clone(), line: "Board", at: r.touched, icon: roam.icons.DRAW.clone(), to: roam.link(roam.Place { at: r.at.clone(), thing: r.id.clone() }) }) }
+            roam.Answer { gives: .Some(roam.json(rows)) }
+        }
+        _ => in_chat(a)
+    }
+}
+
+fn in_chat(a: roam.Asked) -> roam.Answer {
+    let i = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
+    let b = roam.from<Told>(i.data) ?? return roam.Answer {}
+    let to = roam.link(roam.Place { at: i.session.clone(), thing: b.thing.clone() })
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/go", args: roam.json(Go { to }) }] } }
+    let name = "<a class=\"quiet-line\" href=\"$to\">${roam.icon(roam.icons.DRAW)}<span class=\"words\">${roam.safe(b.name)}</span></a>"
+    if a.part == "shown" { return roam.Answer { html: "<div class=\"item\">$name<i hidden on-fresh=\"show\" key=\"${roam.safe("${i.conversation} ${i.id}")}\" data-at=\"${i.at}\"></i></div>" } }
+    // Nobody needs to read their own name.
+    let me = (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).id.clone()
+    let by = if i.by.id == me { "" } else { "<small class=\"by\">${roam.safe(i.by.name)}</small>" }
+    let note = if b.note.is_empty() { "" } else { "<div class=\"cvs-note\">${roam.safe(b.note)}</div>" }
+    roam.Answer { html: "<style>.cvs-note { white-space: pre-wrap; overflow-wrap: anywhere }</style><div class=\"item user\">$by$name$note<time at=\"${i.at}\"></time></div>" }
+}
+
+const STYLE: str = """
+/* The board reaches the edges of the pane, under the row with its name. */
+.thing:has(.cvs) { padding: 0; overflow: hidden }
+.thing:has(.cvs) > .head { flex: none; position: static; margin: 0; padding: 12px 16px 8px }
+.thing:has(.cvs) > .within { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 0 }
+.cvs { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--studio-hair) }
+.cvs-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0 }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

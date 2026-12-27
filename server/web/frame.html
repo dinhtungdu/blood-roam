@@ -29,7 +29,7 @@
     }
     if (data.roam === "page") start(data)
   }
-  const start = ({ html, name, look }) => {
+  const start = ({ html, name, look, kept }) => {
     const roam = {
       // This opening of the page, which no other one has.
       name,
@@ -42,6 +42,9 @@
       },
       // Has the person asked whether a Blob may be saved. Answers whether it was.
       save: (file, name) => ask("save", { file, name }),
+      // What this page kept in this browser when it was open last, or null. Only for a frame with `keeps`.
+      kept,
+      keep: (value) => parent.postMessage({ roam: "keep", value }, "*"),
     }
     Object.defineProperty(globalThis, "roam", { value: Object.freeze(roam), configurable: true })
     // This takes every listener off, also the one that hears this.

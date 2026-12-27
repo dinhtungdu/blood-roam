@@ -1,0 +1,318 @@
+/// A board as a picture for the agent: the items on white, over a light grid that says the board's units, so that what it sees fits the numbers its tools take.
+/// Only the agent gets it. The page draws the board itself. It is made as Pi makes it: lines with round ends, shapes filled row by row, and words in letters of lines.
+namespace canvas.server
+
+@derive(Copy)
+struct Color { priv r: f64, priv g: f64, priv b: f64 }
+
+fn color_of(name: str) -> Color {
+    match name {
+        "gray" => Color { r: 110.0, g: 119.0, b: 129.0 }
+        "red" => Color { r: 207.0, g: 34.0, b: 46.0 }
+        "orange" => Color { r: 188.0, g: 76.0, b: 0.0 }
+        "yellow" => Color { r: 191.0, g: 135.0, b: 0.0 }
+        "green" => Color { r: 26.0, g: 127.0, b: 55.0 }
+        "blue" => Color { r: 9.0, g: 105.0, b: 218.0 }
+        "violet" => Color { r: 130.0, g: 80.0, b: 223.0 }
+        _ => Color { r: 31.0, g: 35.0, b: 40.0 }
+    }
+}
+
+const WHITE: Color = Color { r: 255.0, g: 255.0, b: 255.0 }
+const GRID: Color = Color { r: 234.0, g: 238.0, b: 242.0 }
+const LABEL: Color = Color { r: 140.0, g: 149.0, b: 159.0 }
+
+/// `work` counts what was drawn, because a board of thousands of long strokes would keep everybody waiting. What is left out then is in `left`.
+struct Paper { priv wide: u64, priv high: u64, priv pixels: Vec<u8>, priv work: u64 = 0, priv shows: Region, priv scale: f64, pub left: u64 = 0 }
+
+const SIDE: f64 = 1600.0
+const CLOSEST: f64 = 2.0
+const WORK: u64 = 40_000_000
+
+fn paper(shows: Region) -> Paper {
+    let scale = std.f64.min(CLOSEST, std.f64.min(SIDE / std.f64.max(shows.w, 1.0), SIDE / std.f64.max(shows.h, 1.0)))
+    let wide = std.num.max(1, std.f64.round(shows.w * scale).to_u64())
+    let high = std.num.max(1, std.f64.round(shows.h * scale).to_u64())
+    let pixels: Vec<u8> = Vec.with_capacity(wide * high * 3)
+    for _i in 0..wide * high * 3 { pixels.push(255) }
+    Paper { wide, high, pixels, shows: shows.clone(), scale }
+}
+
+priv fn Paper.blend(mut p: Paper, x: u64, y: u64, c: Color, much: f64) {
+    p.work += 1
+    let at = (y * p.wide + x) * 3
+    p.pixels[at] = std.f64.round(p.pixels[at].to_f64() * (1.0 - much) + c.r * much).to_u8()
+    p.pixels[at + 1] = std.f64.round(p.pixels[at + 1].to_f64() * (1.0 - much) + c.g * much).to_u8()
+    p.pixels[at + 2] = std.f64.round(p.pixels[at + 2].to_f64() * (1.0 - much) + c.b * much).to_u8()
+}
+
+/// The first and the last whole number in a row from `from` to `to`, or none.
+priv fn within(from: f64, to: f64, size: u64) -> Option<(u64, u64)> {
+    let a = std.f64.max(0.0, from)
+    let b = std.f64.min(size.to_f64() - 1.0, to)
+    if a > b { .None } else { .Some((std.f64.floor(a).to_u64(), std.f64.ceil(b).to_u64())) }
+}
+
+/// A line with round ends, `thick` to each side. In each row only what can be near it is looked at.
+priv fn Paper.line(mut p: Paper, ax: f64, ay: f64, bx: f64, by: f64, thick: f64, c: Color) {
+    let reach = thick + 1.0
+    let (top, bottom) = within(std.f64.floor(std.f64.min(ay, by) - reach), std.f64.ceil(std.f64.max(ay, by) + reach), p.high) ?? return
+    let dx = bx - ax
+    let dy = by - ay
+    let long = dx * dx + dy * dy
+    for y in top..=bottom {
+        let low = std.f64.min(ax, bx) - reach
+        let high = std.f64.max(ax, bx) + reach
+        if std.f64.abs(dy) > 0.000001 {
+            let x = ax + (y.to_f64() + 0.5 - ay) / dy * dx
+            let half = reach * std.f64.sqrt(long) / std.f64.abs(dy)
+            low = std.f64.max(low, x - half)
+            high = std.f64.min(high, x + half)
+        }
+        let (from, to) = within(std.f64.floor(low), std.f64.ceil(high), p.wide) ?? continue
+        for x in from..=to {
+            let px = x.to_f64() + 0.5 - ax
+            let py = y.to_f64() + 0.5 - ay
+            let t = if long == 0.0 { 0.0 } else { std.f64.clamp((px * dx + py * dy) / long, 0.0, 1.0) }
+            let much = std.f64.min(1.0, thick + 0.5 - std.f64.hypot(px - t * dx, py - t * dy))
+            if much > 0.0 { p.blend(x, y, c, much) }
+        }
+    }
+}
+
+/// A line through points in pixels.
+priv fn Paper.path(mut p: Paper, points: [f64], thick: f64, c: Color) {
+    let i: u64 = 0
+    while i + 3 < points.len() {
+        p.line(points[i], points[i + 1], points[i + 2], points[i + 3], thick, c)
+        i += 2
+    }
+}
+
+/// What is inside of points in pixels.
+priv fn Paper.fill(mut p: Paper, points: [f64], c: Color, much: f64) {
+    let b = box_of(points)
+    let (top, bottom) = within(std.f64.floor(b.y), std.f64.ceil(b.y + b.h), p.high) ?? return
+    let n = points.len() / 2
+    for y in top..=bottom {
+        let middle = y.to_f64() + 0.5
+        let cuts: Vec<f64> = []
+        for i in 0..n {
+            let j = (i + 1) % n
+            let ay = points[2 * i + 1]
+            let by = points[2 * j + 1]
+            if (ay <= middle) != (by <= middle) { cuts.push(points[2 * i] + (middle - ay) / (by - ay) * (points[2 * j] - points[2 * i])) }
+        }
+        cuts.sort_by({ a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } })
+        let i: u64 = 0
+        while i + 1 < cuts.len() {
+            if within(std.f64.ceil(cuts[i] - 0.5), std.f64.floor(cuts[i + 1] - 0.5), p.wide) is .Some(row) { for x in row.0..=row.1 { p.blend(x, y, c, much) } }
+            i += 2
+        }
+    }
+}
+
+/// A place on the board in pixels.
+priv fn Paper.at(p: Paper, place: (f64, f64)) -> (f64, f64) { ((place.0 - p.shows.x) * p.scale, (place.1 - p.shows.y) * p.scale) }
+
+/// One line of words in pixels, with its top left at `x` and `y`, turned around there.
+priv fn Paper.words(mut p: Paper, text: str, x: f64, y: f64, size: f64, turn: f64, c: Color) {
+    let unit = size / EM
+    let sin = std.f64.sin(turn)
+    let cos = std.f64.cos(turn)
+    let pen = 0.0
+    for sign in std.text.chars(text) {
+        let l = letter(sign)
+        for s in l.strokes {
+            let points: Vec<f64> = []
+            let i: u64 = 0
+            while i + 1 < s.points.len() {
+                let px = (pen + s.points[i]) * unit
+                let py = s.points[i + 1] * unit
+                points.push(x + px * cos - py * sin)
+                points.push(y + px * sin + py * cos)
+                i += 2
+            }
+            p.path(points, std.f64.max(0.5, size / 22.0), c)
+        }
+        pen += l.wide
+    }
+}
+
+const STEPS: [f64; 15] = [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0, 500000.0]
+
+priv fn Paper.grid(mut p: Paper) {
+    let step = 500000.0
+    for s in STEPS { if s * p.scale >= 60.0 {
+        step = s
+        break
+    } }
+    let r = p.shows.clone()
+    let high = p.high.to_f64()
+    let wide = p.wide.to_f64()
+    let x = std.f64.ceil(r.x / step) * step
+    while x <= r.x + r.w {
+        let at = (x - r.x) * p.scale
+        p.line(at, 0.0, at, high, 0.5, GRID)
+        p.words("${x.to_i64()}", at + 3.0, 2.0, 11.0, 0.0, LABEL)
+        x += step
+    }
+    let y = std.f64.ceil(r.y / step) * step
+    while y <= r.y + r.h {
+        let at = (y - r.y) * p.scale
+        p.line(0.0, at, wide, at, 0.5, GRID)
+        p.words("${y.to_i64()}", 3.0, at + 2.0, 11.0, 0.0, LABEL)
+        y += step
+    }
+}
+
+/// Letters stand in the upper part of their line, and so much lower they are in its middle, as on the page. For a size of 1.
+const LOWER: f64 = 0.18
+
+/// The two lines of an arrow's head at `x` and `y`, for a line that comes from `fx` and `fy`.
+priv fn Paper.head(mut p: Paper, fx: f64, fy: f64, x: f64, y: f64, thick: f64, c: Color) {
+    let back = std.f64.atan2(y - fy, x - fx) + std.f64.PI
+    let long = std.f64.max(8.0, thick * 5.0)
+    for side in [-0.45f64, 0.45] { p.line(x, y, x + long * std.f64.cos(back + side), y + long * std.f64.sin(back + side), thick, c) }
+}
+
+/// The size at which words fit in a shape, no larger than theirs, and their lines then.
+fn fitted(text: str, size: f64, w: f64, h: f64) -> (f64, Vec<str>) {
+    let now = size
+    loop {
+        let lines = lines_of(text, now, std.f64.max(w, 1.0))
+        let most = 0.0
+        for l in lines { most = std.f64.max(most, wide(l)) }
+        if now <= 6.0 || most * now / EM <= w && lines.len().to_f64() * LINE * now / EM <= h { return (now, lines) }
+        now *= 0.9
+    }
+}
+
+/// Words in the middle of something. On a line they have white behind them.
+priv fn Paper.label(mut p: Paper, i: Item, c: Color) {
+    let text = plain(i.text)
+    let on_line = i.kind == "line"
+    let inner = if i.kind == "ellipse" { 0.75 } else { 1.0 }
+    let (size, lines) = if on_line { (i.size, lines_of(text, i.size, 0.0)) } else { fitted(text, i.size, i.w * inner - 16.0, i.h * inner - 8.0) }
+    let high = LINE * size / EM
+    let y = i.y + i.h / 2.0 - high * lines.len().to_f64() / 2.0
+    for l in lines {
+        let w = wide(l) * size / EM
+        let x = i.x + i.w / 2.0 - w / 2.0
+        if on_line {
+            let a = p.at((x - 4.0, y))
+            let b = p.at((x + w + 4.0, y + high))
+            p.fill([a.0, a.1, b.0, a.1, b.0, b.1, a.0, b.1], WHITE, 1.0)
+        }
+        let at = p.at(i.turned(x, y + LOWER * size))
+        p.words(l, at.0, at.1, size * p.scale, i.rotation, c)
+        y += high
+    }
+}
+
+priv fn Paper.item(mut p: Paper, i: Item) {
+    let c = color_of(i.color)
+    let thick = std.f64.max(0.6, (if i.stroke == "thin" { 2.0 } else if i.stroke == "thick" { 8.0 } else { 4.0 }) * p.scale / 2.0)
+    let points: Vec<f64> = []
+    let put: u64 = 0
+    if i.kind == "rect" {
+        for one in [(i.x, i.y), (i.x + i.w, i.y), (i.x + i.w, i.y + i.h), (i.x, i.y + i.h)] {
+            let at = p.at(i.turned(one.0, one.1))
+            points.push(at.0)
+            points.push(at.1)
+        }
+    } else if i.kind == "ellipse" {
+        for n in 0..64 {
+            let turn = n.to_f64() / 64.0 * std.f64.TAU
+            let at = p.at(i.turned(i.x + i.w / 2.0 * (1.0 + std.f64.cos(turn)), i.y + i.h / 2.0 * (1.0 + std.f64.sin(turn))))
+            points.push(at.0)
+            points.push(at.1)
+        }
+    } else {
+        while put + 1 < i.points.len() {
+            let at = p.at(i.turned(i.points[put], i.points[put + 1]))
+            points.push(at.0)
+            points.push(at.1)
+            put += 2
+        }
+    }
+    let on = color_of("ink")
+    if i.kind == "rect" || i.kind == "ellipse" {
+        if i.fill != "none" { p.fill(points, c, if i.fill == "tint" { 0.18 } else { 1.0 }) }
+        if i.fill == "solid" { on = WHITE }
+        points.push(points[0])
+        points.push(points[1])
+    }
+    if i.kind == "text" {
+        let y = i.y
+        for l in lines_of(plain(i.text), i.size, i.width) {
+            let at = p.at(i.turned(i.x, y + LOWER * i.size))
+            p.words(l, at.0, at.1, i.size * p.scale, i.rotation, c)
+            y += LINE * i.size / EM
+        }
+        return
+    }
+    p.path(points, thick, c)
+    if i.kind == "line" && points.len() == 4 {
+        if i.arrow == "end" || i.arrow == "both" { p.head(points[0], points[1], points[2], points[3], thick, c) }
+        if i.arrow == "both" { p.head(points[2], points[3], points[0], points[1], thick, c) }
+    }
+    if !i.text.is_empty() { p.label(i, on) }
+}
+
+/// Draws what is in the region, from the lowest on.
+fn drawn(all: [Item], shows: Region) -> Paper {
+    let p = paper(shows)
+    p.grid()
+    for i in all { if meets(i.bounds(), shows) { if p.work > WORK { p.left += 1 } else { p.item(i) } } }
+    p
+}
+
+priv fn number_of(n: u64) -> Vec<u8> { [(n >> 24).to_u8(), (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()] }
+
+priv fn chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    let body = std.bytes.of_str(kind)
+    for b in data { body.push(b) }
+    for b in number_of(data.len()) { out.push(b) }
+    for b in body { out.push(b) }
+    for b in number_of(std.hash.crc32(body).to_u64()) { out.push(b) }
+}
+
+/// The picture as a PNG. Each row says only what differs from the one above it, which leaves little of the white.
+fn Paper.png(p: Paper) -> Vec<u8> {
+    let long = p.wide * 3
+    let rows: Vec<u8> = Vec.with_capacity((long + 1) * p.high)
+    for y in 0..p.high {
+        rows.push(2)
+        for x in 0..long {
+            let now = p.pixels[y * long + x].to_u64()
+            let above = if y == 0 { 0 } else { p.pixels[(y - 1) * long + x].to_u64() }
+            rows.push((now + 256 - above & 255).to_u8())
+        }
+    }
+    let out: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+    let head = number_of(p.wide)
+    for b in number_of(p.high) { head.push(b) }
+    for b in [8u8, 2, 0, 0, 0] { head.push(b) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 3))
+    chunk(mut out, "IEND", [])
+    out
+}
+
+test "a picture has what is on the board" {
+    let blue = Item { id: "a", kind: "rect", x: 100.0, y: 100.0, w: 200.0, h: 100.0, color: "blue", fill: "solid" }
+    let p = drawn([blue], Region { x: 0.0, y: 0.0, w: 400.0, h: 300.0 })
+    assert p.wide == 800 && p.high == 600 && p.scale == 2.0 && p.left == 0
+    let at = (300 * p.wide + 400) * 3
+    assert p.pixels[at] == 9 && p.pixels[at + 1] == 105 && p.pixels[at + 2] == 218
+    let out = (330 * p.wide + 130) * 3
+    assert p.pixels[out] == 255
+    let png = p.png()
+    assert png[1] == 'P' && png[19] == 32 && png.len() > 100
+}
+
+test "words are made to fit" {
+    let (size, lines) = fitted("Check the order", 18.0, 80.0, 60.0)
+    assert size <= 18.0 && size > 8.0 && lines.len() >= 2
+}
