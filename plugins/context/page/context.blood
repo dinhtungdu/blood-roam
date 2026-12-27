@@ -120,9 +120,13 @@ fn percent(part: u64, whole: u64) -> str { if whole == 0 { "0%" } else if part >
 /// Whether it will be shortened soon. The agent does that by itself when about 16,000 tokens are left.
 fn is_nearly_full(f: Figures) -> bool { f.window > 0 && f.context * 10 > f.window * 9 }
 
+fn share(f: Figures) -> u64 { if f.window == 0 { 0 } else if f.context >= f.window { 100 } else { f.context * 100 / f.window } }
+
+/// A small bar and the cost, as Pi has them. The numbers are in the sheet that it opens, and in its title.
 fn short(f: Figures) -> str {
-    let full = if f.window == 0 { tokens(f.context) } else { "${tokens(f.context)}/${tokens(f.window)}" }
-    "<button class=\"quiet figures${if is_nearly_full(f) { " needs" } else { "" }}\" on-click=\"open\" title=\"Context and cost\">$full${if f.cost > 0.0 { " · ${roam.safe(money(f.cost))}" } else { "" }}</button>"
+    let full = if f.window == 0 { "${tokens(f.context)} tokens" } else { "${tokens(f.context)} of ${tokens(f.window)} tokens" }
+    let bar = if f.window == 0 { "" } else { "<span class=\"meter\"><i style=\"width: ${share(f)}%\"></i></span>" }
+    "<button class=\"quiet figures${if is_nearly_full(f) { " needs" } else { "" }}\" on-click=\"open\" title=\"Context and cost: $full\" aria-label=\"Context and cost: $full\">$bar${if f.cost > 0.0 { roam.safe(money(f.cost)) } else { "" }}</button>"
 }
 
 fn label(of: str) -> str { match of { "instructions" => "Instructions", "tools" => "Tools", "summary" => "Summary", "messages" => "Messages", "answers" => "Answers", "results" => "Tool results", _ => of.clone() } }
@@ -131,7 +135,7 @@ fn line(name: str, value: str) -> str { "<li><span class=\"who\">${roam.safe(nam
 
 fn detail(f: Figures) -> str {
     let head = "<div class=\"fullness\"><strong>${tokens(f.context)}</strong>${if f.window == 0 { " tokens" } else { " of ${tokens(f.window)} tokens" }}<span class=\"time\">${if f.window == 0 { "" } else { percent(f.context, f.window) }}</span></div>"
-    let share = if f.window == 0 { 0 } else if f.context >= f.window { 100 } else { f.context * 100 / f.window }
+    let share = share(f)
     let bar = if f.window == 0 { "" } else { "<div class=\"fills${if is_nearly_full(f) { " needs" } else { "" }}\" role=\"img\" aria-label=\"$share% used\"><i style=\"width: $share%\"></i></div>" }
     let fills = ""
     for x in f.fills { fills.push(line(label(x.of), "about ${tokens(x.tokens)}")) }
@@ -205,7 +209,10 @@ fn slashed(s: roam.Session, value: str) -> roam.Answer {
 const STYLE: str = """
 .below .figures { margin-left: auto }
 .below .figures { color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums }
+.below .figures { gap: 8px }
 .below .figures.needs { color: var(--studio-needs) }
+.meter { width: 48px; height: 4px; overflow: hidden; border-radius: 2px; background: var(--semantic-color-background-fill-secondary-active) }
+.meter > i { display: block; min-width: 2px; height: 100%; background: currentColor }
 .context-sheet h3 { margin: 16px 0 8px }
 .fullness { display: flex; align-items: baseline; gap: 4px; margin: 12px 0 8px }
 .fullness > strong { font-size: 20px; font-weight: 600 }
@@ -230,7 +237,8 @@ test "figures are short, and never less than nothing" {
     assert std.text.join(got, " ") == "0 950 1K 9.3K 100K 128K 200K 999K 1M 1M"
     assert money(0.004) == "<$$0.01" && money(0.016) == "$$0.02" && money(12.3) == "$$12.30" && money(123.4) == "$$123" && percent(1, 1000) == "<1%" && percent(99, 100) == "99%"
     let f = Figures { conversation: "1.1", context: 190_000, window: 200_000, cost: 0.31 }
-    assert short(f).contains("190K/200K · $$0.31") && short(f).contains("needs") && !short(Figures { conversation: "1.1", context: 10 }).contains("·")
+    assert short(f).contains("190K of 200K tokens") && short(f).contains("width: 95%") && short(f).contains(">$$0.31<") && short(f).contains("needs")
+    assert !short(Figures { conversation: "1.1", context: 10 }).contains("meter")
 }
 
 test "a slash command is what Enter does, with the words after it" {
