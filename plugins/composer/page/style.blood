@@ -2,6 +2,7 @@
 namespace composer.page
 
 const STYLE: str = """
+.put-away { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 }
 /* What stands in it begins on the chat's own line, so the box hangs out by 17. */
 .composer { position: relative; flex: none; width: min(100% - 24px, 802px); margin: 0 auto 12px; padding: 6px; border-radius: var(--studio-field-radius); background: var(--studio-raised); box-shadow: var(--studio-lift); transition: box-shadow 260ms ease }
 /* It lifts as it is written in. */

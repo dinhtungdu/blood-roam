@@ -2,6 +2,7 @@
 ///
 /// The log keeps everything. A summary event has the summary, and in `seen` the first event that is kept.
 /// From then on the model gets the summary in place of what came before. The page still shows all of it.
+/// A fresh event leaves out all before it too, and has a note that someone wrote in place of a summary.
 namespace agent
 
 /// What the model gets of the log: `summary` for the events before `cut`, except messages of the person from `sent` on.
@@ -21,8 +22,47 @@ priv fn view_from(events: [Event], cut: u64, summary: str) -> View {
 
 priv fn view_of(events: [Event]) -> View {
     let out = View {}
-    for e in events { if e.kind == "summary" { out = view_from(events, e.seen, e.text) } }
+    let i: u64 = 0
+    for e in events {
+        if e.kind == "summary" { out = view_from(events, e.seen, e.text) }
+        if e.kind == "fresh" { out = view_from(events, after_step(events, i), "") }
+        i += 1
+    }
     out
+}
+
+/// Where a fresh start begins: with the first reply to someone who read its note. What was still answered or done before that belongs to what is left out.
+priv fn after_step(events: [Event], note: u64) -> u64 {
+    let i = note + 1
+    while i < events.len() {
+        if events[i].kind == "assistant" && events[i].seen > note { return i }
+        i += 1
+    }
+    events.len()
+}
+
+/// What someone asked for by hand and didn't get yet: the number of that event. A stop or an error drops it.
+priv fn asked_to_shorten(events: [Event]) -> Option<u64> {
+    let out: Option<u64> = Option.None
+    let i: u64 = 0
+    for e in events {
+        if e.kind == "shorten" { out = .Some(i) }
+        if e.kind == "summary" || e.kind == "kept" || e.kind == "stopped" || e.kind == "error" { out = .None }
+        i += 1
+    }
+    out
+}
+
+/// Shortens because someone asked. When it doesn't work the chat goes on as it was, and says why.
+priv fn shorten_by_hand(s: Settings, log: str, added: Added, events: [Event], asked: u64, model: ai.Model, access: ai.Access, level: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let tries: u64 = 0
+    for i in asked..events.len() { if events[i].kind == "shortening" { tries += 1 } }
+    if tries > MOST_RESUMES { return append(log, Event { kind: "kept", text: "it was cut off too often" })? }
+    let cut = cut_at(events, at_most_a_quarter(KEPT, model.context_window), false) ?? return append(log, Event { kind: "kept", text: "there is nothing to sum up yet" })?
+    match shorten(s, log, added, events, cut, model, access, level, .Some(events[asked].text.clone()))? {
+        .Refused => append(log, Event { kind: "kept", text: "a plugin keeps it as it is" })?
+        _ => ()
+    }
 }
 
 /// About how many tokens are kept free for the reply, and how many of the newest ones stay as they are.
@@ -47,7 +87,7 @@ priv fn size_of(events: [Event], ask: ai.Ask) -> u64 {
     let known: u64 = 0
     let added: u64 = 0
     for e in events {
-        if e.kind == "summary" { known = 0 }
+        if e.kind == "summary" || e.kind == "fresh" { known = 0 }
         if e.kind == "assistant" { if e.usage is .Some(u) {
             known = u.input + u.output + u.cache_read + u.cache_write
             added = 0
@@ -187,12 +227,13 @@ Keep each section concise. Preserve exact file paths, function names, and error 
 enum Shortened { Done, Failed, Refused }
 
 /// Sums up what comes before `cut` and writes that down. A plugin with the hook `before_shorten` can do that itself, or refuse.
-priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str) -> Shortened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+/// `by_hand` has the words of someone who asked for it, which can be empty.
+priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str, by_hand: Option<str>) -> Shortened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let old = view_of(events)
     let next = view_from(events, cut, "")
     let lines = written(between(events, s.files, View { summary: "", cut: old.cut, sent: old.sent }, cut, next.sent))
     for name in added.shorten {
-        let about = roam.ToShorten { summary: old.summary.clone(), text: std.text.join(lines, "\n\n") }
+        let about = roam.ToShorten { summary: old.summary.clone(), text: std.text.join(lines, "\n\n"), focus: by_hand.clone() ?? "" }
         // One that can't answer now doesn't keep the conversation from going on.
         let said = std.json.decode<roam.Hooked>(ask_plugin(s, name, "before_shorten", std.json.encode(about), Open { call: ai.Block { kind: "" } }) ?? "{}") ?? roam.Hooked {}
         if !said.refuse.is_empty() { return .Refused }
@@ -203,11 +244,13 @@ priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, 
     }
     append(log, Event { kind: "shortening" })?
     let summary = old.summary.clone()
+    let focus = by_hand.clone() ?? ""
+    let how = if focus.is_empty() { SUM_UP.trim().clone() } else { "${SUM_UP.trim()}\n\nAdditional focus: $focus" }
     let usage = ai.Usage {}
     // Two bytes a token is less than any language needs, so a piece fits.
     for piece in pieces(lines, (if model.context_window == 0 { 100_000 } else { model.context_window }) * 2) {
         let before = if summary.is_empty() { "" } else { "[Earlier summary]:\n$summary\n\n" }
-        let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n${SUM_UP.trim()}")] }], level: level.clone(), session: s.conversation() }
+        let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n$how")] }], level: level.clone(), session: s.conversation() }
         let tries: u64 = 0
         loop {
             let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { _ => () })?
@@ -228,7 +271,7 @@ priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, 
                 continue
             }
             let why = if !reply.error.is_empty() { reply.error.clone() } else if reply.stop == "length" { "the summary was cut off" } else { "the model wrote no summary" }
-            append(log, Event { kind: "error", text: "This conversation is too long for the model, and shortening it failed: $why", usage: .Some(usage) })?
+            append(log, if by_hand.is_some() { Event { kind: "kept", text: why, usage: .Some(usage) } } else { Event { kind: "error", text: "This conversation is too long for the model, and shortening it failed: $why", usage: .Some(usage) } })?
             return .Failed
         }
     }
@@ -269,6 +312,40 @@ test "the newest part stays, and a cut never parts a call from its result" {
         let left = messages(short, "/s")
         assert left.len() == 2 && left[1].blocks[0].text == "not seen yet"
     }
+}
+
+test "a fresh start leaves out all before its note, once the step under way is over" {
+    let reply = Event { kind: "assistant", seen: 1, blocks: [ai.Block { kind: "call", id: "a", name: "codemode", input: "{}" }] }
+    let log: Vec<Event> = [
+        Event { kind: "user", text: "first" }
+        reply
+        Event { kind: "user", text: "unread" }
+        Event { kind: "fresh", text: "the note" }
+        Event { kind: "result", call_id: "a", tool: "codemode", text: "ok" }
+    ]
+    provide { std.sys.MemFs } {
+        assert needs_reply(log) && said(messages(log, "/s")) == "user unread,user The conversa," && messages(log, "/s")[1].blocks[0].text.contains("the note")
+        log.push(Event { kind: "assistant", seen: 5, blocks: [ai.text_block("on it")] })
+        log.push(Event { kind: "done" })
+        assert said(messages(log, "/s")) == "user unread,user The conversa,assistant on it," && !needs_reply(log)
+        // One that a person asks for while a reply is under way, which nobody who read the note wrote.
+        let busy: Vec<Event> = [Event { kind: "user", text: "first" }, Event { kind: "fresh", text: "n" }, Event { kind: "assistant", seen: 1, blocks: [ai.text_block("late")] }, Event { kind: "done" }]
+        assert needs_reply(busy) && said(messages(busy, "/s")) == "user The conversa,"
+    }
+}
+
+test "shortening by hand is asked for once, and says nothing of the work" {
+    let log: Vec<Event> = [Event { kind: "user", text: "a" }, Event { kind: "assistant", seen: 1 }, Event { kind: "done" }, Event { kind: "shorten", text: "the till" }]
+    assert asked_to_shorten(log) == .Some(3) && !unfinished(log) && !needs_reply(log) && has_more(log, 1)
+    log.push(Event { kind: "shortening" })
+    assert asked_to_shorten(log) == .Some(3) && cut_off(log).is_none()
+    log.push(Event { kind: "summary", text: "S", seen: 3 })
+    assert asked_to_shorten(log).is_none() && !has_more(log, 1) && !unfinished(log)
+    // What comes next isn't cut off work, but shortening in the middle of a turn can be.
+    log.push(Event { kind: "user", text: "b" })
+    assert cut_off(log).is_none()
+    log.push(Event { kind: "shortening" })
+    assert cut_off(log) == .Some(0)
 }
 
 test "what is summed up is split where it is too long, and nothing is lost" {

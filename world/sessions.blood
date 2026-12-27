@@ -50,6 +50,26 @@ fn reached(root: str, by: roam.Who) -> host.Reached needs { World, std.sys.Fs } 
     out
 }
 
+/// Every chat that someone can see, with where it is, as far as they see that.
+fn chats_for(by: roam.Who) -> Vec<host.ChatSeen> needs { World } fails { No } {
+    look({ t =>
+        let names: std.Map<str, str> = std.Map.new()
+        let out: Vec<host.ChatSeen> = []
+        for one in t.of_kind(SESSION) {
+            let role = t.role_of(by, one.id)
+            if role == "none" { continue }
+            if !names.contains(one.at) {
+                let around: Vec<str> = []
+                for at in t.path(one.at) { if at != ROOT && t.role_of(by, at) != "none" { if t.get(at) is .Some(p) { around.push(p.name.clone()) } } }
+                around.reverse()
+                names.insert(one.at.clone(), std.text.join(around, " / "))
+            }
+            out.push(host.ChatSeen { id: one.id.clone(), title: one.name.clone(), place: names.lookup(one.at) ?? "", role, archived: one.archived > 0 })
+        }
+        out
+    })?
+}
+
 /// A conversation that something is about to happen in, which can't be when it was put away.
 fn awake(root: str, id: str) -> host.Conversation needs { World, std.sys.Fs } fails { No, host.Refused } {
     let c = host.known(root, id)?

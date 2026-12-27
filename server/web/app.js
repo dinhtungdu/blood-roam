@@ -17,6 +17,8 @@ const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
 let projects = null // the ones the person sees, so that an address of one is known as such
 let archived = []
+// One in the archive can still be read, as from a message that was found.
+const chatOf = (id) => sessions.find((s) => s.id === id) ?? archived.find((s) => s.id === id)
 let current = null // the session on screen, with the log of one of its conversations as far as it has been read
 const beside = new Map() // the same for other conversations that a part shows next to it, by their ids
 let signIn = { step: "", url: "", problem: "" }
@@ -114,7 +116,7 @@ function publicPart(s) {
   // Another conversation than the first can work elsewhere. What is new in a session is what its first one said.
   const own = s.others.find((c) => c.id === s.conversation)
   const work = own?.cwd ? own : s
-  return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read }
+  return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read, archived: s.archived }
 }
 const opened = (known, conversation) => ({ ...known, conversation, upTo: 0, next: 1, items: [], waiting: [], given: 0, back: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false })
 // The page's data of a conversation. One beside the one on screen has its id in front of each name.
@@ -172,6 +174,7 @@ function take(s, e, changed) {
     const text = e.text ?? ""
     const said = { kind: "user", text, by: e.by ?? NOBODY, files: e.files ?? [], mentions: e.mentions ?? [], failed: e.by?.kind === "subagent" && text.startsWith("It failed") }
     // Its turn came, so it stands at the end of what was done meanwhile.
+    s.shortens = false
     if (e.kind === "user" && e.seen) without(s, String(e.seen))
     // What a person says to an agent at work waits below all that goes on, until it is read.
     if (e.kind === "queued" || (s.busy && e.by?.kind === "person")) {
@@ -213,11 +216,24 @@ function take(s, e, changed) {
   } else if (e.kind === "model") {
     s.model = e.model
     s.level = e.text
+  } else if (e.kind === "fresh") {
+    add({ kind: "fresh", text: e.text, by: e.by ?? NOBODY })
+    s.busy = true
+    s.shortens = false
+  } else if (e.kind === "shorten") {
+    // Someone asked for it. While the agent rests this is all it does.
+    s.shortens = !s.busy
+    s.busy = true
+  } else if (e.kind === "kept") {
+    dropPieces()
+    add({ kind: "note", text: `Not shortened: ${e.text}` })
+    if (s.shortens) s.busy = s.shortens = false
   } else if (e.kind === "shortening") {
     add({ kind: "note", text: "Shortening the conversation for the model…", live: true })
   } else if (e.kind === "summary") {
     dropPieces()
     add({ kind: "summary", text: e.text })
+    if (s.shortens) s.busy = s.shortens = false
   } else if (e.kind === "retry" || e.kind === "resumed") {
     dropPieces()
     s.busy = true
@@ -328,7 +344,7 @@ function placeNow() {
   const named = (sign) => (rest[0] === sign ? (rest[1] ?? "") : "")
   // "SESSION" is its first conversation, and "SESSION.2" another one.
   const [id, number = "1"] = at.split(".")
-  const known = sessions.find((s) => s.id === id)
+  const known = chatOf(id)
   const kind = !at ? (view && "view") : at === "roam" ? "roam" : projects?.some((p) => p.id === at) ? "project" : known && (number === "1" || known.others.some((c) => c.id === at)) ? "session" : ""
   return { kind, ...(kind ? { at, thing: named("t"), message: named("m"), view, what: what.join("/") } : { at: "", thing: "", message: "", view: "", what: "" }) }
 }
@@ -355,7 +371,7 @@ let wanted = "" // the message that the address names, until it was shown
 function show() {
   const place = placeNow()
   const [id, number = "1"] = place.at.split(".")
-  const known = place.kind === "session" ? sessions.find((s) => s.id === id) : null
+  const known = place.kind === "session" ? chatOf(id) : null
   const conversation = known ? `${id}.${number}` : undefined
   if (current?.conversation !== conversation) {
     page.forget("item/")
@@ -389,7 +405,7 @@ function showBeside() {
     page.forget(`${id}|`)
   }
   for (const id of shown) {
-    const known = sessions.find((s) => s.id === id.split(".")[0] && s.others.some((c) => c.id === id))
+    const known = [chatOf(id.split(".")[0])].find((s) => s?.others.some((c) => c.id === id))
     if (!known) continue
     const s = beside.get(id)
     if (s) Object.assign(s, known)
@@ -402,9 +418,13 @@ function showBeside() {
 let shownHash = ""
 // The page scrolls to the message that the address names, once the log is read that far.
 function reveal() {
-  const item = wanted && current?.items.find((i) => i.id === wanted)
+  // Several items can be of one event. What was said counts, and not a step on the way to it.
+  const all = wanted ? (current?.items.filter((i) => i.id === wanted) ?? []) : []
+  const item = all.find((i) => i.kind !== "thinking" && i.kind !== "tool") ?? all[0]
   if (!item) return
   wanted = ""
+  // One far up, or among the steps of a run, isn't drawn yet.
+  page.tell("chat/chat", { name: "reveal", value: item.key })
   page.reveal(item.key)
 }
 

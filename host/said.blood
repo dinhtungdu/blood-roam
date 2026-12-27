@@ -1,0 +1,157 @@
+/// What was said in a conversation, for plugins that search in it, read it again or add up what it cost. They get this and not the log, whose format is Roam's own.
+namespace host
+
+/// How long the log of a conversation is. It only grows, so whoever keeps what they read up to a length knows what is new.
+@derive(std.Json, roam.Shape)
+pub struct LogSize { pub conversation: str, pub bytes: u64 }
+
+/// One message. `id` is the number that an address names it with. `kind` is user (from anyone but this agent), reply, summary (which stands for all before the message `cut`),
+/// or fresh, the note of a fresh start. `calls` are the tools that a reply called, and `files` the attached ones.
+/// With `ToRead.steps` there is also what else each request to the model had and did: prompt (the instructions, with the tools in `data`, each time they changed), result (of a tool, with its name in `calls`), and error.
+/// A reply then has its `model`, and what it `used`, as a summary has.
+@derive(std.Json, roam.Shape)
+pub struct Spoken {
+    pub id: u64
+    pub kind: str
+    pub at: i64 = 0
+    pub by: roam.Who = roam.Who {}
+    pub text: str = ""
+    pub calls: Vec<str> = []
+    pub files: Vec<str> = []
+    pub cut: u64 = 0
+    pub model: str = ""
+    pub used: Used = Used {}
+    pub data: std.json.Value = std.json.Value.Null
+}
+
+/// Which messages: from the one with the number `from` on, `most` at a time. With `steps` also what the model got and did besides.
+@derive(std.Json, roam.Shape)
+pub struct ToRead { pub conversation: str, pub from: u64 = 0, pub most: u64 = 1000, pub steps: bool = false }
+
+/// `next` is where to go on, and `end` says that nothing more is there now. `gone` are all the messages that were taken back, whenever that was.
+/// The agent still has what was said from `begins` on, 0 when nothing was left out yet. What stands before `own` was copied from the conversation that started this one.
+@derive(std.Json, roam.Shape)
+pub struct Heard { pub messages: Vec<Spoken> = [], pub gone: Vec<u64> = [], pub next: u64 = 0, pub end: bool = true, pub begins: u64 = 0, pub own: u64 = 0 }
+
+/// The logs of all conversations there are, also of those in the archive.
+pub fn logs_in(root: str) -> Vec<LogSize> needs { std.sys.Fs } {
+    let out: Vec<LogSize> = []
+    for d in std.sys.Fs.list("$root/sessions") ?? [] { for n in std.sys.Fs.list("$root/sessions/${d.name}") ?? [] {
+        let id = "${d.name}.${n.name}"
+        if !is_id(id) { continue }
+        // One without its details is still being made.
+        if !(std.sys.Fs.exists("${conversation_dir(root, id)}/conversation.json") ?? false) { continue }
+        if (try std.sys.Fs.stat("${conversation_dir(root, id)}/log.jsonl")).ok() is .Some(s) { out.push(LogSize { conversation: id, bytes: s.len }) }
+    } }
+    out
+}
+
+/// What most of a log is made of, and says nothing here: the pieces of replies and of outputs.
+priv fn is_piece(line: str) -> bool { line.starts_with("{\"kind\":\"delta\"") || line.starts_with("{\"kind\":\"thinking\"") || line.starts_with("{\"kind\":\"output\"") }
+
+/// The lines of a log by their numbers, without its pieces. Only a last line can be cut short, and is left out.
+priv fn whole_lines(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } {
+    let out: Vec<Line> = []
+    let text = std.sys.Fs.read_text("${conversation_dir(root, id)}/log.jsonl") ?? ""
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.text.find_byte_in(text, from, text.len(), '\n')
+        if end == text.len() { break }
+        let line = text[from..end]
+        if is_piece(line) { out.push(Line { kind: "piece" }) } else { out.push(std.json.decode<Line>(line) ?? Line { kind: "piece" }) }
+        from = end + 1
+    }
+    out
+}
+
+pub fn heard_in(root: str, r: ToRead) -> Heard needs { std.sys.Fs } fails { Refused } {
+    let c = known(root, r.conversation)?
+    let all = whole_lines(root, c.id)
+    let out = Heard { next: all.len() }
+    let signs: Vec<Sign> = []
+    for l in all { signs.push(Sign { kind: l.kind.clone(), seen: l.seen, by: l.by.clone().map({ move w => w.kind }) ?? "" }) }
+    out.gone = queue_of(signs).gone
+    let hidden: std.Map<u64, bool> = std.Map.new()
+    for n in out.gone { hidden.insert(n, true) }
+    let i: u64 = 0
+    for l in all {
+        let id = i
+        i += 1
+        if l.kind == "summary" { out.begins = l.seen }
+        if l.kind == "fresh" { out.begins = id }
+        // What was copied is older than the conversation.
+        if c.forked && l.kind != "piece" && (l.at ?? c.created) < c.created { out.own = i }
+        if id < r.from || !out.end || hidden.contains(id) { continue }
+        if out.messages.len() >= r.most {
+            out.end = false
+            out.next = id
+            continue
+        }
+        let one = Spoken { id, kind: "user", at: l.at ?? 0, by: l.by.clone() ?? roam.Who {}, text: l.text.clone(), files: l.files.clone() }
+        match l.kind {
+            "user" => ()
+            "entry" => if l.text.is_empty() { continue }
+            "fresh" => one.kind = "fresh"
+            "summary" => {
+                one.kind = "summary"
+                one.cut = l.seen
+            }
+            "assistant" => {
+                one.kind = "reply"
+                let texts: Vec<str> = []
+                for b in l.blocks {
+                    if b.kind == "text" && !b.text.trim().is_empty() { texts.push(b.text.clone()) }
+                    if b.kind == "call" { one.calls.push(b.name.clone()) }
+                }
+                one.text = std.text.join(texts, "\n\n")
+                if one.text.is_empty() && one.calls.is_empty() && !r.steps { continue }
+            }
+            "error" => {
+                if !r.steps { continue }
+                one.kind = "error"
+            }
+            "prompt" => {
+                if !r.steps { continue }
+                one.kind = "prompt"
+                let told = std.json.decode<Told>(std.sys.Fs.read_text(told_path(conversation_dir(root, c.id), l.seen)) ?? "") ?? Told {}
+                one.text = told.text.clone()
+                one.data = roam.json(told.tools)
+            }
+            "result" => {
+                if !r.steps || !l.of.is_empty() { continue }
+                one.kind = "result"
+                one.calls = [l.tool.clone()].to_vec()
+            }
+            _ => continue
+        }
+        if r.steps {
+            one.used = l.usage.clone() ?? Used {}
+            if l.kind == "assistant" { one.model = "${l.provider}/${l.model}" }
+        }
+        out.messages.push(one)
+    }
+    out
+}
+
+test "what was said is read in parts, without what was taken back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let me = roam.Who { kind: "person", id: "5", name: "Kim" }
+        let c = begin_in("/r", Begin { text: "one", cwd: "/", from: me.clone() }, "")?
+        for l in [
+            Line { kind: "asking", seen: 2 }
+            Line { kind: "delta", text: "hi" }
+            Line { kind: "assistant", seen: 2, blocks: [Block { kind: "thinking", text: "hm" }, Block { kind: "text", text: "hi" }, Block { kind: "call", name: "bash", input: "{}" }] }
+            Line { kind: "user", text: "two", by: .Some(me.clone()) }
+            Line { kind: "taken", seen: 5 }
+            Line { kind: "summary", text: "S", seen: 4 }
+            Line { kind: "user", text: "three", by: .Some(me.clone()) }
+        ] { log_line("/r", c.id, l.clone())? }
+        let got = heard_in("/r", ToRead { conversation: c.id.clone() })?
+        assert got.messages.len() == 4 && got.end && got.next == 9 && got.begins == 4 && got.gone.len() == 1 && got.gone[0] == 5
+        assert got.messages[1].text == "hi" && got.messages[1].id == 4 && got.messages[1].calls.len() == 1 && got.messages[3].text == "three" && got.messages[0].by.name == "Kim"
+        let first = heard_in("/r", ToRead { conversation: c.id.clone(), most: 2 })?
+        assert first.messages.len() == 2 && !first.end && first.next == 6 && heard_in("/r", ToRead { conversation: c.id.clone(), from: first.next })?.messages.len() == 2
+        assert logs_in("/r").len() == 1 && logs_in("/r")[0].conversation == c.id && logs_in("/r")[0].bytes > 100
+    }
+}

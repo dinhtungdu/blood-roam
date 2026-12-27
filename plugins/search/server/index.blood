@@ -1,0 +1,161 @@
+/// The index: what was said in all conversations, in `tables.db`. The logs are the truth and this is made from them, so it can always be made anew.
+///
+/// `read` says how far each log was read, in the same step as what was read there. So after a crash it goes on from there, and nothing is in it twice.
+/// Before each search the logs that grew are read, which makes what was just said found at once.
+/// The number of a message in the index is its time, so the newest come first without sorting. SQLite in Blood can't rank matches yet.
+namespace search.server
+
+const FILE: str = "tables.db"
+
+priv fn tables() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "messages", up: "CREATE TABLE messages(id INTEGER PRIMARY KEY, session TEXT NOT NULL, conversation TEXT NOT NULL, entry INTEGER NOT NULL, role TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL)" }
+        sql.Migration { version: 2, name: "places", up: "CREATE UNIQUE INDEX places ON messages(conversation, entry)" }
+        sql.Migration { version: 3, name: "read", up: "CREATE TABLE read(conversation TEXT PRIMARY KEY, through INTEGER NOT NULL, bytes INTEGER NOT NULL)" }
+        sql.Migration { version: 4, name: "found", up: "CREATE VIRTUAL TABLE found USING fts5(words, marks, content='', contentless_delete=1)" }
+    ])?
+}
+
+/// How far a log was read: up to the event `through`, when it was `bytes` long.
+@derive(sql.Row)
+struct Cursor { conversation: str, through: i64, bytes: i64 }
+
+@derive(sql.Row)
+struct Row { id: i64, conversation: str, entry: i64, role: str, who: str, text: str }
+
+/// How many times a millisecond has room for in the numbers.
+const SAME: i64 = 1000
+
+priv fn drop_one(mut tx: sql.Tx, conversation: str, entry: i64) needs { sql.Db } fails { sql.Error } {
+    let id = tx.query_opt<IdRow>(sql"SELECT id FROM messages WHERE conversation = $conversation AND entry = $entry")? ?? return
+    let _ = tx.exec(sql"DELETE FROM found WHERE rowid = ${id.id}")?
+    let _ = tx.exec(sql"DELETE FROM messages WHERE id = ${id.id}")?
+}
+
+@derive(sql.Row)
+struct IdRow { id: i64 }
+
+/// Takes a conversation out of the index.
+priv fn forget(conversation: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        for one in tx.query_as<IdRow>(sql"SELECT id FROM messages WHERE conversation = $conversation")? { let _ = tx.exec(sql"DELETE FROM found WHERE rowid = ${one.id}")? }
+        let _ = tx.exec(sql"DELETE FROM messages WHERE conversation = $conversation")?
+        let _ = tx.exec(sql"DELETE FROM read WHERE conversation = $conversation")?
+    })?
+}
+
+/// Whether a message is looked for: what people, agents and plugins said, and no summaries.
+priv fn counts(m: host.Spoken) -> bool { m.kind != "summary" && !m.text.trim().is_empty() }
+
+/// Puts in what a part of a log says, up to `h.next`. Answers whether that changed what can be found.
+priv fn keep(l: Letters, conversation: str, h: host.Heard, from: i64, bytes: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed = false
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        for n in h.gone { if n.to_i64() < from {
+            drop_one(mut tx, conversation, n.to_i64())?
+            changed = true
+        } }
+        let session = host.session_of(conversation)
+        for m in h.messages {
+            if !counts(m) || m.id < h.own { continue }
+            let first = m.at * SAME
+            let last = tx.scalar<i64>(sql"SELECT coalesce(max(id), $first - 1) FROM messages WHERE id >= $first AND id < ${first + SAME}")?
+            let id = last + 1
+            let entry = m.id.to_i64()
+            let role = if m.kind == "reply" { "agent" } else { m.by.kind.clone() }
+            let who = if m.kind == "reply" { "" } else { m.by.name.clone() }
+            let (words, marks) = kept_words(l, m.text)
+            let _ = tx.exec(sql"INSERT INTO messages(id, session, conversation, entry, role, who, text) VALUES($id, $session, $conversation, $entry, $role, $who, ${m.text})")?
+            let _ = tx.exec(sql"INSERT INTO found(rowid, words, marks) VALUES($id, $words, $marks)")?
+            changed = true
+        }
+        let _ = tx.exec(sql"INSERT OR REPLACE INTO read(conversation, through, bytes) VALUES($conversation, ${h.next.to_i64()}, ${bytes.to_i64()})")?
+    })?
+    changed
+}
+
+/// Reads the logs that grew since the last time, and drops what is gone. `sizes` is how long each was then. It is empty after a start, and then the index says it.
+/// A log that says nothing new is only remembered in `sizes`, because each change of the file has open pages ask again.
+priv fn read_new(l: Letters, mut sizes: std.Map<str, u64>, all: [host.LogSize]) needs { sql.Db, host.Reach } fails { sql.Error, host.Refused } {
+    let through: std.Map<str, i64> = std.Map.new()
+    let first = sizes.is_empty()
+    for c in sql"SELECT conversation, through, bytes FROM read".query_as<Cursor>()? {
+        through.insert(c.conversation.clone(), c.through)
+        if first { sizes.insert(c.conversation.clone(), c.bytes.to_u64()) }
+    }
+    let there: std.Map<str, bool> = std.Map.new()
+    for one in all {
+        there.insert(one.conversation.clone(), true)
+        let from = through.lookup(one.conversation) ?? 0
+        let known = sizes.lookup(one.conversation) ?? 0
+        if known == one.bytes && through.contains(one.conversation) { continue }
+        if one.bytes < known {
+            // It isn't the log that was read.
+            forget(one.conversation)?
+            from = 0
+        }
+        loop {
+            // One that goes away meanwhile is dropped the next time.
+            let h = host.said(host.ToRead { conversation: one.conversation.clone(), from: from.to_u64() }) catch { host.Refused { .. } => break }
+            let news = h.next.to_i64() < from || !through.contains(one.conversation)
+            for m in h.messages { if counts(m) { news = true } }
+            for n in h.gone { if n.to_i64() < from { news = news || sql"SELECT count(*) FROM messages WHERE conversation = ${one.conversation} AND entry = ${n.to_i64()}".scalar<i64>()? > 0 } }
+            if news { let _ = keep(l, one.conversation, h, from, if h.end { one.bytes } else { 0 })? }
+            from = h.next.to_i64()
+            if h.end { break }
+        }
+        sizes.insert(one.conversation.clone(), one.bytes)
+    }
+    for id in through.keys() { if !there.contains(id) {
+        forget(id)?
+        let _ = sizes.remove(id)
+    } }
+}
+
+/// Runs what needs the tables. An index that can't be read is thrown away and made anew.
+priv fn with_index(l: Letters, mut sizes: std.Map<str, u64>, all: [host.LogSize]) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, host.Reach } fails { sql.Error, host.Refused, std.sys.IoError } {
+    // One that was deleted while this runs begins anew, too.
+    if !std.sys.Fs.exists(FILE)? { sizes.clear() }
+    let broken = try {
+        provide { sql.sqlite.Open(FILE, trusted: true) } {
+            tables()?
+            read_new(l, mut sizes, all)?
+        }
+        ""
+    } catch {
+        host.Refused { message } => fail host.Refused { message }
+        sql.Error.Busy => fail sql.Error.Busy
+        sql.Error.Timeout => fail sql.Error.Timeout
+        e => "$e"
+    }
+    if broken.is_empty() { return }
+    std.sys.Stdio.eprintln("the index can't be read ($broken), so it is made anew")
+    for end in ["-wal", "-shm", "-journal", ""] { if std.sys.Fs.exists("$FILE$end")? { std.sys.Fs.remove("$FILE$end")? } }
+    sizes.clear()
+    provide { sql.sqlite.Open(FILE, trusted: true) } {
+        tables()?
+        read_new(l, mut sizes, all)?
+    }
+}
+
+/// The newest messages that fit, at most `most`, in the sessions `within`, a JSON list, or in one conversation before a message.
+priv fn matching(plain: str, marks: str, within: str, conversation: str, before: i64, most: i64) -> Vec<Row> needs { sql.Db } fails { sql.Error } {
+    if !conversation.is_empty() {
+        if marks.is_empty() { return sql"SELECT id, conversation, entry, role, who, text FROM messages WHERE id IN (SELECT rowid FROM found WHERE words MATCH $plain) AND conversation = $conversation AND entry < $before ORDER BY id DESC LIMIT $most".query_as<Row>()? }
+        return sql"SELECT id, conversation, entry, role, who, text FROM messages WHERE id IN (SELECT rowid FROM found WHERE words MATCH $plain AND marks MATCH $marks) AND conversation = $conversation AND entry < $before ORDER BY id DESC LIMIT $most".query_as<Row>()?
+    }
+    if marks.is_empty() { return sql"SELECT id, conversation, entry, role, who, text FROM messages WHERE id IN (SELECT rowid FROM found WHERE words MATCH $plain) AND session IN (SELECT value FROM json_each($within)) ORDER BY id DESC LIMIT $most".query_as<Row>()? }
+    sql"SELECT id, conversation, entry, role, who, text FROM messages WHERE id IN (SELECT rowid FROM found WHERE words MATCH $plain AND marks MATCH $marks) AND session IN (SELECT value FROM json_each($within)) ORDER BY id DESC LIMIT $most".query_as<Row>()?
+}
+
+/// The same for what someone asked for. Words with marks find those with the same marks first, and then what is written without them or with others.
+fn find_rows(asked: [Term], within: str, conversation: str, before: i64, most: i64) -> Vec<Row> needs { sql.Db } fails { sql.Error } {
+    if asked.is_empty() { return [] }
+    let (plain, marks) = matches_of(asked)
+    let out = matching(plain, marks, within, conversation, before, most)?
+    if marks.is_empty() || out.len().to_i64() >= most { return out }
+    let known: std.Map<i64, bool> = std.Map.new()
+    for r in out { known.insert(r.id, true) }
+    for r in matching(plain, "", within, conversation, before, most)? { if !known.contains(r.id) && out.len().to_i64() < most { out.push(r.clone()) } }
+    out
+}

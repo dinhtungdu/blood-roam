@@ -140,6 +140,9 @@ struct Line {
     @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
     @std.Json(omit_empty: true) pub waits: Option<roam.Wait> = Option.None
     @std.Json(omit_empty: true) pub tool: str = ""
+    @std.Json(omit_empty: true) pub of: str = ""
+    @std.Json(omit_empty: true) pub provider: str = ""
+    @std.Json(omit_empty: true) pub usage: Option<Used> = Option.None
     @std.Json(omit_empty: true) pub wake: str = ""
     pub failed: bool = false
     pub seen: u64 = 0
@@ -321,7 +324,7 @@ pub fn doing_in(root: str, id: str) -> str needs { std.sys.Fs } {
         i -= 1
         let l = std.json.decode<Line>(lines[i]) ?? continue
         match l.kind {
-            "user" | "queued" => return ""
+            "user" | "queued" | "fresh" => return ""
             "entry" => if !l.text.is_empty() { return "" }
             "error" => return roam.words_of(l.text)
             "waiting" => if l.waits is .Some(w) { if w.person { return roam.words_of("Waiting ${l.text}") } }
@@ -452,6 +455,9 @@ priv fn fill(root: str, move c: Conversation, b: Begin) -> Conversation needs { 
     std.sys.Fs.make_dir_all(dir)?
     let said = if b.fork { before_turn(std.sys.Fs.read_text("${conversation_dir(root, b.parent)}/log.jsonl") ?? "") } else { "" }
     if said.is_empty() { log_line(root, c.id, Line { kind: "start", version: .Some(LOG_VERSION) })? } else {
+        // What its model was told until then.
+        let from = conversation_dir(root, b.parent)
+        for f in std.sys.Fs.list(from)? { if f.name.starts_with("prompt-") { std.sys.Fs.write_atomic("$dir/${f.name}", std.sys.Fs.read("$from/${f.name}")?.view_of())? } }
         std.sys.write_text("$dir/log.jsonl", said)?
         // What was answered there needs no answer here.
         let turn = how_in(root, c.id).turn
@@ -552,7 +558,7 @@ pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
     let out = ConversationNow { conversation: conversation_id(id), session: session_of(id), how: "new" }
     for l in log_of(root, id) {
         match l.kind {
-            "start" | "model" | "signal" | "gone" | "taken" => ()
+            "start" | "model" | "signal" | "gone" | "taken" | "prompt" | "shorten" | "shortening" | "summary" | "kept" => ()
             "entry" => if !l.text.is_empty() { out.how = "working" }
             "done" => {
                 out.how = "done"
@@ -571,7 +577,7 @@ pub fn how_in(root: str, id: str) -> ConversationNow needs { std.sys.Fs } {
                 out.how = "working"
                 out.text = said_in(l)
             }
-            "user" => {
+            "user" | "fresh" => {
                 out.how = "working"
                 out.result = std.json.Value.Null
             }

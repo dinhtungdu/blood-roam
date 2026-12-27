@@ -35,6 +35,9 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 
+- [ ] A server with 1,000 chats uses about a third of a core while nobody does anything, because it looks at all their files ten times a second. It is `Watch` in `server/main.blood`
+- [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
+
 ## Later: an iPhone app
 
 The browser comes first. The app comes after it, for what a page in the browser can't do well. It should be a small native app around the same page, so screens still reload from the server and nothing is written twice.

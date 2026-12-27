@@ -53,6 +53,20 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
         "conversation" => std.json.encode(host.known(root, given<str>(c)?)?)
         "conversation-now" => std.json.encode(host.how_in(root, host.known(root, given<str>(c)?)?.id))
         "seen" => std.json.encode(reached(root, given<host.ToWho>(c)?.by)?)
+        "chats" => std.json.encode(chats_for(given<host.ToWho>(c)?.by)?)
+        "logs" => std.json.encode(host.logs_in(root))
+        "said" => std.json.encode(host.heard_in(root, given<host.ToRead>(c)?)?)
+        "fresh" => {
+            let f = given<host.Fresh>(c)?
+            host.fresh_in(root, awake(root, f.conversation)?.id, f.text, f.by)?
+            "null"
+        }
+        "shorten" => {
+            let f = given<host.Shorten>(c)?
+            host.shorten_in(root, awake(root, f.conversation)?.id, f.text, f.by)?
+            "null"
+        }
+        "spent" => std.json.encode(host.spent_in(root, session(root, given<str>(c)?)?.id))
         "choice" => {
             let (model, level) = host.choice_in(root, host.known(root, given<str>(c)?)?.id)
             std.json.encode(host.Choice { model: model.clone(), level: level.clone() })

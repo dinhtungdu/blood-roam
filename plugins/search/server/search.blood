@@ -1,0 +1,155 @@
+/// Finds what was said in the chats that someone can see. Who may see a chat, what it is called and where it is, is asked anew for each search and never kept,
+/// so a chat that was moved, shared or put away is found as it is now.
+namespace search.server
+
+@derive(std.Json, roam.Shape)
+struct Find {
+    /// Words that all have to be in one message. "Quoted words" stand next to each other, and word* is how a word begins. Small and capital letters and marks don't matter.
+    pub text: str
+    /// Only in this chat, by its id.
+    pub chat: str = ""
+    /// At most this many, from 1 to 100.
+    pub limit: i64 = 20
+    /// Whether the last word may still go on, because someone is typing it.
+    pub typing: bool = false
+}
+
+/// A message that fits. `who` wrote it, and is empty for the agent of the chat. `text` is a piece of it, and `marks` are the places in there where what was found begins and ends.
+@derive(std.Json, roam.Shape)
+struct Hit {
+    /// The chat, and the conversation in it: of the main agent or of a subagent, whose name is in `subagent`.
+    pub chat: str
+    pub conversation: str
+    /// The number of the message. Its address is #CONVERSATION/m/MESSAGE.
+    pub message: str
+    pub title: str
+    pub subagent: str = ""
+    /// The projects the chat is in.
+    pub place: str = ""
+    pub archived: bool = false
+    /// person, agent, subagent, conversation or plugin.
+    pub from: str
+    pub who: str = ""
+    pub at: i64 = 0
+    pub text: str
+    pub marks: Vec<u64> = []
+}
+
+/// The newest first. `more` says that others fit too, and `partial` that some chats aren't read yet, as after an update.
+/// The page doesn't ask again while someone looks at what was found, so that nothing moves.
+@derive(std.Json, roam.Shape)
+struct Found { pub text: str, pub hits: Vec<Hit> = [], pub more: bool = false, pub partial: bool = false, pub final: bool = true }
+
+/// For the plugin that gives an agent its own earlier messages: one conversation, before the message `before`.
+@derive(std.Json, roam.Shape)
+struct InOne { pub conversation: str, pub text: str, pub before: u64, pub limit: i64 = 10 }
+
+@derive(std.Json, roam.Shape)
+struct Line { pub message: u64, pub from: str, pub who: str = "", pub at: i64 = 0, pub text: str }
+
+@derive(std.Json, roam.Shape)
+struct Lines { pub lines: Vec<Line> = [], pub more: bool = false, pub partial: bool = false }
+
+const MOST: i64 = 100
+const LONGEST_ASKED: u64 = 500
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") } }
+
+/// Brings the index up to date. While another call does that this waits a moment, and answers false when it takes longer, as when all of it is read for the first time.
+fn catch_up(l: Letters, sizes: std.sync.Mutex<std.Map<str, u64>>, patient: bool) -> bool needs { host.Reach, std.sys.Stdio } fails { host.Refused } {
+    let tries: u64 = 0
+    while sizes.is_locked() && !patient {
+        if tries == 20 { return false }
+        tries += 1
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    try { sizes.with({ mut known => with_index(l, mut known, host.logs()?)? }) } catch {
+        host.Refused { message } => fail no(message)
+        std.sys.IoError { kind, path } => fail no("the index: $kind: $path")
+        e => fail no("the index: $e")
+    }
+    true
+}
+
+fn most_of(limit: i64) -> i64 { if limit < 1 { 1 } else if limit > MOST { MOST } else { limit } }
+
+fn rows(asked: [Term], within: str, conversation: str, before: i64, most: i64) -> Vec<Row> needs { std.sys.Clock, std.sys.Fs } fails { host.Refused } {
+    try { provide { sql.sqlite.Open(FILE, trusted: true) } { find_rows(asked, within, conversation, before, most)? } } catch { e => fail no("the index: $e") }
+}
+
+fn title_of(conversation: str) -> str needs { host.Reach } { try { host.conversation(conversation)?.title.clone() } catch { host.Refused { .. } => "Subagent" } }
+
+fn find(l: Letters, c: host.Call, f: Find, partial: bool) -> Found needs { host.Reach } fails { host.Refused } {
+    let out = Found { text: f.text.clone(), partial }
+    if f.text.len() > LONGEST_ASKED { fail no("That is too long to look for.") }
+    let asked = terms(l, f.text, f.typing)
+    if asked.is_empty() { return out }
+    let chats: std.Map<str, host.ChatSeen> = std.Map.new()
+    let ids: Vec<str> = []
+    for one in host.chats_of(c)? { if f.chat.is_empty() || one.id == host.session_of(f.chat) {
+        ids.push(one.id.clone())
+        chats.insert(one.id.clone(), one.clone())
+    } }
+    if ids.is_empty() { return if f.chat.is_empty() { out } else { fail no("There is no such chat, or you can't see it.") } }
+    let most = most_of(f.limit)
+    let got = rows(asked, std.json.encode(ids), "", 0, most + 1)?
+    out.more = got.len().to_i64() > most
+    for r in got {
+        if out.hits.len().to_i64() == most { break }
+        let chat = chats.lookup(host.session_of(r.conversation)) ?? continue
+        let e = excerpt(l, r.text, asked)
+        let subagent = if r.conversation.ends_with(".1") { "" } else { title_of(r.conversation) }
+        out.hits.push(Hit { chat: chat.id.clone(), conversation: r.conversation.clone(), message: "${r.entry}", title: chat.title.clone(), subagent, place: chat.place.clone(), archived: chat.archived, from: r.role.clone(), who: r.who.clone(), at: r.id / SAME, text: e.text.clone(), marks: e.marks.clone() })
+    }
+    out
+}
+
+fn in_one(l: Letters, o: InOne, partial: bool) -> Lines needs { host.Reach } fails { host.Refused } {
+    let out = Lines { partial }
+    let asked = terms(l, o.text, false)
+    let most = most_of(o.limit)
+    for r in rows(asked, "", host.conversation_id(o.conversation), o.before.to_i64(), most + 1)? {
+        if out.lines.len().to_i64() == most { out.more = true } else { out.lines.push(Line { message: r.entry.to_u64(), from: r.role.clone(), who: r.who.clone(), at: r.id / SAME, text: excerpt(l, r.text, asked).text }) }
+    }
+    out
+}
+
+fn no_sizes() -> std.sync.Mutex<std.Map<str, u64>> { std.sync.Mutex.new(std.Map.new<str, u64>()) }
+
+layer Search: host.Plugin needs { host.Reach, std.sys.Stdio } {
+    let known: Letters = letters()
+    let sizes: std.sync.Mutex<std.Map<str, u64>> = no_sizes()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        let whole = catch_up(known, sizes, false)?
+        match c.method {
+            "find" => std.json.encode(find(known, c, args<Find>(c)?, !whole)?)
+            _ => std.json.encode(in_one(known, args<InOne>(c)?, !whole)?)
+        }
+    }
+
+    /// Reads all chats when there is no index yet, and what was said since. A search does that too, so this only keeps it short.
+    fn work() -> Option<i64> {
+        catch_up(known, sizes, true) catch { host.Refused { message } => {
+            std.sys.Stdio.eprintln(message)
+            false
+        } }
+        .Some(60_000)
+    }
+
+    fn step(_s: host.Step) fails { host.Refused } { let _ = catch_up(known, sizes, true)? }
+}
+
+fn about() -> roam.About {
+    roam.About { version: 1, tools: "Search what was said in the chats you can see, by people and agents.", steps: ["roam/session"], methods: [
+        roam.Method { name: "find", takes: roam.shape<Find>(), answers: roam.shape<Found>(), people: "viewer", agents: "viewer", safe: true, tool: "Search what was said in all chats you can see, also in the archive, the newest first. Your own chat is always one of them, and others are when a person gave you a role there. For the whole text of a message in another chat, open its address." }
+        // Whoever asks says whose messages may be read.
+        roam.Method { name: "in-one", takes: roam.shape<InOne>(), answers: roam.shape<Lines>() }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Search } { host.serve()? } }? }
+}

@@ -1,0 +1,241 @@
+/// How full a chat's context is and what it cost: in the line under the message box, and in a sheet with what fills it, the cache and the cost of each agent.
+/// The sheet also has the way to shorten the chat and to start it afresh, which `/compact` and `/handoff` in the message box and two commands do too.
+namespace context.page
+
+/// `step` is empty, shorten or afresh.
+@derive(std.Json)
+struct Sheet { pub open: bool = false, pub step: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Which { pub conversation: str, pub seen: u64 }
+
+@derive(std.Json)
+struct Used { pub input: u64 = 0, pub output: u64 = 0, pub cache_read: u64 = 0, pub cache_write: u64 = 0, pub cost: f64 = 0.0 }
+
+@derive(std.Json)
+struct Fill { pub of: str, pub tokens: u64 }
+
+@derive(std.Json)
+struct Agent { pub conversation: str, pub name: str = "", pub cost: f64 = 0.0 }
+
+@derive(std.Json)
+struct Figures { pub conversation: str, pub context: u64 = 0, pub window: u64 = 0, pub fills: Vec<Fill> = [], pub last: Used = Used {}, pub all: Used = Used {}, pub asks: u64 = 0, pub cost: f64 = 0.0, pub agents: Vec<Agent> = [] }
+
+@derive(std.Json)
+struct Note { pub conversation: str, pub text: str }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str, pub value: str = "" }
+
+@derive(std.Json)
+struct In { pub session: str = "" }
+
+/// What the message box gives.
+@derive(std.Json)
+struct Typing { pub text: str = "" }
+
+/// What a person asks the agent for when it should write the note itself.
+const HAND_OFF: str = "Hand off to a fresh start of this conversation."
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "line", slot: "composer.below", order: 200, reads: ["session", "items"] },
+        roam.Part { name: "short", slot: "context.short" },
+        roam.Part { name: "sheet", slot: "over", reads: ["session", "items"] },
+        roam.Part { name: "detail", slot: "context.detail" },
+        roam.Part { name: "menu", slot: "chat.menu", reads: ["session"] },
+        roam.Part { name: "slash", slot: "composer.menu", reads: ["session"] },
+    ], commands: [
+        roam.Command { name: "figures", title: "Context and cost", icon: roam.icons.MONITORING, terms: ["Tokens", "Cache"] },
+        roam.Command { name: "shorten", title: "Shorten this chat…", icon: roam.icons.COMPRESS, terms: ["Compact context", "Summarize"] },
+        roam.Command { name: "afresh", title: "Start this chat afresh…", icon: roam.icons.RESTART_ALT, terms: ["Handoff", "New context", "Reset"] },
+    ] } }
+    match a.part {
+        "short" => return if a.what == "happened" { tell([to_sheet("open")]) } else { roam.Answer { html: short(roam.from<Figures>(a.given) ?? return roam.Answer {}) } }
+        "detail" => return roam.Answer { html: detail(roam.from<Figures>(a.given) ?? return roam.Answer {}) }
+        _ => ()
+    }
+    // Where a chat only begins there is nothing to say yet.
+    let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+    if s.id.is_empty() { return roam.Answer {} }
+    match a.part {
+        "line" => {
+            let which = Which { conversation: s.conversation.clone(), seen: settled(roam.data<Vec<roam.ItemLine>>(a, "items") ?? []) }
+            if which.seen == 0 { return roam.Answer {} }
+            roam.Answer { html: roam.slot_with("context.short", s.conversation, "context/figures", roam.json(which)).replace("<roam-slot ", "<roam-slot keeps ") }
+        }
+        "menu" => {
+            if (roam.from<In>(a.given) ?? In {}).session != s.id { return roam.Answer {} }
+            if a.what == "happened" { return tell([roam.Call { to: "roam/part", args: roam.json(Tell { part: "chats/menu", name: "close" }) }, to_sheet("open")]) }
+            roam.Answer { html: "<button on-click=\"open\">${roam.icon(roam.icons.MONITORING)}<span class=\"name\">Context and cost</span></button>" }
+        }
+        "slash" => {
+            if !may(s) { return roam.Answer {} }
+            let text = (roam.from<Typing>(a.given) ?? Typing {}).text.clone()
+            if a.what == "happened" { return slashed(s, a.happened.value) }
+            roam.Answer { html: slash(text) }
+        }
+        _ => {
+            let now = roam.from<Sheet>(a.state) ?? Sheet {}
+            if a.what == "happened" { return happened(a.happened, s, now) }
+            roam.Answer { html: sheet(now, s, settled(roam.data<Vec<roam.ItemLine>>(a, "items") ?? [])) }
+        }
+    }
+}
+
+fn may(s: roam.Session) -> bool { roam.may(s.role, "editor") && s.archived == 0 }
+
+fn tell(move calls: Vec<roam.Call>) -> roam.Answer { roam.Answer { calls } }
+
+fn to_sheet(name: str) -> roam.Call { roam.Call { to: "roam/part", args: roam.json(Tell { part: "context/sheet", name: name.clone() }) } }
+
+/// How much of the chat is done, so that the figures are asked for again when a step is, and not with each letter.
+fn settled(items: [roam.ItemLine]) -> u64 {
+    let out: u64 = 0
+    for i in items { if !i.live { out += 1 } }
+    out
+}
+
+// ---- The figures
+
+/// 950, 9.3K, 200K or 1M.
+fn tokens(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    if n < 999_500 {
+        let tenths = (n + 50) / 100
+        return if tenths < 100 && tenths % 10 != 0 { "${tenths / 10}.${tenths % 10}K" } else { "${(n + 500) / 1000}K" }
+    }
+    let tenths = (n + 50_000) / 100_000
+    if tenths % 10 == 0 { "${tenths / 10}M" } else { "${tenths / 10}.${tenths % 10}M" }
+}
+
+fn money(dollars: f64) -> str {
+    if dollars > 0.0 && dollars < 0.01 { return "<$$0.01" }
+    let cents = (dollars * 100.0 + 0.5).to_u64()
+    if cents >= 10_000 { "$$${cents / 100}" } else { "$$${cents / 100}.${if cents % 100 < 10 { "0" } else { "" }}${cents % 100}" }
+}
+
+fn percent(part: u64, whole: u64) -> str { if whole == 0 { "0%" } else if part > 0 && part * 100 < whole { "<1%" } else { "${part * 100 / whole}%" } }
+
+/// Whether it will be shortened soon. The agent does that by itself when about 16,000 tokens are left.
+fn is_nearly_full(f: Figures) -> bool { f.window > 0 && f.context * 10 > f.window * 9 }
+
+fn short(f: Figures) -> str {
+    let full = if f.window == 0 { tokens(f.context) } else { "${tokens(f.context)}/${tokens(f.window)}" }
+    "<button class=\"quiet figures${if is_nearly_full(f) { " needs" } else { "" }}\" on-click=\"open\" title=\"Context and cost\">$full${if f.cost > 0.0 { " · ${roam.safe(money(f.cost))}" } else { "" }}</button>"
+}
+
+fn label(of: str) -> str { match of { "instructions" => "Instructions", "tools" => "Tools", "summary" => "Summary", "messages" => "Messages", "answers" => "Answers", "results" => "Tool results", _ => of.clone() } }
+
+fn line(name: str, value: str) -> str { "<li><span class=\"who\">${roam.safe(name)}</span><span class=\"time\">${roam.safe(value)}</span></li>" }
+
+fn detail(f: Figures) -> str {
+    let head = "<div class=\"fullness\"><strong>${tokens(f.context)}</strong>${if f.window == 0 { " tokens" } else { " of ${tokens(f.window)} tokens" }}<span class=\"time\">${if f.window == 0 { "" } else { percent(f.context, f.window) }}</span></div>"
+    let share = if f.window == 0 { 0 } else if f.context >= f.window { 100 } else { f.context * 100 / f.window }
+    let bar = if f.window == 0 { "" } else { "<div class=\"fills${if is_nearly_full(f) { " needs" } else { "" }}\" role=\"img\" aria-label=\"$share% used\"><i style=\"width: $share%\"></i></div>" }
+    let fills = ""
+    for x in f.fills { fills.push(line(label(x.of), "about ${tokens(x.tokens)}")) }
+    let costs = ""
+    if f.agents.len() > 1 { for one in f.agents { if one.cost > 0.0 { costs.push(line(if one.conversation.ends_with(".1") { "Main" } else { one.name.clone() }, money(one.cost))) } } }
+    let sent = f.last.input + f.last.cache_read + f.last.cache_write
+    if f.last.cost > 0.0 { costs.push(line("Last answer", money(f.last.cost))) }
+    if sent > 0 { costs.push(line("From the cache, last request", percent(f.last.cache_read, sent))) }
+    "$head$bar<ul class=\"rows\">$fills</ul><h3>Cost</h3><ul class=\"rows\">${line("This chat", if f.cost > 0.0 { money(f.cost) } else { "$$0" })}$costs</ul>"
+}
+
+fn sheet(now: Sheet, s: roam.Session, seen: u64) -> str {
+    let runs = "<button hidden runs=\"figures\" on-click=\"open\"></button>${if may(s) { "<button hidden runs=\"shorten\" on-click=\"shorten\"></button><button hidden runs=\"afresh\" on-click=\"afresh\"></button>" } else { "" }}"
+    if !now.open { return "<style>$STYLE</style>$runs" }
+    let problem = if now.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(now.problem)}</p>" }
+    let title = match now.step { "shorten" => "Shorten this chat", "afresh" => "Start afresh", _ => "Context and cost" }
+    let inside = match now.step {
+        "shorten" => "<form on-submit=\"shortened\"><p class=\"note\">All but the newest part is summed up for the agent. You still see everything.</p><textarea name=\"text\" rows=\"3\" aria-label=\"What matters\" placeholder=\"What matters in the summary, if anything\" autofocus></textarea>$problem<div class=\"row ends\"><button class=\"primary\">Shorten</button></div></form>"
+        "afresh" => "<form on-submit=\"started\"><p class=\"note\">The agent goes on with your note and nothing from before it. You still see everything.</p><textarea name=\"text\" rows=\"5\" aria-label=\"Note\" placeholder=\"What to do, and where things stand\" required autofocus></textarea>$problem<div class=\"row ends\"><button type=\"button\" on-click=\"ask\">Let the agent write it</button><button class=\"primary\">Start afresh</button></div></form>"
+        _ => "${roam.slot_with("context.detail", s.conversation, "context/figures", roam.json(Which { conversation: s.conversation.clone(), seen })).replace("<roam-slot ", "<roam-slot keeps ")}${if may(s) { "<div class=\"row ends\"><button on-click=\"shorten\">Shorten…</button><button on-click=\"afresh\">Start afresh…</button></div>" } else { "" }}"
+    }
+    "<style>$STYLE</style>$runs<dialog class=\"context-sheet\" on-close=\"close\" aria-label=\"$title\"><header>$title<button type=\"button\" class=\"quiet\" on-click=\"close\">${if now.step.is_empty() { "Done" } else { "Cancel" }}</button></header>$inside</dialog>"
+}
+
+fn note(s: roam.Session, text: str) -> std.json.Value { roam.json(Note { conversation: s.conversation.clone(), text: text.trim().clone() }) }
+
+fn happened(h: roam.Happened, s: roam.Session, move now: Sheet) -> roam.Answer {
+    let text = h.fields.lookup("text") ?? ""
+    match h.name {
+        "open" => roam.state(Sheet { open: true })
+        "shorten" | "afresh" => roam.state(Sheet { open: true, step: h.name.clone() })
+        "shortened" => tell([roam.Call { to: "context/shorten", args: note(s, text), then: "went" }])
+        "started" => if text.trim().is_empty() { roam.Answer {} } else { tell([roam.Call { to: "context/handoff", args: note(s, text), then: "went" }]) }
+        "ask" => tell([roam.Call { to: "roam/say", args: note(s, HAND_OFF), then: "went" }])
+        "went" => {
+            if h.ok { return roam.state(Sheet {}) }
+            now.open = true
+            now.problem = h.value.clone()
+            roam.state(now)
+        }
+        _ => if now.open { roam.state(Sheet {}) } else { roam.Answer {} }
+    }
+}
+
+// ---- In the message box
+
+fn is_for(text: str, name: str) -> bool { text == name || text.starts_with("$name ") || text.starts_with("$name\n") }
+
+/// What a text that begins with one of the two does. Enter presses it, so it isn't sent as a message.
+fn slash(text: str) -> str {
+    let (name, words, does) = if is_for(text, "/compact") { ("compact", "Shorten this chat", "What matters in the summary") } else if is_for(text, "/handoff") { ("handoff", "Start afresh", "The agent writes the note") } else {
+        // While it is typed the name is filled in.
+        let out = ""
+        if text.len() > 1 && !text.contains(" ") { for n in [("/compact", "Shorten this chat"), ("/handoff", "Start this chat afresh")] { if n.0.starts_with(text) { out.push("<button type=\"button\" role=\"option\" keep-focus on-click=\"pick\" key=\"${n.0}\" data-value=\"fill ${n.0} \"><strong>${n.0}</strong> <small>${n.1}</small></button>") } } }
+        return if out.is_empty() { "" } else { "<div class=\"menu\" role=\"listbox\" aria-label=\"Commands\" picks>$out</div>" }
+    }
+    let rest = text[name.len() + 1..text.len()].trim()
+    "<div class=\"menu\" role=\"listbox\" aria-label=\"Commands\" picks takes-send><button type=\"button\" role=\"option\" on-click=\"pick\" key=\"$name\" data-value=\"$name ${roam.safe(rest)}\"><strong>$words</strong> <small>${if rest.is_empty() { does.clone() } else { roam.safe(rest) }}</small></button></div>"
+}
+
+fn slashed(s: roam.Session, value: str) -> roam.Answer {
+    let cut = value.find(" ") ?? return roam.Answer {}
+    let name = value[0..cut].clone()
+    let rest = value[cut + 1..value.len()].clone()
+    let box = roam.Call { to: "roam/part", args: roam.json(Tell { part: "composer/composer", name: "put", value: if name == "fill" { rest.clone() } else { "" } }) }
+    if name == "fill" { return tell([box]) }
+    let does = if name == "compact" { roam.Call { to: "context/shorten", args: note(s, rest) } } else if rest.trim().is_empty() { roam.Call { to: "roam/say", args: note(s, HAND_OFF) } } else { roam.Call { to: "context/handoff", args: note(s, rest) } }
+    tell([box, does])
+}
+
+const STYLE: str = """
+.below .figures { margin-left: auto }
+.below .figures { color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums }
+.below .figures.needs { color: var(--studio-needs) }
+.context-sheet h3 { margin: 16px 0 8px }
+.fullness { display: flex; align-items: baseline; gap: 4px; margin: 12px 0 8px }
+.fullness > strong { font-size: 20px; font-weight: 600 }
+.fullness > .time { margin-left: auto }
+.fills { height: 6px; margin-bottom: 16px; overflow: hidden; border-radius: 3px; background: var(--semantic-color-background-fill-secondary) }
+.fills > i { display: block; min-width: 2px; height: 100%; border-radius: 3px; background: var(--studio-ink) }
+.fills.needs > i { background: var(--studio-needs) }
+.context-sheet .rows li { min-height: 36px }
+.context-sheet .who { flex: 1 }
+.context-sheet textarea { min-height: 96px; margin-top: 12px }
+.context-sheet form > .note { margin: 8px 0 0; padding: 0 }
+.context-sheet .ends { justify-content: flex-end; margin-top: 16px }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "figures are short, and never less than nothing" {
+    let got: Vec<str> = []
+    let some: Vec<u64> = [0, 950, 1000, 9_340, 99_960, 128_000, 200_000, 999_499, 1_000_000, 1_048_576]
+    for n in some { got.push(tokens(n)) }
+    assert std.text.join(got, " ") == "0 950 1K 9.3K 100K 128K 200K 999K 1M 1M"
+    assert money(0.004) == "<$$0.01" && money(0.016) == "$$0.02" && money(12.3) == "$$12.30" && money(123.4) == "$$123" && percent(1, 1000) == "<1%" && percent(99, 100) == "99%"
+    let f = Figures { conversation: "1.1", context: 190_000, window: 200_000, cost: 0.31 }
+    assert short(f).contains("190K/200K · $$0.31") && short(f).contains("needs") && !short(Figures { conversation: "1.1", context: 10 }).contains("·")
+}
+
+test "a slash command is what Enter does, with the words after it" {
+    assert slash("/com").contains("fill /compact ") && slash("/compact the till").contains("data-value=\"compact the till\"") && slash("/handoff").contains("data-value=\"handoff \"")
+    assert slash("/").is_empty() && slash("/compacted x").is_empty() && slash("hi /compact").is_empty()
+    let s = roam.Session { id: "1", title: "", conversation: "1.1" }
+    assert slashed(s, "handoff ").calls[1].to == "roam/say" && slashed(s, "handoff go on").calls[1].to == "context/handoff" && slashed(s, "compact ").calls[1].to == "context/shorten"
+}

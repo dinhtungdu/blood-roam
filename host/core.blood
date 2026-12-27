@@ -75,6 +75,10 @@ pub struct AskPeople { pub ask: roam.Question, pub key: str = "", pub lasts: i64
 @derive(std.Json, roam.Shape)
 pub struct Lend { pub by: roam.Who, pub at: str, pub session: str, pub ms: i64 = 0 }
 
+/// A chat that someone can see, wherever it is, also in the archive. `place` has the names of the projects it is in, from the outer one on.
+@derive(std.Json, roam.Shape)
+pub struct ChatSeen { pub id: str, pub title: str, pub place: str = "", pub role: str = "", pub archived: bool = false }
+
 /// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
 /// The page's "picked" is one for the next chat in the place `at`.
 @derive(std.Json, roam.Shape)
@@ -130,6 +134,12 @@ pub fn core() -> roam.About {
         asks("conversation", text.clone(), roam.shape<Conversation>())
         asks("conversation-now", text.clone(), roam.shape<ConversationNow>())
         asks("seen", roam.shape<ToWho>(), roam.shape<Reached>())
+        asks("chats", roam.shape<ToWho>(), roam.shape<Vec<ChatSeen>>())
+        asks("logs", none.clone(), roam.shape<Vec<LogSize>>())
+        asks("said", roam.shape<ToRead>(), roam.shape<Heard>())
+        asks("fresh", roam.shape<Fresh>(), none.clone())
+        asks("shorten", roam.shape<Shorten>(), none.clone())
+        asks("spent", text.clone(), roam.shape<Vec<Spent>>())
         asks("choice", text.clone(), roam.shape<Choice>())
         asks("choose", roam.shape<ToChoose>(), none.clone())
         asks("begin", roam.shape<Begin>(), text.clone())
@@ -281,6 +291,28 @@ pub fn session(id: str) -> Session needs { Reach } fails { Refused } { asked<Ses
 
 /// The places and sessions that who asks has a role in, the newest sessions first.
 pub fn reached(c: Call) -> Reached needs { Reach } fails { Refused } { asked<Reached>("seen", std.json.encode(ToWho { by: c.by.clone() }))? }
+
+/// All chats that who asks can see, not only the newest.
+pub fn chats_of(c: Call) -> Vec<ChatSeen> needs { Reach } fails { Refused } { asked<Vec<ChatSeen>>("chats", std.json.encode(ToWho { by: c.by.clone() }))? }
+
+/// How long the log of each conversation is, whoever can see it. Compare it with what you know, so you read only those that grew.
+pub fn logs() -> Vec<LogSize> needs { Reach } fails { Refused } { asked<Vec<LogSize>>("logs", "null")? }
+
+/// What was said in a conversation, word for word. It doesn't check who may read it: that is up to the plugin.
+pub fn said(r: ToRead) -> Heard needs { Reach } fails { Refused } { asked<Heard>("said", std.json.encode(r))? }
+
+/// Starts a conversation afresh: `text` is all its agent knows from then on, and it answers that at once. The chat still shows what was said before.
+/// One that works finishes its step first. For whoever made this call, or for the agent itself when it hands off its own conversation.
+pub fn fresh(c: Call, conversation: str, text: str) needs { Reach } fails { Refused } {
+    let own = c.by.kind == "agent" && conversation_id(conversation) == c.conversation
+    let _ = of_roam("fresh", std.json.encode(Fresh { conversation: conversation.clone(), text: text.clone(), by: if own { roam.Who {} } else { c.by.clone() } }))?
+}
+
+/// Has a conversation shortened: a summary takes the place of all but the newest part. `text` says what matters in it, and can be empty.
+pub fn shorten(c: Call, conversation: str, text: str) needs { Reach } fails { Refused } { let _ = of_roam("shorten", std.json.encode(Shorten { conversation: conversation.clone(), text: text.clone(), by: c.by.clone() }))? }
+
+/// What each conversation of a session used: how full its context is, its newest request, and what all of it cost.
+pub fn spent(session: str) -> Vec<Spent> needs { Reach } fails { Refused } { asked<Vec<Spent>>("spent", std.json.encode(session))? }
 
 pub fn choice(conversation: str) -> Choice needs { Reach } fails { Refused } { asked<Choice>("choice", std.json.encode(conversation))? }
 

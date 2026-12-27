@@ -1,0 +1,162 @@
+/// The steps of a chat next to it: what went to the model with each request, what came back, and what it cost. A press on a step shows all of its text.
+namespace debug.page
+
+@derive(std.Json)
+struct Used { pub input: u64 = 0, pub output: u64 = 0, pub cache_read: u64 = 0, pub cache_write: u64 = 0, pub cost: f64 = 0.0 }
+
+@derive(std.Json)
+struct Step { pub id: u64, pub kind: str, pub at: i64 = 0, pub took: i64 = 0, pub who: str = "", pub calls: Vec<str> = [], pub text: str = "", pub size: u64 = 0, pub model: str = "", pub used: Used = Used {} }
+
+@derive(std.Json)
+struct Steps { pub steps: Vec<Step> = [], pub earlier: bool = false, @std.Json(omit_empty: true) pub problem: str = "" }
+
+@derive(std.Json)
+struct Tool { pub name: str, pub words: str = "" }
+
+@derive(std.Json)
+struct Text { pub text: str = "", pub tools: Vec<Tool> = [], @std.Json(omit_empty: true) pub problem: str = "" }
+
+@derive(std.Json)
+struct Which { pub conversation: str, pub limit: u64, pub seen: u64 }
+
+@derive(std.Json)
+struct One { pub conversation: str, pub id: u64 }
+
+/// `more` is how often someone asked for earlier steps.
+@derive(std.Json)
+struct Look { pub more: u64 = 0 }
+
+/// Which steps are unfolded, with their conversation in front.
+@derive(std.Json)
+struct Open { pub all: Vec<str> = [] }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str }
+
+const EACH: u64 = 60
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "tab", slot: "side.tabs", order: 500, reads: ["place"] },
+        roam.Part { name: "pane", slot: "side.steps", reads: ["session", "items"] },
+        roam.Part { name: "list", slot: "debug.list", reads: ["session"] },
+        roam.Part { name: "text", slot: "debug.text" },
+    ], commands: [roam.Command { name: "open", title: "Show steps", icon: roam.icons.STEPS, terms: ["Requests", "Debug", "Session info", "System prompt"] }] } }
+    match a.part {
+        "tab" => {
+            let place = roam.data<roam.Place>(a, "place") ?? return roam.Answer {}
+            roam.Answer { html: "<a href=\"${roam.link(place.with("steps", ""))}\"${roam.current(place.view == "steps")} runs=\"open\">Steps</a>" }
+        }
+        "text" => {
+            let t = roam.from<Text>(a.given) ?? return roam.Answer {}
+            roam.Answer { html: if t.problem.is_empty() { text(t) } else { "<p class=\"error\" role=\"alert\">${roam.safe(t.problem)}</p>" } }
+        }
+        "list" => {
+            let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+            let open = roam.from<Open>(a.state) ?? Open {}
+            if a.what == "happened" {
+                if a.happened.name == "earlier" { return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: "debug/pane", name: "earlier" }) }] } }
+                let key = a.happened.value.clone()
+                if open.all.contains(key) { open.all.retain { k => k != key } } else { open.all.push(key) }
+                return roam.state(open)
+            }
+            roam.Answer { html: list(roam.from<Steps>(a.given) ?? return roam.Answer {}, s.conversation, open) }
+        }
+        _ => {
+            let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
+            let look = roam.from<Look>(a.state) ?? Look {}
+            if a.what == "happened" { return roam.state(Look { more: look.more + 1 }) }
+            if !roam.may(s.role, "editor") { return roam.Answer { html: "<p class=\"note\">Only an editor of this chat can see its steps</p>" } }
+            let seen: u64 = 0
+            for i in roam.data<Vec<roam.ItemLine>>(a, "items") ?? [] { if !i.live { seen += 1 } }
+            roam.Answer { html: "<style>$STYLE</style>${roam.slot_with("debug.list", s.conversation, "debug/steps", roam.json(Which { conversation: s.conversation.clone(), limit: EACH * (look.more + 1), seen })).replace("<roam-slot ", "<roam-slot keeps ")}" }
+        }
+    }
+}
+
+fn tokens(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let tenths = (n + 50) / 100
+    if tenths < 100 && tenths % 10 != 0 { "${tenths / 10}.${tenths % 10}K" } else { "${(n + 500) / 1000}K" }
+}
+
+/// Four digits after the point, because one request often costs less than a cent.
+fn money(dollars: f64) -> str {
+    let parts = (dollars * 10_000.0 + 0.5).to_u64()
+    let end = "${10_000 + parts % 10_000}"
+    "$$${parts / 10_000}.${end[1..5]}"
+}
+
+fn long(ms: i64) -> str { if ms <= 0 { "" } else if ms < 10_000 { "${ms / 1000}.${ms % 1000 / 100}s" } else if ms < 60_000 { "${ms / 1000}s" } else { "${ms / 60_000}m ${ms % 60_000 / 1000}s" } }
+
+/// What a step is called, its icon, and one line of figures or words.
+fn told(s: Step) -> (str, str, str) {
+    match s.kind {
+        "ask" => {
+            let sent = s.used.input + s.used.cache_read + s.used.cache_write
+            let facts = ["${tokens(sent)} in"].to_vec()
+            if sent > 0 { facts.push("${s.used.cache_read * 100 / sent}% cached") }
+            facts.push("${tokens(s.used.output)} out")
+            if s.used.cost > 0.0 { facts.push(money(s.used.cost)) }
+            if s.took > 0 { facts.push(long(s.took)) }
+            (roam.icons.NEUROLOGY.clone(), if s.calls.is_empty() { "Answered" } else { "Called ${std.text.join(s.calls, ", ")}" }, std.text.join(facts, " · "))
+        }
+        "told" => (roam.icons.MENU_BOOK.clone(), "Got its instructions", "about ${tokens(s.size)} tokens with its tools")
+        "result" => (roam.icons.TERMINAL.clone(), "${if s.who.is_empty() { "A tool" } else { s.who.clone() }} gave", std.text.join(["about ${tokens(s.size)} tokens", long(s.took)].to_vec().filter { x => !x.is_empty() }, " · "))
+        "summary" => (roam.icons.COMPRESS.clone(), "Was summed up", s.text.clone())
+        "fresh" => (roam.icons.RESTART_ALT.clone(), "Started afresh", s.text.clone())
+        "error" => (roam.icons.ERROR.clone(), "Failed", s.text.clone())
+        _ => (roam.icons.CHAT_BUBBLE.clone(), if s.who.is_empty() { "A message" } else { s.who.clone() }, s.text.clone())
+    }
+}
+
+fn list(got: Steps, conversation: str, open: Open) -> str {
+    if !got.problem.is_empty() { return "<p class=\"error\" role=\"alert\">${roam.safe(got.problem)}</p>" }
+    if got.steps.is_empty() { return "<p class=\"note\">What goes to the model will be here</p>" }
+    let out = ""
+    if got.earlier { out.push("<button class=\"quiet\" on-click=\"earlier\" key=\"earlier\">Earlier steps</button>") }
+    for s in got.steps {
+        let (icon, name, line) = told(s)
+        let key = "$conversation ${s.id}"
+        let shown = open.all.contains(key)
+        let more = if !shown { "" } else { "<div class=\"step-text\">${if s.model.is_empty() { "" } else { "<p>${roam.safe(s.model)}</p>" }}${roam.slot_with("debug.text", key, "debug/text", roam.json(One { conversation: conversation.clone(), id: s.id }))}</div>" }
+        out.push("<div class=\"model-step${if s.kind == "error" { " went-wrong" } else { "" }}\" key=\"${s.id}\"><button class=\"plain\" on-click=\"open\" data-value=\"${roam.safe(key)}\" aria-expanded=\"$shown\">${roam.icon(icon)}<span class=\"about\"><span class=\"name\">${roam.safe(name)}</span><span class=\"facts\">${roam.safe(line)}</span></span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</button>$more</div>")
+    }
+    "<div class=\"model-steps\" keep-end><div>$out</div></div>"
+}
+
+fn text(t: Text) -> str {
+    let tools = ""
+    for one in t.tools { tools.push("<li><strong>${roam.safe(one.name)}</strong> ${roam.safe(one.words)}</li>") }
+    "${if t.text.trim().is_empty() { "" } else { "<pre>${roam.safe(t.text.trim())}</pre>" }}${if tools.is_empty() { "" } else { "<h3>Tools</h3><ul>$tools</ul>" }}"
+}
+
+const STYLE: str = """
+.model-steps { flex: 1; min-height: 0; overflow: auto; padding: 8px }
+.model-step > button { display: flex; align-items: flex-start; justify-content: flex-start; gap: 8px; width: 100%; min-height: 44px; padding: 6px 8px; border-radius: var(--studio-corner); background: none; box-shadow: none; text-align: start }
+.model-step > button:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.model-step > button > .icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--semantic-color-icon-secondary) }
+.model-step > button > .icon:last-child { margin-left: auto }
+.model-step > button[aria-expanded=true] > .icon:last-child { rotate: 90deg }
+.model-step .about { min-width: 0; display: flex; flex-direction: column }
+.model-step .about > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.model-step .name { color: var(--studio-ink); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.model-step .facts { color: var(--semantic-color-text-secondary); font: 400 var(--studio-small)/16px var(--semantic-font-family-ui); font-variant-numeric: tabular-nums }
+.model-step.went-wrong .name { color: var(--studio-failed) }
+.step-text { padding: 0 8px 12px 32px; color: var(--semantic-color-text-secondary); font-size: var(--studio-small) }
+.step-text p { margin: 0 0 4px }
+.step-text pre { max-height: none; margin: 0; padding: 0; background: none; box-shadow: none; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 var(--studio-small)/18px var(--semantic-font-family-code, ui-monospace, monospace) }
+.step-text ul { margin: 0; padding: 0; list-style: none }
+.step-text li { padding: 4px 0; overflow-wrap: anywhere }
+.step-text h3 { margin: 12px 0 4px }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "a request says what went in, how much of it was cached, and what it cost" {
+    let s = Step { id: 5, kind: "ask", calls: ["bash", "read"], took: 3900, used: Used { input: 1000, cache_read: 9000, output: 260, cost: 0.0143 } }
+    assert told(s).1 == "Called bash, read" && told(s).2 == "10K in · 90% cached · 260 out · $$0.0143 · 3.9s"
+    let html = list(Steps { steps: [s, Step { id: 6, kind: "user", who: "<Kim>", text: "hi" }], earlier: true }, "7.1", Open { all: ["7.1 5"] })
+    assert html.contains("&lt;Kim&gt;") && html.contains("Earlier steps") && html.contains("debug/text/{&quot;conversation&quot;:&quot;7.1&quot;,&quot;id&quot;:5}") && long(75_000) == "1m 15s"
+}

@@ -1,0 +1,132 @@
+/// What a model got and did, step by step, for whoever wants to know why an agent does what it does or what makes a chat dear.
+/// All of it is in the conversation's log already, and nothing here changes anything.
+namespace debug.server
+
+@derive(std.Json, roam.Shape)
+struct Which {
+    /// Another conversation of this chat than the one that asks, by its id.
+    pub conversation: str = ""
+    /// At most this many of the newest steps, up to 500.
+    pub limit: u64 = 60
+    /// Only so that the page asks again: how much it has seen.
+    pub seen: u64 = 0
+}
+
+/// One step. `kind` is ask (a request to the model, with its answer), told (its instructions and tools, each time they changed), user, result (of a tool), summary, fresh (a fresh start) or error.
+@derive(std.Json, roam.Shape)
+struct Step {
+    /// Its number, for `text`.
+    pub id: u64
+    pub kind: str
+    pub at: i64 = 0
+    /// How long it took, in milliseconds, where that is known.
+    pub took: i64 = 0
+    /// Who wrote it, or the tool.
+    pub who: str = ""
+    /// The tools that an answer called.
+    pub calls: Vec<str> = []
+    /// Its first words.
+    pub text: str = ""
+    /// About how many tokens its text has.
+    pub size: u64 = 0
+    pub model: str = ""
+    /// Of a request: `input` leaves out what came from the provider's cache and what was written to it. `cost` is in dollars.
+    pub used: host.Used = host.Used {}
+}
+
+@derive(std.Json, roam.Shape)
+struct Steps { pub steps: Vec<Step> = [], pub earlier: bool = false }
+
+@derive(std.Json, roam.Shape)
+struct One {
+    /// The step's number.
+    pub id: u64
+    /// Another conversation of this chat than the one that asks, by its id.
+    pub conversation: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Tool { pub name: str, pub words: str = "", pub takes: std.json.Value = std.json.Value.Null }
+
+/// `tools` are those that the model could call itself then. The others are only for its scripts, and the instructions name them.
+@derive(std.Json, roam.Shape)
+struct Text { pub text: str, pub tools: Vec<Tool> = [] }
+
+const MOST: u64 = 500
+const ALL: u64 = 1_000_000_000
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") } }
+
+fn meant(c: host.Call, id: str) -> str fails { host.Refused } {
+    let to = if id.is_empty() { c.conversation.clone() } else { host.conversation_id(id) }
+    if to.is_empty() || host.session_of(to) != c.session { fail no("That is not a conversation of this chat.") }
+    to
+}
+
+fn first_words(text: str) -> str {
+    let line = std.text.join(std.text.split_whitespace(text[0..text.floor_char_boundary(if text.len() > 400 { 400 } else { text.len() })]), " ")
+    if line.len() > 160 { "${line[0..line.floor_char_boundary(160)]}…" } else { line }
+}
+
+fn steps_of(all: [host.Spoken], limit: u64) -> Steps {
+    let out = Steps {}
+    let last: i64 = 0
+    for m in all {
+        let step = Step { id: m.id, kind: match m.kind { "reply" => "ask", "prompt" => "told", _ => m.kind.clone() }, at: m.at, who: m.by.name.clone(), calls: m.calls.clone(), text: first_words(m.text), size: m.text.len() / 4, model: m.model.clone(), used: m.used.clone() }
+        if m.kind == "reply" || m.kind == "result" || m.kind == "summary" { if last > 0 && m.at > last { step.took = m.at - last } }
+        if m.kind == "result" {
+            step.who = m.calls.get_cloned(0) ?? ""
+            step.calls = []
+        }
+        if m.kind == "prompt" { step.size += m.data.encode().len() / 4 }
+        if m.at > 0 { last = m.at }
+        out.steps.push(step)
+    }
+    let most = if limit < 1 { 1 } else if limit > MOST { MOST } else { limit }
+    if out.steps.len() > most {
+        out.earlier = true
+        let from = out.steps.len() - most
+        let i: u64 = 0
+        out.steps.retain { _ => {
+            i += 1
+            i > from
+        } }
+    }
+    out
+}
+
+layer Debug: host.Plugin needs { host.Reach } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method == "steps" {
+            let w = args<Which>(c)?
+            return std.json.encode(steps_of(host.said(host.ToRead { conversation: meant(c, w.conversation)?, most: ALL, steps: true })?.messages, w.limit))
+        }
+        let o = args<One>(c)?
+        let got = host.said(host.ToRead { conversation: meant(c, o.conversation)?, from: o.id, most: 1, steps: true })?.messages.get_cloned(0) ?? fail no("There is no such step.")
+        if got.id != o.id { fail no("There is no such step.") }
+        std.json.encode(Text { text: got.text.clone(), tools: std.json.decode<Vec<Tool>>(got.data.encode()) ?? [] })
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+fn about() -> roam.About {
+    // The instructions can say more than someone who only reads the chat should know, as in Pi.
+    roam.About { version: 1, tools: "See what each request to the model had and cost in this chat, step by step: for finding out why an agent did something, or what makes a chat dear.", methods: [
+        roam.Method { name: "steps", takes: roam.shape<Which>(), answers: roam.shape<Steps>(), people: "editor", agents: "editor", safe: true, tool: "The steps of a conversation in this chat, the newest last: each request to the model with its tokens and cost, what tools gave, and when its instructions changed." }
+        roam.Method { name: "text", takes: roam.shape<One>(), answers: roam.shape<Text>(), people: "editor", agents: "editor", safe: true, tool: "All of one step's text, such as the instructions that the model had, with its tools." }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Debug } { host.serve()? } }? }
+}
+
+test "a step says how long it took, and only the newest come" {
+    let all = [host.Spoken { id: 2, kind: "user", at: 1000, text: "Fix  it\nplease" }, host.Spoken { id: 3, kind: "prompt", at: 1100, text: "abcd" }, host.Spoken { id: 5, kind: "reply", at: 5000, calls: ["bash"] }, host.Spoken { id: 7, kind: "result", at: 9000, calls: ["bash"], text: "abcd".repeat(100) }]
+    let got = steps_of(all, 60)
+    assert got.steps[0].text == "Fix it please" && got.steps[1].kind == "told" && got.steps[2].took == 3900 && got.steps[3].who == "bash" && got.steps[3].size == 100 && !got.earlier
+    assert steps_of(all, 2).steps.len() == 2 && steps_of(all, 2).earlier && steps_of(all, 2).steps[0].id == 5
+}

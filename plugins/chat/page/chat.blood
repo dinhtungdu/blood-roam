@@ -3,9 +3,9 @@
 /// `rules.blood` says which items show and which stand together, and `words.blood` what a step is called.
 namespace chat.page
 
-/// `open` are the runs and lines the person unfolded, by their first item. `more` is how often they went further back.
+/// `open` are the runs and lines the person unfolded, by their first item. `more` is how often they went further back in the conversation `of`.
 @derive(std.Json)
-struct Look { pub open: Vec<str> = [], pub more: u64 = 0 }
+struct Look { pub open: Vec<str> = [], pub more: u64 = 0, pub of: str = "" }
 
 /// What an item remembers: whether it is unfolded, whether all of a long output shows, the picture that is open large, and what went wrong with an answer.
 @derive(std.Json)
@@ -48,6 +48,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "working", slot: "chat.working" },
         roam.Part { name: "clock", slot: "chat.clock", reads: ["now"] },
         roam.Part { name: "summary", slot: "chat.summary" },
+        roam.Part { name: "fresh", slot: "chat.fresh" },
         roam.Part { name: "note", slot: "chat.note" },
         roam.Part { name: "error", slot: "chat.error" },
         roam.Part { name: "entry", slot: "chat.entry" },
@@ -92,6 +93,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
             "<span class=\"words\">$words <span${if item.tool == "bash" { " class=\"command\"" } else { "" }}>${roam.safe(what)}</span></span>"
         }
         "summary" => quiet(roam.icons.COMPRESS, "Summed up what is above for the model", "", "", now.open, "<div class=\"said reply\">${roam.markdown(item.text)}</div>")
+        "fresh" => quiet(roam.icons.RESTART_ALT, "Started afresh with a note", "", "", now.open, "<div class=\"said reply\">${roam.markdown(item.text)}</div>")
         "error" => "<div class=\"item failed\" role=\"alert\">$text</div>"
         "note" => "<div class=\"item quiet-line\">${roam.icon(roam.icons.INFO)}<span class=\"words\">$text</span></div>"
         // One that its plugin draws itself is in `chat.entry.PLUGIN/NAME`.
@@ -139,23 +141,43 @@ fn happened(h: roam.Happened, item: roam.Item, move now: Item) -> roam.Answer {
 /// This many rows show at first, and as many more each time someone gets to the top. A long chat opens quickly that way.
 const ROWS: u64 = 60
 
+/// The rows of the chat, all of them.
+fn shown(a: roam.Asked, s: roam.Session) -> Vec<Row> {
+    let started: Vec<str> = []
+    for one in roam.data<Vec<roam.Session>>(a, "sessions") ?? [] { if one.id == s.id { for c in one.others { if c.parent == s.conversation { started.push(c.call.clone()) } } } }
+    rows_of(roam.data<Vec<roam.ItemLine>>(a, "items") ?? [], (roam.data<Settings>(a, "chat/settings") ?? Settings {}).detail, s.busy, roam.data<Vec<str>>(a, "slots") ?? [], started)
+}
+
+/// Goes back as far as an item that an address names, and unfolds what it is in.
+fn reveal(mut look: Look, conversation: str, key: str, all: [Row]) {
+    for n in 0..all.len() { for i in all[n].items {
+        if i.key != key { continue }
+        // A few more above it, so that it can stand in the middle.
+        while all.len() - n + 10 > ROWS * (look.more + 1) { look.more += 1 }
+        let name = "$conversation ${all[n].key}"
+        if (all[n].kind == "run" || all[n].kind == "updates") && !look.open.contains(name) { look.open.push(name) }
+        return
+    } }
+}
+
 fn chat(a: roam.Asked) -> roam.Answer {
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     // The state is one for all conversations, so what is unfolded has the conversation in its name.
     let look = roam.from<Look>(a.state) ?? Look {}
+    if look.of != s.conversation {
+        look.more = 0
+        look.of = s.conversation.clone()
+    }
     if a.what == "happened" {
         if a.happened.name == "earlier" { look.more += 1 }
+        if a.happened.name == "reveal" { reveal(mut look, s.conversation, a.happened.value, shown(a, s)) }
         if a.happened.name == "open" {
             let key = "${s.conversation} ${a.happened.value}"
             if look.open.contains(key) { look.open.retain { o => o != key } } else { look.open.push(key) }
         }
         return roam.state(look)
     }
-    let sessions = roam.data<Vec<roam.Session>>(a, "sessions") ?? []
-    let started: Vec<str> = []
-    for one in sessions { if one.id == s.id { for c in one.others { if c.parent == s.conversation { started.push(c.call.clone()) } } } }
-    let settings = roam.data<Settings>(a, "chat/settings") ?? Settings {}
-    let all = rows_of(roam.data<Vec<roam.ItemLine>>(a, "items") ?? [], settings.detail, s.busy, roam.data<Vec<str>>(a, "slots") ?? [], started)
+    let all = shown(a, s)
     let most = ROWS * (look.more + 1)
     // In steps, so that not each new row takes one away at the top.
     let from = if all.len() > most { (all.len() - most) / 30 * 30 } else { 0 }
@@ -172,7 +194,7 @@ fn slot_of(i: roam.ItemLine) -> str {
     roam.slot_from(names, i.key, "item/${i.key}")
 }
 
-fn is_calm(kind: str) -> bool { kind == "thinking" || kind == "tool" || kind == "note" || kind == "summary" }
+fn is_calm(kind: str) -> bool { kind == "thinking" || kind == "tool" || kind == "note" || kind == "summary" || kind == "fresh" }
 
 /// A row in a box of its own, by which the page keeps the reader's place. Two quiet ones stand closer together.
 fn row(r: Row, open: bool) -> str {

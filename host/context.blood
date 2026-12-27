@@ -1,0 +1,189 @@
+/// What an agent has in its head, seen from outside: how full it is and what it cost, a fresh start with a note, and shortening by hand.
+/// The agent does the last two itself. They are events in its log, and `agent/shorten.blood` says what it makes of them.
+namespace host
+
+/// Begins afresh: `text` is all that the agent of a conversation knows from then on. `by` is who asked for it, and empty when the agent wrote the note itself.
+@derive(std.Json, roam.Shape)
+pub struct Fresh { pub conversation: str, pub text: str, pub by: roam.Who = roam.Who {} }
+
+/// Shortens a conversation. `text` says what matters in the summary, and can be empty.
+@derive(std.Json, roam.Shape)
+pub struct Shorten { pub conversation: str, pub text: str = "", pub by: roam.Who = roam.Who {} }
+
+/// What a model was told besides the conversation: its instructions, and the tools that it could call itself. `ToldSize` is how many letters that is.
+@derive(std.Json, roam.Shape)
+pub struct Told { pub text: str = "", pub tools: Vec<GivenTool> = [] }
+
+@derive(std.Json, roam.Shape)
+pub struct GivenTool { pub name: str, pub words: str = "", pub takes: std.json.Value = std.json.Value.Null }
+
+@derive(std.Json)
+pub struct ToldSize { pub instructions: u64 = 0, pub tools: u64 = 0 }
+
+/// The file with it in the folder of a conversation.
+pub fn told_path(dir: str, n: u64) -> str { "$dir/prompt-$n.json" }
+
+/// Tokens, and dollars. `input` leaves out what was read from the provider's cache and written to it.
+@derive(std.Json, roam.Shape)
+pub struct Used { pub input: u64 = 0, pub output: u64 = 0, pub cache_read: u64 = 0, pub cache_write: u64 = 0, pub cost: f64 = 0.0 }
+
+/// What one conversation used. `context` is about how many tokens its next request has, `last` what the newest one had, and `all` everything together, also what tools and summaries cost.
+/// `model` is "provider/model" of the newest reply. `asks` is how many requests there were, and `fills` what the context is made of. Those are counted by their letters, so they don't add up to what the provider says.
+@derive(std.Json, roam.Shape)
+pub struct Spent { pub conversation: str, pub title: str = "", pub model: str = "", pub context: u64 = 0, pub last: Used = Used {}, pub all: Used = Used {}, pub asks: u64 = 0, pub fills: Vec<Fill> = [] }
+
+/// About how many tokens of the context are of one kind: instructions, tools, summary, messages, answers or results.
+@derive(std.Json, roam.Shape)
+pub struct Fill { pub of: str, pub tokens: u64 }
+
+fn Used.add(mut a: Used, b: Used) {
+    a.input += b.input
+    a.output += b.output
+    a.cache_read += b.cache_read
+    a.cache_write += b.cache_write
+    a.cost += b.cost
+}
+
+fn Used.size(u: Used) -> u64 { u.input + u.output + u.cache_read + u.cache_write }
+
+/// A rough count, as in `agent/shorten.blood`.
+priv fn weight(c: Line) -> u64 {
+    if !c.of.is_empty() { return 0 }
+    match c.kind {
+        "user" | "entry" | "fresh" | "given" | "result" | "assistant" => ()
+        _ => return 0
+    }
+    let bytes = c.text.len()
+    for b in c.blocks { bytes += b.text.len() + b.input.len() + b.name.len() }
+    bytes / 4
+}
+
+/// What each conversation of a session used, the first one first.
+pub fn spent_in(root: str, session: str) -> Vec<Spent> needs { std.sys.Fs } {
+    let out: Vec<Spent> = []
+    for c in conversations_in(root, session_of(session)) { out.push(spent_by(root, c)) }
+    out
+}
+
+const KINDS: [str; 6] = ["instructions", "tools", "summary", "messages", "answers", "results"]
+
+/// Which of them an event belongs to.
+priv fn fill_of(kind: str) -> u64 { match kind { "assistant" => 4, "result" => 5, _ => 3 } }
+
+priv fn spent_by(root: str, c: Conversation) -> Spent needs { std.sys.Fs } {
+    let one = Spent { conversation: c.id.clone(), title: c.title.clone() }
+    // What the provider counted last, and what came since.
+    let known: u64 = 0
+    let since: u64 = 0
+    // How much there is of each kind, and what each event weighs, for when some of them go.
+    let fills: Vec<u64> = Vec.filled(KINDS.len(), 0)
+    let all: Vec<(u64, u64)> = []
+    for l in whole_lines(root, c.id) {
+        let own = weight(l)
+        all.push((fill_of(l.kind), own))
+        // What was copied cost the conversation it was said in.
+        if !(c.forked && (l.at ?? c.created) < c.created) {
+            if l.usage is .Some(u) { one.all.add(u) }
+            if l.kind == "assistant" { one.asks += 1 }
+        }
+        if l.kind == "prompt" {
+            let size = std.json.decode<ToldSize>((l.data.clone() ?? .Null).encode()) ?? ToldSize {}
+            fills[0] = size.instructions / 4
+            fills[1] = size.tools / 4
+            continue
+        }
+        if l.kind == "summary" || l.kind == "fresh" {
+            // Only what came after its cut stays. A step that is still under way goes with the next reply, which this doesn't know yet.
+            let from = if l.kind == "summary" { l.seen } else { all.len() - 1 }
+            for k in 2..KINDS.len() { fills[k] = 0 }
+            if l.kind == "summary" { fills[2] = l.text.len() / 4 }
+            for i in from..all.len() { fills[all[i].0] += all[i].1 }
+            known = 0
+            for n in fills { known += n }
+            since = 0
+            continue
+        }
+        fills[fill_of(l.kind)] += own
+        since += own
+        if l.kind == "assistant" {
+            one.model = "${l.provider}/${l.model}"
+            if l.usage is .Some(u) { if u.size() > 0 {
+                one.last = u.clone()
+                known = u.size()
+                since = 0
+            } }
+        }
+    }
+    one.context = known + since
+    for k in 0..KINDS.len() { if fills[k] > 0 { one.fills.push(Fill { of: KINDS[k].clone(), tokens: fills[k] }) } }
+    one
+}
+
+/// Starts a conversation afresh with a note, which its agent answers. One that works finishes the step it is on first.
+pub fn fresh_in(root: str, id: str, text: str, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if text.trim().is_empty() { fail Refused { message: "The note is empty. It is all that the agent will know." } }
+    if text.len() > MOST_NOTE { fail Refused { message: "The note is too long. It can have $MOST_NOTE letters." } }
+    std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) { log_line(root, id, Line { kind: "fresh", text: text.clone(), by: who(by) })? }?
+    touch(root, id)?
+    wake(root, id)?
+}
+
+const MOST_NOTE: u64 = 100_000
+
+/// Has a conversation shortened as soon as its agent is between two steps.
+pub fn shorten_in(root: str, id: str, text: str, by: roam.Who) needs { std.sys.Clock, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.with_lock("${conversation_dir(root, id)}/say.lock", .Exclusive) {
+        let answered = false
+        let asked = false
+        for l in log_of(root, id) {
+            match l.kind {
+                "assistant" => answered = true
+                "shorten" => asked = true
+                "summary" | "fresh" => {
+                    answered = false
+                    asked = false
+                }
+                "kept" | "stopped" | "error" => asked = false
+                _ => ()
+            }
+        }
+        if asked { fail Refused { message: "It is being shortened already." } }
+        if !answered { fail Refused { message: "Nothing to shorten yet." } }
+        log_line(root, id, Line { kind: "shorten", text: text.trim().clone(), by: who(by) })?
+    }?
+    wake(root, id)?
+}
+
+priv fn refused(f: Option<()>) -> bool { f.is_none() }
+
+test "a chat is shortened by hand once there is something to sum up, and begins afresh with a note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let me = roam.Who { kind: "person", id: "5", name: "Kim" }
+        let c = begin_in("/r", Begin { text: "one", cwd: "/", from: me.clone() }, "")?
+        assert refused(try shorten_in("/r", c.id, "", me))
+        log_line("/r", c.id, Line { kind: "assistant" })?
+        shorten_in("/r", c.id, " the till ", me)?
+        assert refused(try shorten_in("/r", c.id, "", me)) && refused(try fresh_in("/r", c.id, "  ", me))
+        fresh_in("/r", c.id, "Go on with the till", me)?
+        let got = log_of("/r", c.id)
+        assert got[3].kind == "shorten" && got[3].text == "the till" && got[4].kind == "fresh" && std.sys.Fs.exists("${conversation_dir("/r", c.id)}/working")?
+        assert refused(try shorten_in("/r", c.id, "", me))
+    }
+}
+
+test "what a chat used is added up, and its context starts over with a summary" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        let c = begin_in("/r", Begin { text: "one", cwd: "/" }, "")?
+        let log = "${conversation_dir("/r", c.id)}/log.jsonl"
+        let four = "abcd".repeat(10)
+        add_line(log, "{\"kind\":\"prompt\",\"data\":{\"instructions\":40}}\n{\"kind\":\"assistant\",\"seen\":2,\"provider\":\"p\",\"model\":\"m\",\"usage\":{\"input\":100,\"output\":10,\"cache_read\":900,\"cost\":0.5}}\n{\"kind\":\"result\",\"text\":\"$four\",\"usage\":{\"cost\":0.25}}\n")?
+        let one = spent_in("/r", c.id)[0].clone()
+        assert one.context == 1020 && one.last.cache_read == 900 && one.all.cost == 0.75 && one.model == "p/m" && one.asks == 1
+        add_line(log, "{\"kind\":\"summary\",\"seen\":4,\"text\":\"$four\",\"usage\":{\"cost\":0.25}}\n")?
+        let two = spent_in("/r", c.id)[0].clone()
+        // The prompt, the summary, and the result that stayed.
+        assert two.context == 30 && two.all.cost == 1.0 && two.last.input == 100
+    }
+}

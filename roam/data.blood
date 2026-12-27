@@ -103,7 +103,7 @@ pub struct ItemLine {
     pub queued: str = ""
 }
 
-/// `kind` is user, reply, thinking, tool, summary (of a conversation that got too long for the model), entry (a plugin's own), note or error.
+/// `kind` is user, reply, thinking, tool, summary (of a conversation that was shortened for the model), fresh (the note of a fresh start), entry (a plugin's own), note or error.
 /// `key` is only for drawing. `id` is the same for good, so an address or a comment can name the message, and `at` is when it was written, in milliseconds.
 @derive(std.Json, Shape)
 pub struct Item {

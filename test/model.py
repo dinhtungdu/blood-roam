@@ -1,7 +1,7 @@
 """A stand-in for the Anthropic API and for OpenRouter's image and classifier APIs, for tests without a key.
 
 It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
-A line "THEN" starts the calls of its next answer. Like a real model, it can only call the tools it was given then.
+To "HOW MANY" it says how many messages it was given. A line "THEN" starts the calls of its next answer. Like a real model, it can only call the tools it was given then.
 A tool that only scripts can call is called by a script that answers what the tool did. After "RUN! " it is called directly.
 The first message with BUSY in it gets an "overloaded" error once.
 """
@@ -80,6 +80,8 @@ class Model(BaseHTTPRequestHandler):
         if text.startswith("<conversation>"):
             calls = []
         say = f"SUMMARY of {text.count('[User]')} messages, {text.count('[Earlier summary]')} earlier." if text.startswith("<conversation>") else "On it." if calls else ("Done: " + str(last.get("content", text))[-200:])
+        if text.endswith("HOW MANY") or text.endswith("HOW MANY\n</handoff>"):
+            say = f"I was given {len(body['messages'])}."
         self.send({"type": "message_start", "message": {"usage": {"input_tokens": 1000, "output_tokens": 1}}})
         self.send({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         for word in say.split(" "):

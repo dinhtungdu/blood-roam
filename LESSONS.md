@@ -66,7 +66,7 @@ Then on both, the last line in the clone of this repo:
 - A method of a layer can't pass a closure to a function that needs a service, such as `host.change_thing`. The compiler only says that a closure is second-class. Put that call in a named `fn`.
 - A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
 - `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
-- A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`, in `how_in` of `host/sessions.blood`, and in `take` of `server/web/app.js`. One that says nothing of the work itself goes in `is_aside`.
+- A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`, in `how_in` of `host/sessions.blood`, in `host/said.blood` and `host/context.blood` when it is said or costs something, and in `take` of `server/web/app.js`. One that says nothing of the work itself goes in `is_aside`.
 - The calls of one reply run at the same time. So a file that a tool writes for itself needs the call's id in its name. Two requests to a provider once shared one, and each sent the other's.
 - `ai`, `host` and `roam` are built into each plugin a person has. A package from Blood in one of them makes every plugin fetch and build it. What only the agent needs belongs in `agent/`.
 - C sources go in `ffi: Ffi { common: Link { c_sources: [...] } }`, with their own `-O2` in `c_flags`. `--dev` doesn't change those.
@@ -76,6 +76,9 @@ Then on both, the last line in the clone of this repo:
 - `..old` in a struct moves the fields out of `old`. Change a copy instead when `old` is still needed.
 - `is` binds tighter than `??`, so `(a ?? b) is .Some(x)` needs its parentheses. A `const` list of a fixed length has no `contains`.
 - A `const` that nobody names isn't in the build. So a long table, such as the icons, is one `const` for each entry and not one list.
+
+- SQLite in Blood has FTS5, but only `AND` between phrases and beginnings: no `OR`, no `NOT`, no `rank` or `bm25`, no `snippet`, and no `column : word` inside the question. Two `MATCH` on two columns go together with `AND`. `WHERE id IN (SELECT rowid FROM found WHERE words MATCH ...)` is ten times as fast as a join.
+- FTS5 leaves out the marks of letters but keeps the line of `đ`, so that one needs a step of its own.
 
 ### macOS and Linux
 
@@ -116,6 +119,8 @@ Use what works on both, and don't ask which system it is.
 - **The session's log is the truth.** A tool call is written before it runs, so after a crash the agent knows what was cut off and doesn't run a command twice. The server keeps no session in memory.
 - **A message is taken back by the log.** The agent writes what it was given before it asks the model, under the same lock as whoever takes a message back. So both always agree on whether it was read, also after a crash.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
+- **What the model was told is kept each time it changed,** in files next to the log and not in it. Everybody who may read a chat gets its log, and the instructions say more than they should know.
+- **A fresh start is a message that cuts.** What the model gets begins with it, once a reply came from someone who read it. So a step that is under way is finished, nothing unread is lost, and no second event has to follow.
 - **What a chat asks is only in its log.** The inbox reads it from there and keeps how far it read. A second list would have to be kept the same as the log across every crash and Stop.
 - **A plugin of others is fetched, read and shown before it is built.** Building runs none of its code, but the first start does, to ask what it adds. So all that the owner sees before their yes comes from its files.
 - **Old libraries come with Roam.** A plugin from somewhere else can be made for any older version, and its source only builds with the functions of then. The folder `ROOT/libraries` has only what was built here.
@@ -128,6 +133,7 @@ Use what works on both, and don't ask which system it is.
 - **Anyone who may write to an agent can do what the owner can** on that computer. There is no sandbox. Pi Roam has the same limit.
 - **Only a person trusts another computer's host key.** A chat whose computer was removed is refused, so its work never lands on this one by mistake.
 - **Each terminal has its own program,** so it outlives restarts and crashes of Roam.
+- **The search has an index of its own, made from the logs.** It says how far it read each log in the same step as what it read, so a crash can't make it wrong. It reads what is new before each search, and not only once in a while. A number of a message there begins with its time, so the newest come first without sorting.
 - **A script runs in a program of its own.** It takes about 12 ms from start to end, 6 of them for closing off files and the network on a Mac. A call costs 0.02 ms there and back, and 0.13 ms with the journal.
 - **A script's calls run in programs, not in threads.** Nothing stops a thread that waits for a command or for a plugin, and a script can end while its calls run. A program starts in 5 ms and stays for the next calls: 100 reads in turn take 0.05 s, 100 calls of a plugin 0.13 s, and a whole script 25 ms.
 - **A script's answer goes in its journal first and in the chat's log after it.** The journal decides what runs again, so a crash between the two repeats nothing.

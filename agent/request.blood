@@ -30,7 +30,7 @@ priv fn add_inputs(events: [Event], dir: str, mut sent: u64, end: u64, mut out: 
             let blocks: Vec<ai.Block> = []
             if e.by is .Some(who) { blocks.push(ai.text_block(sender(who))) }
             let g = given(events, sent) ?? e.clone()
-            if !g.text.is_empty() { blocks.push(ai.text_block(g.text)) }
+            if e.kind == "fresh" { blocks.push(ai.text_block("The conversation starts afresh here. What was said before is no longer in your context, and this note was left for you:\n\n<handoff>\n${g.text}\n</handoff>")) } else if !g.text.is_empty() { blocks.push(ai.text_block(g.text)) }
             for p in g.pieces {
                 if !p.text.is_empty() { blocks.push(ai.text_block(p.text)) }
                 if !p.image.is_empty() { if (try ai.picture("$dir/images/${p.image}")) is .Ok(.Some(b)) { blocks.push(b.clone()) } }

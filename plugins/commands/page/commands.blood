@@ -34,7 +34,7 @@ struct Way { pub name: str, pub line: str = "", pub icon: str = "", pub to: str 
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
-        roam.Part { name: "menu", slot: "over", reads: ["commands", "sessions", "me", "apps", "minute", "parts/menu.places"] },
+        roam.Part { name: "menu", slot: "over", reads: ["commands", "sessions", "me", "apps", "minute", "parts/menu.places", "slots"] },
         roam.Part { name: "given", slot: "keys", reads: ["commands/keys"] },
         roam.Part { name: "search", slot: "sidebar.header", order: 100, reads: ["commands"] },
         roam.Part { name: "person", slot: "person.menu", order: 50 },
@@ -59,7 +59,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
             if a.what == "happened" { return in_menu(a.happened, m, known) }
             let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
             let found = if !m.open { Vec.new<Hit>() } else { hits(m.find, known, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], me, roam.data<Vec<roam.App>>(a, "apps") ?? [], roam.data<Vec<Way>>(a, "parts/menu.places") ?? [], roam.data<i64>(a, "minute") ?? 0) }
-            roam.Answer { html: menu(m, found) }
+            roam.Answer { html: menu(m, found, (roam.data<Vec<str>>(a, "slots") ?? []).contains("menu.found")) }
         }
     }
 }
@@ -123,11 +123,16 @@ fn first_key(known: [roam.KnownCommand], id: str) -> str {
     ""
 }
 
-fn menu(m: Menu, found: [Hit]) -> str {
+/// What other plugins find for the words, in the slot `menu.found`. `none` says that nothing else was found, and then they say so if they have nothing either.
+@derive(std.Json)
+struct Typed { pub text: str, pub none: bool }
+
+fn menu(m: Menu, found: [Hit], others: bool) -> str {
     if !m.open { return "<style>$STYLE</style><button hidden runs=\"open\" on-click=\"open\"></button>" }
     let rows = ""
     for h in found { rows.push("<button type=\"button\" on-click=\"pick\" data-value=\"${roam.safe(h.value)}\" key=\"${roam.safe(h.value)}\">${h.html}</button>") }
-    let list = if rows.is_empty() { "<p class=\"note\">Nothing found</p>" } else { "${if m.find.trim().is_empty() { "<h2>Commands</h2>" } else { "" }}<div class=\"list\" picks key=\"found ${roam.safe(m.find)}\">$rows</div>" }
+    let more = if others && !m.find.trim().is_empty() { roam.slot("menu.found", "", roam.json(Typed { text: m.find.clone(), none: rows.is_empty() }).encode()) } else { "" }
+    let list = if rows.is_empty() && more.is_empty() { "<p class=\"note\">Nothing found</p>" } else { "${if m.find.trim().is_empty() { "<h2>Commands</h2>" } else { "" }}<div class=\"list\" picks key=\"found\">$rows$more</div>" }
     "<style>$STYLE</style><dialog class=\"command-menu\" on-close=\"close\" aria-label=\"Search commands and places\"><button hidden runs=\"open\" on-click=\"close\"></button><form on-submit=\"none\"><div class=\"command-field\">${roam.icon(roam.icons.SEARCH)}<input id=\"command-find\" name=\"find\" value=\"${roam.safe(m.find)}\" placeholder=\"Search commands and chats\" aria-label=\"Search commands and places\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" on-input=\"find\" on-escape=\"close\" autofocus><button type=\"button\" class=\"quiet sign\" on-click=\"close\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</button></div><div class=\"command-found\">$list</div></form></dialog>"
 }
 

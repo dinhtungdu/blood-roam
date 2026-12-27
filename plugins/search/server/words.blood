@@ -1,0 +1,315 @@
+/// The words of a text and of a question, so that both mean the same to the index.
+///
+/// SQLite's own reader of words makes letters small and leaves out their marks, so "tieng" finds "tiếng". Two things it doesn't do are done here.
+/// It takes a row of Chinese, Japanese or Korean characters for one word, so each gets a space around it, and a sign of its own stands where two of them don't touch, as in Pi.
+/// And it can't tell "bán" from "bạn", so the words with marks are written once more as one types them in Telex, "bans" and "banj", for a column of their own.
+namespace search.server
+
+/// A letter with a mark: the letter without it, how Telex writes it, and its tone, which is 0 for none. Letters of other languages have only the first.
+@derive(Copy)
+struct Letter { base: u8 = 0, second: u8 = 0, tone: u8 = 0 }
+
+/// Every letter with a mark up to U+1EF9, by its number.
+struct Letters { all: Vec<Letter> }
+
+const TONES: [u8; 5] = b"fsrxj"
+
+fn letters() -> Letters {
+    let out = Letters { all: Vec.filled(7930, Letter {}) }
+    for line in roam.MARKED {
+        let b = std.bytes.of_str(line)
+        let second: u8 = if b[2] == ' ' { 0 } else { b[2] }
+        let from: u64 = if second == 0 { 3 } else { 4 }
+        // One with a mark of its own comes first without a tone.
+        let i: u64 = if second == 0 { 1 } else { 0 }
+        for c in std.text.chars(line[from..line.len()]) {
+            if second == '-' { out.all[c.to_u64()] = Letter { base: b[0], second } } else {
+                out.all[c.to_u64()] = Letter { base: b[0], second, tone: if i == 0 { 0 } else { TONES[i - 1] } }
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+fn Letters.of(l: Letters, c: std.text.Char) -> Letter { if c < 0xC0 || c.to_u64() >= l.all.len() { Letter {} } else { l.all[c.to_u64()] } }
+
+/// The same for a mark that stands after its letter, as a Mac writes the names of files.
+fn after_letter(c: std.text.Char) -> Letter {
+    match c {
+        0x300 => Letter { tone: 'f' }
+        0x301 => Letter { tone: 's' }
+        0x309 => Letter { tone: 'r' }
+        0x303 => Letter { tone: 'x' }
+        0x323 => Letter { tone: 'j' }
+        0x306 | 0x31B => Letter { second: 'w' }
+        // This one doubles its letter.
+        0x302 => Letter { second: '^' }
+        _ => Letter {}
+    }
+}
+
+/// Marks that belong to the character before them.
+fn is_mark(c: std.text.Char) -> bool { c >= 0x300 && c <= 0x36F || c == 0x3099 || c == 0x309A || c >= 0xFE00 && c <= 0xFE0F }
+
+fn is_word(c: std.text.Char) -> bool { if c < 128 { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' } else { is_mark(c) || std.text.is_alphanumeric(c) } }
+
+/// Chinese, Japanese and Korean characters, which are written without spaces.
+fn is_cjk(c: std.text.Char) -> bool {
+    if c < 0x1100 { return false }
+    c <= 0x11FF || c >= 0x2E80 && c <= 0x2FDF || c == 0x3005 || c == 0x3007 || c >= 0x3021 && c <= 0x3029 || c >= 0x3041 && c <= 0x3096 || c >= 0x309D && c <= 0x30FA || c >= 0x30FC && c <= 0x30FF
+        || c >= 0x3130 && c <= 0x318F || c >= 0x31F0 && c <= 0x31FF || c >= 0x3400 && c <= 0x4DBF || c >= 0x4E00 && c <= 0x9FFF || c >= 0xA960 && c <= 0xA97F || c >= 0xAC00 && c <= 0xD7FF
+        || c >= 0xF900 && c <= 0xFAFF || c >= 0xFF66 && c <= 0xFF9D || c >= 0xFFA0 && c <= 0xFFDC || c >= 0x20000 && c <= 0x323AF
+}
+
+/// Stands between two such characters that don't touch. Without it 压缩 would also be found in 解压，缩小.
+const GAP: str = "zqgapqz"
+
+/// One word of a text, from the byte `from` to `to`. `plain` is without marks, `telex` with them, and empty for a word that has none.
+struct Word { from: u64, to: u64, plain: str, telex: str = "" }
+
+/// The words of a text in their order. A gap is a word without a length.
+fn words(l: Letters, text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let plain = ""
+    let telex = ""
+    let tone: u8 = 0
+    let marked = false
+    let from: u64 = 0
+    // Whether the last word is one of those characters, and whether something stood after it.
+    let cjk = false
+    let gap = false
+    let at: u64 = 0
+    for c in std.text.chars(text) {
+        let here = at
+        at += if c < 128 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let single = is_cjk(c)
+        if single || !is_word(c) {
+            if !plain.is_empty() {
+                if marked && tone != 0 { telex.push_scalar(tone.to_u32()) }
+                out.push(Word { from, to: here, plain: plain.clone(), telex: if marked { telex.clone() } else { "" } })
+                plain = ""
+                telex = ""
+                tone = 0
+                marked = false
+                cjk = false
+            }
+            if single {
+                if cjk && gap { out.push(Word { from: here, to: here, plain: GAP }) }
+                let one = ""
+                one.push_char(c)
+                out.push(Word { from: here, to: at, plain: one })
+                cjk = true
+                gap = false
+            } else { gap = true }
+            continue
+        }
+        // A mark after such a character is a part of it.
+        if plain.is_empty() && is_mark(c) {
+            if cjk && !gap { out[out.len() - 1].to = at }
+            continue
+        }
+        if plain.is_empty() { from = here }
+        if is_mark(c) {
+            let m = after_letter(c)
+            if m.second == 0 && m.tone == 0 { continue }
+            marked = true
+            if m.tone != 0 { tone = m.tone }
+            if m.second == 'w' { telex.push_byte('w') }
+            if m.second == '^' { telex.push_scalar(std.bytes.of_str(telex)[telex.len() - 1].to_u32()) }
+            continue
+        }
+        let low = std.text.lower_char(c)
+        let m = l.of(low)
+        if m.base == 0 {
+            plain.push_char(low)
+            telex.push_char(low)
+            continue
+        }
+        plain.push_scalar(m.base.to_u32())
+        telex.push_scalar(m.base.to_u32())
+        if m.second == '-' { continue }
+        marked = true
+        if m.second != 0 { telex.push_scalar(m.second.to_u32()) }
+        if m.tone != 0 { tone = m.tone }
+    }
+    if !plain.is_empty() {
+        if marked && tone != 0 { telex.push_scalar(tone.to_u32()) }
+        out.push(Word { from, to: text.len(), plain, telex: if marked { telex } else { "" } })
+    }
+    out
+}
+
+/// What the index keeps of a text: all of its words, and those with marks once more.
+fn kept_words(l: Letters, text: str) -> (str, str) {
+    let plain = ""
+    let marks = ""
+    for w in words(l, text) {
+        plain.push(w.plain)
+        plain.push(" ")
+        if !w.telex.is_empty() {
+            marks.push(w.telex)
+            marks.push(" ")
+        }
+    }
+    (plain, marks)
+}
+
+/// One thing that has to be in a text: words next to each other. With `open` the last one may go on.
+struct Term { words: Vec<Word>, open: bool = false }
+
+/// What was asked for: words, "words in quotes" for a phrase, and `word*` for its beginning. Something with signs in it, as next/diff.ts, is a phrase.
+/// While someone is `typing`, the last word may go on too, once it has two letters.
+fn terms(l: Letters, asked: str, typing: bool) -> Vec<Term> {
+    let out: Vec<Term> = []
+    let parts = asked.split("\"")
+    for i in 0..parts.len() {
+        // What stands between two quotes.
+        if i % 2 == 1 && i + 1 < parts.len() {
+            let all = words(l, parts[i])
+            if !all.is_empty() { out.push(Term { words: all }) }
+            continue
+        }
+        let bare = std.text.split_whitespace(parts[i])
+        for k in 0..bare.len() {
+            let all = words(l, bare[k])
+            if all.is_empty() { continue }
+            let last = typing && i + 1 == parts.len() && k + 1 == bare.len() && !parts[i].ends_with(" ") && all[all.len() - 1].plain.len() > 1
+            out.push(Term { words: all, open: last || bare[k].ends_with("*") })
+        }
+    }
+    out
+}
+
+/// The question for the column with all words, and the one for the words with marks, which is empty without any.
+fn matches_of(all: [Term]) -> (str, str) {
+    let plain: Vec<str> = []
+    let marks: Vec<str> = []
+    for t in all {
+        plain.push("\"${std.text.join(t.words.map { w => w.plain.clone() }, " ")}\"${if t.open { "*" } else { "" }}")
+        for i in 0..t.words.len() { if !t.words[i].telex.is_empty() { marks.push("\"${t.words[i].telex}\"${if t.open && i + 1 == t.words.len() { "*" } else { "" }}") } }
+    }
+    (std.text.join(plain, " AND "), std.text.join(marks, " AND "))
+}
+
+/// Whether the words from `at` on are the ones of a term. With `exact` their marks have to fit too.
+fn stands(t: Term, all: [Word], at: u64, exact: bool) -> bool {
+    if at + t.words.len() > all.len() { return false }
+    for i in 0..t.words.len() {
+        let want = t.words[i]
+        let has = all[at + i]
+        let open = t.open && i + 1 == t.words.len()
+        if !(has.plain == want.plain || open && has.plain.starts_with(want.plain)) { return false }
+        if exact && !want.telex.is_empty() && !(has.telex == want.telex || open && has.telex.starts_with(want.telex)) { return false }
+    }
+    true
+}
+
+/// A piece of a text around what was found, on one line. `marks` are the places of what was found in it: from and to of each, one after the other.
+struct Excerpt { text: str, marks: Vec<u64> }
+
+const LONGEST: u64 = 240
+/// How much stands before the first word that was found, so that it is still among the first when only two lines show.
+const BEFORE: u64 = 40
+
+fn excerpt(l: Letters, text: str, asked: [Term]) -> Excerpt {
+    let all = words(l, text)
+    let found: Vec<(u64, u64)> = []
+    let exact: Option<u64> = Option.None
+    let i: u64 = 0
+    while i < all.len() {
+        let len: u64 = 0
+        for t in asked { if stands(t, all, i, false) {
+            if t.words.len() > len { len = t.words.len() }
+            if exact.is_none() && stands(t, all, i, true) { exact = .Some(all[i].from) }
+        } }
+        if len == 0 { i += 1 } else {
+            found.push((all[i].from, all[i + len - 1].to))
+            i += len
+        }
+    }
+    let first = exact ?? (if found.is_empty() { 0 } else { found[0].0 })
+    let from = if first > BEFORE { text.floor_char_boundary(first - BEFORE) } else { 0 }
+    // It begins with a whole word, when one is near.
+    if from > 0 { for w in all { if w.from >= from && w.from <= first {
+        from = w.from
+        break
+    } } }
+    let end = if text.len() > from + LONGEST { text.floor_char_boundary(from + LONGEST) } else { text.len() }
+    let out = Excerpt { text: if from > 0 { "…" } else { "" }, marks: [] }
+    let at = from
+    let next: u64 = 0
+    while next < found.len() && found[next].0 < from { next += 1 }
+    let b = std.bytes.of_str(text)
+    let piece = from
+    while at <= end {
+        let opens = next < found.len() && at == found[next].0
+        let closes = next < found.len() && at == found[next].1 && out.marks.len() % 2 == 1
+        // Line breaks and more than one space are one, and the signs that make a text bold or code are left out.
+        let sign = at < end && (b[at] == '\n' || b[at] == '\r' || b[at] == '\t' || b[at] == '`' || b[at] == '*' || b[at] == ' ')
+        if opens || closes || sign || at == end {
+            out.text.push(text[piece..at])
+            piece = at
+        }
+        if closes {
+            out.marks.push(out.text.len())
+            next += 1
+            if next < found.len() && at == found[next].0 { out.marks.push(out.text.len()) }
+        } else if opens { out.marks.push(out.text.len()) }
+        if sign {
+            if b[at] != '`' && b[at] != '*' && !out.text.is_empty() && !out.text.ends_with(" ") { out.text.push(" ") }
+            piece = at + 1
+        }
+        at += 1
+    }
+    if out.marks.len() % 2 == 1 { out.marks.push(out.text.len()) }
+    if end < text.len() { out.text.push("…") }
+    out
+}
+
+priv fn line(all: Vec<Word>) -> str { std.text.join(all.map { w => if w.telex.is_empty() { w.plain.clone() } else { "${w.plain}(${w.telex})" } }, " ") }
+
+test "words lose their marks, and those that have some are kept as they are typed" {
+    let l = letters()
+    assert line(words(l, "Tiếng VIỆT, đường 3!")) == "tieng(tieengs) viet(vieetj) duong(dduwowngf) 3"
+    // The same letters with their marks after them, and a tone that stands on the other letter.
+    assert line(words(l, "tie\u{302}\u{301}ng du\u{31B}o\u{31B}\u{300}ng")) == "tieng(tieengs) duong(duwowngf)"
+    assert line(words(l, "hòa hoà")) == "hoa(hoaf) hoa(hoaf)" && line(words(l, "Müller Łódź tx_draft")) == "muller lodz(lodzs) tx draft"
+}
+
+test "each Chinese, Japanese and Korean character is a word, and a gap between two shows" {
+    let l = letters()
+    assert line(words(l, "解压，缩小")) == "解 压 $GAP 缩 小" && line(words(l, "用React写 か\u{3099}き")) == "用 react 写 $GAP か き"
+    assert line(words(l, "한국어 test")) == "한 국 어 test" && matches_of(terms(l, "压缩", true)).0 == "\"压 缩\"*"
+}
+
+test "a question is words, phrases and beginnings" {
+    let l = letters()
+    let q = matches_of(terms(l, "next/diff.ts \"move dialog\" pre* AND", false))
+    assert q.0 == "\"next diff ts\" AND \"move dialog\" AND \"pre\"* AND \"and\"" && q.1.is_empty()
+    assert matches_of(terms(l, "bán hà", true)).0 == "\"ban\" AND \"ha\"*" && matches_of(terms(l, "bán hà", true)).1 == "\"bans\" AND \"haf\"*"
+    assert matches_of(terms(l, "ten ", true)).0 == "\"ten\"" && matches_of(terms(l, "t", true)).0 == "\"t\"" && terms(l, " -- \"\" ", true).is_empty()
+    assert matches_of(terms(l, "say \"half", true)).0 == "\"say\" AND \"half\"*"
+}
+
+priv fn shown(text: str, asked: str) -> str {
+    let l = letters()
+    let e = excerpt(l, text, terms(l, asked, true))
+    let out = ""
+    let at: u64 = 0
+    for i in 0..e.marks.len() {
+        out.push(e.text[at..e.marks[i]])
+        out.push(if i % 2 == 0 { "[" } else { "]" })
+        at = e.marks[i]
+    }
+    out.push(e.text[at..e.text.len()])
+    out
+}
+
+test "an excerpt is around the first match, on one line" {
+    assert shown("We **move**\n\nthe  dialog `now`", "move dia") == "We [move] the [dialog] now"
+    assert shown("Bạn bán gì?", "bán") == "[Bạn] [bán] gì?" && shown("解压，缩小。压缩", "压缩") == "解压，缩小。[压缩]" && shown("nothing", "x") == "nothing"
+    let long = "${"word ".repeat(100)}needle${" more".repeat(100)}"
+    let got = shown(long, "needle")
+    assert got.starts_with("…word word") && got.contains("[needle] more") && got.ends_with("…") && got.len() < 260
+}

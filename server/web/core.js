@@ -756,7 +756,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
     // What rests has no use for the cursor, and a phone's keyboard goes with it.
     if (document.activeElement?.closest("[at-rest]")) document.activeElement.blur()
-    for (const list of root.querySelectorAll("[picks]")) if (!list.querySelector("[aria-selected]")) mark(list, 0)
+    // The first is marked until someone goes to another one, also when a better one came in over it.
+    for (const list of root.querySelectorAll("[picks]")) if (!list.moved || !list.querySelector("[aria-selected]")) mark(list, 0)
     for (const el of root.querySelectorAll("[autofocus]")) {
       if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
       el.greeted = true
@@ -908,6 +909,9 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (!el.matches(PRESSED) && !getSelection().isCollapsed) return
     }
     if (kind === "submit" || kind === "contextmenu") event.preventDefault()
+    // What was typed is something to do and no text to send, as a list with `takes-send` says. Then Send is a press on its marked button.
+    const instead = kind === "submit" && el.querySelector("[takes-send] [aria-selected]")
+    if (instead) return instead.click()
     const fields = kind === "submit" ? Object.fromEntries([...new FormData(el)].filter(([, v]) => typeof v === "string")) : {}
     if (kind === "change" && el.type === "file") return
     // What stands before the cursor, for a list of names that fit the word there.
@@ -963,19 +967,24 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (i === at) el.scrollIntoView({ block: "nearest" })
     }
   }
+  function move(list, at) {
+    list.moved = true
+    mark(list, at)
+  }
+  root.addEventListener("input", ({ target }) => target.form?.querySelectorAll("[picks]").forEach((list) => (list.moved = false)))
   root.addEventListener("mousemove", ({ target }) => {
     const el = target.closest("[picks] button")
-    if (el && !el.hasAttribute("aria-selected")) mark(el.closest("[picks]"), [...el.closest("[picks]").querySelectorAll("button")].indexOf(el))
+    if (el && !el.hasAttribute("aria-selected")) move(el.closest("[picks]"), [...el.closest("[picks]").querySelectorAll("button")].indexOf(el))
   })
   root.addEventListener("keydown", (event) => {
     const list = event.target.form?.querySelector("[picks]:not([hidden])")
     const all = [...(list?.querySelectorAll("button") ?? [])]
     if (!all.length || event.isComposing || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
     const at = all.findIndex((el) => el.hasAttribute("aria-selected"))
-    if (event.key === "ArrowDown") mark(list, (at + 1) % all.length)
-    else if (event.key === "ArrowUp") mark(list, (at || all.length) - 1)
+    if (event.key === "ArrowDown") move(list, (at + 1) % all.length)
+    else if (event.key === "ArrowUp") move(list, (at || all.length) - 1)
     // One for what was typed before is no answer to what stands there now.
-    else if (event.key === "Enter" || event.key === "Tab") list.closest("[data-now-late]") || all[at].click()
+    else if (event.key === "Enter" || event.key === "Tab") all[at].closest("[data-now-late]") || all[at].click()
     else if (event.key === "Escape") list.hidden = true
     else return
     event.preventDefault()

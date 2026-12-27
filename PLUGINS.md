@@ -151,6 +151,10 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `autofocus` | on a field: gets the focus when it comes on the page, except on a phone |
 | `key` or `id` | tells apart the items of a list, so each keeps its focus and scrolling when others come and go |
 
+In a form's list with `picks` the first is marked until the person goes to another one. Buttons that other plugins add in a slot inside it count too.
+
+With `takes-send` on such a list, sending the form presses the marked button, for a text that is a command and no message.
+
 A list that loses items at one end needs a `key` on each item and on what stands after it, or the fields after it are made anew.
 
 A `<dialog>` opens as soon as it is drawn. Draw it only while the state says it is open, and close it on `on-close`. A press beside it and the browser's Back close it too. Don't open one from another: change what is in it.
@@ -182,17 +186,17 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`, under its name, which stays while the rest goes by. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
 | `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing` | yours |
 | `place.project` | instead of `start`, the main side at a project's address. The project is `place.at` | |
-| `chat.menu` | the end of a chat's menu. `a.given` has the `session` | |
+| `chat.menu` | the end of a chat's menu. `a.given` has the `session` | `context/menu` |
 | `sidebar` | the sidebar, which only the chats have | `sidebar/sidebar` |
 | `sidebar.header` | its top | `commands/search` (order 100), `sidebar/new` (200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100) |
 | `sidebar.foot` | its end | |
-| `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `subagents/tab` (50), `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
-| `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `subagents/pane`, `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
+| `side.tabs` | the links at the top of what is next to the chat. Link to `roam.link(place.with("NAME", ""))`, and draw it as open with `roam.current(place.view == "NAME")` | `subagents/tab` (50), `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400), `debug/tab` (500) |
+| `side.NAME` | what is next to the chat when `place.view` is NAME, at `#SESSION/-/NAME`. What follows in the address is in `place.what`, for you to say what is open | `subagents/pane`, `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane`, `debug/pane` as `steps` |
 | `chat` | the main side of a session | `chat/chat` |
 | `chat.header` | after the chat's name in the bar | |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
-| `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
+| `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.fresh`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
 | `chat.entry` | something that a plugin put in the chat, as one quiet line | `chat/entry` |
 | `chat.entry.PLUGIN/ENTRY` | one kind of those, instead of `chat.entry`. Then it always shows | |
 | `chat.tool` | any tool call, also a `roam.Item`, among the steps that a press unfolds | `chat/tool` |
@@ -203,14 +207,15 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `preferences/theme` (50), `chat/detail` (100), `commands/way` (200) |
 | `place.sets` | what is set for a place and holds below it, as `<h3>` and `<ul class="rows">` in its settings. `a.given` is the place as a `roam.Thing` | `chats/defaults` (100), `control/tools` (200) |
 | `menu.places` | places for the command menu, given and not drawn | `subagents/places` |
+| `menu.found` | what else fits what is typed in the command menu, as `<button type="button">`s. `a.given` has the `text`, and `none` when no command or chat fits | `search/menu` |
 | `keys` | changes to the keys of commands, given and not drawn, as `roam.KeyChange` | `commands/given` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
 | `chat.above` | between the chat and the composer | `subagents/bar` (50) |
 | `composer` | the box to write in. With `{"start":{"at":"roam","cwd":"","on":""}}` as `a.given` its first message makes a chat there | `composer/composer` |
-| `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far, and in `word` the word at the cursor, such as `@rea` | `mentions/menu`, `prompt/menu` |
+| `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far, and in `word` the word at the cursor, such as `@rea` | `mentions/menu`, `prompt/menu`, `context/slash` |
 | `mentions.list` | the list under `@`, with what was found as `a.given` | `mentions/list` |
 | `composer.controls` | next to Send | |
-| `composer.below` | under the box | `models/model` |
+| `composer.below` | under the box | `models/model` (100), `context/line` (200) |
 
 A part without an `order` has 100. One with `kept: true` keeps its state in this browser for good, which is for how the person set something up, such as what they folded.
 
@@ -547,7 +552,7 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
   `roam.ToolCall`, with the tool's full name, and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
   `mentions` is what the message names and `files` has the paths of the attached ones. What you should read after the message goes in `pieces`, each a text or a picture in the session's folder of pictures. `plugins/mentions/server` does that.
-  `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one.
+  `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one. `focus` has what a person wants kept in it, when they asked for it.
 - `jobs`, `adds`, `follows` and `hears`: its kinds of job, what it adds to other plugins, and what it wants to know of them, each described in its own part here.
 
 ### Names in a message
@@ -639,6 +644,12 @@ When it is what a person did in your plugin, say `by: c.by.clone()`, and it is t
 So a tool that has a helper do something is: start a conversation with `parent` and `call` when `c.wake` is empty, then wait. On `signal`, answer its `text`. On `message`, wait on. When the agent calls it several times at once, in one script or in several of one reply, the helpers work at the same time.
 A helper has the same tools, so it could start helpers too. To forbid that, give the method `main: true`.
 On the page, `roam.chat(id)` in a part shows the chat of another conversation of the session with a message box of its own, next to the main one.
+
+**What was said** in any conversation is there word for word, for a plugin that searches in it or sums it up. `host.logs()?` says how long each log is, so you only read those that grew, and `host.said(host.ToRead { conversation, from, most })?` gives the messages from a number on.
+Neither looks at who may see them: before you show any, compare with `host.chats_of(c)?`, which has every chat that who asks can see. `plugins/search/server` does all of that. To find something, ask it: `host.other_for(c, "search@1", "find", json)`.
+With `steps: true` there is also what each request to the model had and cost, as `plugins/debug` shows it.
+
+**What an agent has in its head**: `host.spent(session)?` says for each conversation how full its context is, what fills it and what it cost. `host.shorten(c, conversation, text)?` has one summed up, with `text` on what matters, and `host.fresh(c, conversation, note)?` starts one afresh: its agent goes on with the note and nothing from before it. Both wait until the step under way is over, and the chat still shows everything.
 
 `host.add` can also send files that are in the session's folder `files` already, and `later: true` has an agent at work read it when it is done.
 

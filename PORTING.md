@@ -12,8 +12,8 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 2 | 29 | 10 | 3 |
-| Their features, with the base | 189 | 51 | 139 | 7 |
+| Pi's 44 plugins | 4 | 30 | 7 | 3 |
+| Their features, with the base | 204 | 52 | 123 | 7 |
 | Studio's features | 30 | 9 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 16 differ and 2 are missing here.
@@ -145,7 +145,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: the same. `codemode/`, `agent/script.blood`. See "Code mode" below.
 - **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: the same, as events in the log. An `asking` event says what the agent was given, and until then a message can be taken back. A stop gives people their messages back, drops those of other chats' agents, and keeps the rest, as in Pi. `host/queue.blood`, `agent/log.blood` (`claim`, `place_later`).
 - **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: the same, each in a program of its own when there are several. No tool can say no yet. Changes of one file wait for each other. `agent/main.blood` (`run_calls`), `agent/script.blood` (`Hands`).
-- **B11.** Pi: shortens early in the background, by hand and with words of your own, starts fresh with a note, and branches at any entry. `durable/src/harness/compaction.ts`. We: shortens when it must. `agent/shorten.blood`.
+- **B11.** Pi: shortens early in the background, by hand and with words of your own, starts fresh with a note, and branches at any entry. `durable/src/harness/compaction.ts`. We: shortens when it must and by hand, and starts afresh with a note, as events in the log. Not early in the background, and no branches yet. `agent/shorten.blood`, `host/context.blood`.
 - **B12.** Both: before and after a tool, before a request, before shortening. Pi also: before the provider's request, when the model wants to end, after a run. `durable/README.md` "Hooks". We: `roam/part.blood` (`About`).
 
 **C. Plugins (Chord)**
@@ -369,6 +369,9 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Choose light or dark | yes, for the person who asks | `preferences__set` | their settings |
 | Change the core and go back | yes | `control__apply_core` and others, or the command `roam` | edit and `restart` |
 | Start a chat, see chats | with a role | `chats__make`, `chats__list` | `session.make`, `workspaces` |
+| Shorten a chat, start it afresh with a note, see how full it is and what it cost | yes, its own; elsewhere with a role | `context__shorten`, `context__handoff`, `context__figures`. Its words say to do the first two only when the person asks | the last two people only |
+| See the steps of a chat, with what the model got | yes, in its own chat | `debug__steps`, `debug__text` | people only |
+| Search in what was said | yes, in its own chat; elsewhere with a role | `search__find` | its own chat only |
 | Rename and archive a chat, a project or a thing | yes, its own chat; elsewhere with a role | `things__rename`, `things__archive`, `things__restore` | `session.configure`, things tools |
 | Move and delete one | with a role around it, and never delete its own chat | `things__move`, `things__delete` | things tools |
 | Pin a chat | people only | Each person's pins are their own | none |
@@ -493,12 +496,13 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Keys for everyone in a file, `keybindings.json` in the data folder. A wrong entry is left out, and the page says why
 - More here: the agent changes someone's keys for them
 
-### pi.context · missing
+### pi.context · ported
 
-- [ ] The agent searches its own earlier messages
-- [ ] And reads them back word for word
-- [ ] Hand off: a fresh start with a note, in the same chat
-- [ ] Switches for the three
+- [x] The agent searches its own earlier messages, also after a summary or a fresh start
+- [x] And reads them back word for word
+- [x] Hand off: a fresh start with a note, in the same chat. By the agent when the person asks, and by the person
+- [x] Switches for the three, as for every tool
+- Differs: a script of the agent can hand off too, because here only scripts call a plugin's tools
 
 ### pi.control · ported
 
@@ -516,12 +520,12 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - Differs: an agent asks the owner before it installs or updates what others made. A plugin of others is built with the libraries it was made with. There is no command to install one, only the page and the tool
 - More here: a version that breaks gives way to the one before it, and `/safe` draws the page as it was shipped
 
-### pi.debug · missing
+### pi.debug · part
 
-- [ ] What the model got: the prompt by section and the tools
-- [ ] Each request with its tokens, cache and cost
-- [ ] What fills the context
-- [ ] The log and the state as they are stored
+- [~] What the model got: the instructions and its own tools, each time they changed. Missing: by section. Chats from before this have none
+- [x] Each request with its tokens, cache and cost, next to the chat as "Steps"
+- [x] What fills the context, counted by letters
+- [~] The log as it is stored. A step unfolds to its whole text. Missing: the raw events and the state
 
 ### pi.docs · part
 
@@ -724,12 +728,14 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Stop ends all it started
 - More here: a turn goes on while the server restarts
 
-### pi.search · missing
+### pi.search · ported
 
-- [ ] What was said, in all chats you may read
-- [ ] A result opens the chat at that message
-- [ ] The agent searches its own chat with the same index
-- [ ] Chinese, Japanese and Korean words
+- [x] What was said, in all chats you may read, also in the archive. In the command menu while you type, and on a page of its own
+- [x] A result opens the chat at that message, also one far up in a long chat
+- [x] The agent searches its own chat with the same index
+- [x] Chinese, Japanese and Korean words
+- Differs: the newest come first. Pi sorts by how well they fit, which SQLite in Blood can't do yet
+- More here: Vietnamese with and without its marks, the agent searches the other chats it has a role in, and what was said is found at once, also in a chat that no agent has open
 
 ### pi.secrets · part
 
@@ -754,7 +760,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] What is new since you last looked
 - [ ] Who is here
 - [ ] Messages to the people, which the agent hears later
-- [ ] What the chat cost
+- [x] What the chat cost, with its subagents and tools
 - [ ] Branch a chat
 - [x] The agent makes chats, names them and changes their model
 - [x] A plugin reads a chat's answers and speaks under its own name
@@ -866,7 +872,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] What the agent read when a plugin changed a message
 - [x] The box keeps what you typed, also when sending failed
 - [x] Stop
-- [~] A summary shows where the chat was shortened. Missing: cancel it
+- [x] A line shows where the chat was shortened or started afresh, and unfolds to what the agent got. Stop cancels a shortening
 - [x] A run of work as one line that sums up, and unfolds where it stands
 - [~] The steps of a run in a view of their own. They unfold in the chat instead, as Studio wants what unfolds to. Missing: the view beside it
 - [x] How much shows, as your own choice
@@ -879,8 +885,8 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Send after the run: hold Send, or Alt+Enter. What waits has Edit and Cancel
 - [x] Stop puts what was queued back in the box, on whichever browser is there first
 - [x] A message can be edited and sent again
-- [ ] Shorten by hand, with `/compact`
-- [ ] How full the context is, the cache and the cost
+- [x] Shorten by hand, with `/compact` and words on what matters, or from the menus
+- [x] How full the context is, the cache and the cost. The line has the first and the last, and a press shows all
 - [~] A link to one message works. Missing: a button that copies it
 - [x] A plugin's own kind of entry
 
@@ -944,7 +950,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A helper that belongs to a call, or to the chat and goes on after the call
 - [x] The same message sent twice counts once
 - [~] Several conversations. Missing: branches
-- [ ] A fresh start with a note
+- [x] A fresh start with a note
 - [ ] Shortening early, in the background
 - [ ] A run that failed goes on without a new message
 - [ ] A limit on turns
@@ -1006,7 +1012,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 - [~] A chat ends in one row: replies, a small pill, Stop. Missing: suggested replies and the microphone, which nothing here has yet
 - [x] The pill opens the message box, and it goes when left empty
 - [x] The way to the chat's end, with a dot for a new answer
-- [~] The line with model, branch and cost, when you want it. It has the model. Missing: branch and cost, which nothing here shows yet
+- [~] The line with model, branch and cost, when you want it. It has the model, how full the context is and the cost. Missing: branch
 - [x] Archive, Rename and Pin at a press on the name
 - [~] Room for the keyboard. Tried in Chrome, with a keyboard beside the page and one over it. Missing: a look at it on a real iPhone
 
@@ -1043,7 +1049,7 @@ These touch the same few files, so one worker does them one after another: `host
 3. Studio's Home, the sidebar and the foot of the phone
 4. Preferences and settings (D5). The theme and what new chats start with are there
 5. Attach files, `@`, Copy, Quote, send later, Stop gives back. Done
-6. Search and the context tools
+6. Search and the context tools. Done
 7. The page of plugins, with on and off. Done
 
 **4. More than coding.**

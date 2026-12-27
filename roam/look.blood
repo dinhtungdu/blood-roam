@@ -47,9 +47,17 @@ test "a time in a list is its largest whole unit" {
 
 /// How well a name fits what someone types to find it, as in Pi: 100 for the same, 80 when it begins so, 60 when words in it do, 50 when it is somewhere inside,
 /// 1 to 20 when only the letters come in that order ("snnt" for Sonnet), and 0 for not at all. Everything fits nothing.
+/// Marks don't matter, but a name with the same ones comes first.
 pub fn fit(typed: str, name: str) -> u64 {
     let want = std.text.lower(typed.trim())
     let own = std.text.lower(name)
+    let as_is = fit_lower(want, own)
+    if as_is >= 50 { return as_is }
+    let without = fit_lower(bare(want), bare(own))
+    if without > as_is + 1 { without - 1 } else { as_is }
+}
+
+priv fn fit_lower(want: str, own: str) -> u64 {
     if want.is_empty() { return 1 }
     if own == want { return 100 }
     if own.starts_with(want) { return 80 }

@@ -39,6 +39,9 @@ struct Start { pub at: str = "roam", pub cwd: str = "", pub on: str = "" }
 @derive(std.Json)
 struct Given { pub start: Option<Start> = Option.None }
 
+@derive(std.Json)
+struct Thing { pub thing: str }
+
 /// A person's choice, from the chat plugin.
 @derive(std.Json)
 struct Settings { pub line: bool = false }
@@ -58,6 +61,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return happened(a.happened, s, start, d) }
     let below = "<div class=\"below${if (roam.data<Settings>(a, "chat@1/settings") ?? Settings {}).line || start.is_some() { " wanted" } else { "" }}\">${roam.slot("composer.below", "", if start is .Some(at) { roam.json(at).encode() } else { "null" })}</div>"
     if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>$below" } }
+    if s.archived > 0 { return roam.Answer { html: "<p class=\"note reading put-away\">In the archive${if roam.may(s.role, "editor") { "<button class=\"quiet\" on-click=\"restore\">Restore</button>" } else { "" }}</p>$below" } }
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
     let empty = d.empty()
     let rests = start.is_none() && empty && !d.open
@@ -119,6 +123,7 @@ fn is_picture(name: str) -> bool {
 
 fn happened(h: roam.Happened, s: roam.Session, start: Option<Start>, move d: Draft) -> roam.Answer {
     match h.name {
+        "restore" => return roam.Answer { calls: [roam.Call { to: "things@1/restore", args: roam.json(Thing { thing: s.id.clone() }) }] }
         "typed" => {
             d.text = h.value.clone()
             d.before = h.fields.lookup("before") ?? h.value.clone()

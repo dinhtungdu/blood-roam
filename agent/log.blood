@@ -6,7 +6,7 @@ namespace agent
 /// The version of this format, which the first line has. A change makes it one more, and `read` turns the older one into it.
 pub const LOG_VERSION: u64 = 1
 
-/// `kind` is start, model, user, queued, taken, asking, entry, given, delta, thinking, assistant, call, output, waiting, signal, result, shortening, summary, retry, resumed, error, stopped or done.
+/// `kind` is start, model, user, queued, taken, asking, entry, fresh, prompt, given, delta, thinking, assistant, call, output, waiting, signal, result, shorten, shortening, summary, kept, retry, resumed, error, stopped or done.
 /// A user event is a message from whoever `by` says: a person, another agent or a plugin. An entry event is a plugin's own: `entry` says which kind of
 /// its own, as "todos/added", and `data` what it is. Its text is for the model, and without one only the chat shows it.
 /// A queued event is one that is for after the work, and its turn makes a user event of it, with its number in `seen`. A taken event takes the message `seen` back.
@@ -19,6 +19,9 @@ pub const LOG_VERSION: u64 = 1
 /// in `blocks`. What it got and answered is short here, because the script's journal has all of it. The model never sees these.
 /// An output event has the next piece of what the command of a call prints while it runs. Its result has all of it, so only the page reads these.
 /// A summary event stands for everything before the event `seen`, as `agent/shorten.blood` says, and a shortening event comes before it.
+/// A shorten event asks for that by hand, with words on what matters in `text`, and a kept event says why it didn't happen.
+/// A fresh event is a message too, the note of a fresh start: once the step under way is over the model gets nothing from before it, as `agent/shorten.blood` says.
+/// A prompt event says that the model is told something else besides the conversation from here on. The instructions and its tools are in the file `prompt-SEEN.json`, and how long they are in `data`.
 /// A stopped event says in `by` who stopped it. The answer to a message with `back` goes there, which `host/helpers.blood` sees to.
 /// A model event holds "provider/id" in `model` and the thinking level in `text`. It counts from the next request on.
 /// Empty parts are left out, so a line stays short.
@@ -62,8 +65,8 @@ pub struct Event {
     @std.Json(omit_empty: true) pub at: Option<i64> = Option.None
 }
 
-/// Whether it is something the model has to answer: a message, or a plugin's entry with words for the model.
-pub fn is_input(e: Event) -> bool { e.kind == "user" || e.kind == "entry" && !e.text.is_empty() }
+/// Whether it is something the model has to answer: a message, the note of a fresh start, or a plugin's entry with words for the model.
+pub fn is_input(e: Event) -> bool { e.kind == "user" || e.kind == "fresh" || e.kind == "entry" && !e.text.is_empty() }
 
 pub fn has_calls(blocks: [ai.Block]) -> bool {
     for b in blocks { if b.kind == "call" { return true } }
@@ -214,8 +217,8 @@ priv fn given(events: [Event], at: u64) -> Option<Event> {
     .None
 }
 
-/// What says nothing of the work itself.
-priv fn is_aside(kind: str) -> bool { kind == "model" || kind == "queued" || kind == "placed" || kind == "taken" || kind == "asking" || kind == "gone" }
+/// What says nothing of the work itself. A conversation can also be shortened by hand while its agent rests.
+priv fn is_aside(kind: str) -> bool { kind == "model" || kind == "queued" || kind == "placed" || kind == "taken" || kind == "asking" || kind == "gone" || kind == "prompt" || kind == "shorten" || kind == "shortening" || kind == "summary" || kind == "kept" }
 
 /// Whether an agent that ended now would leave something undone.
 priv fn unfinished(events: [Event]) -> bool {
@@ -228,16 +231,19 @@ priv fn unfinished(events: [Event]) -> bool {
 priv fn cut_off(events: [Event]) -> Option<u64> {
     if !unfinished(events) || all_wait(open_calls(events)) { return .None }
     let began = false
+    let under_way = false
     let again: u64 = 0
     for e in events {
-        if is_aside(e.kind) { continue }
+        // Shortening counts only in the middle of a turn, and not when someone asked for it while the agent rested.
+        if is_aside(e.kind) && !(under_way && (e.kind == "shortening" || e.kind == "summary")) { continue }
+        under_way = e.kind != "start" && e.kind != "done" && e.kind != "error" && e.kind != "stopped"
         match e.kind {
             "start" | "done" | "error" | "stopped" => {
                 began = false
                 again = 0
             }
             "resumed" => again += 1
-            "user" | "entry" | "given" | "signal" => ()
+            "user" | "entry" | "fresh" | "given" | "signal" => ()
             "delta" | "thinking" | "retry" | "shortening" => began = true
             _ => {
                 began = true

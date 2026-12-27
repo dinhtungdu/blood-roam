@@ -1,0 +1,151 @@
+/// Messages that were found in the chats: under the commands in the menu, and on a page of their own with a field, at `#-/search/WORDS`.
+/// A press on one opens its chat at that message.
+namespace search.page
+
+@derive(std.Json)
+struct Find { pub text: str, pub typing: bool = true, pub limit: i64 = 0 }
+
+@derive(std.Json)
+struct Hit { pub chat: str, pub conversation: str, pub message: str, pub title: str = "", pub subagent: str = "", pub place: str = "", pub archived: bool = false, pub from: str = "", pub who: str = "", pub at: i64 = 0, pub text: str = "", pub marks: Vec<u64> = [] }
+
+@derive(std.Json)
+struct Found { pub text: str = "", pub hits: Vec<Hit> = [], pub more: bool = false, pub partial: bool = false, @std.Json(omit_empty: true) pub problem: str = "" }
+
+/// What the command menu gives: what is typed, and whether it found nothing itself.
+@derive(std.Json)
+struct Menu { pub text: str = "", pub none: bool = false }
+
+/// `asked` is what the address had when `text` began as that, so another address counts and what is typed after it stays. `more` is how often someone asked for more.
+@derive(std.Json)
+struct Look { pub asked: str = "", pub text: str = "", pub more: i64 = 0 }
+
+@derive(std.Json)
+struct Go { pub to: str }
+
+@derive(std.Json)
+struct Tell { pub part: str, pub name: str }
+
+/// How many the menu shows, and the page at first.
+const FEW: i64 = 5
+const MOST: i64 = 20
+/// The server gives no more than this.
+const LONGEST: i64 = 100
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "menu", slot: "menu.found" },
+        roam.Part { name: "few", slot: "search.few", reads: ["sessions", "minute"] },
+        roam.Part { name: "all", slot: "search.all", reads: ["sessions", "minute"] },
+        roam.Part { name: "view", slot: "view.search", title: "Search messages", icon: roam.icons.SEARCH, settings: "hidden", reads: ["place"] },
+        roam.Part { name: "open", slot: "over" },
+    ], commands: [roam.Command { name: "messages", title: "Search messages…", icon: roam.icons.SEARCH, terms: ["Find in chats"] }] } }
+    match a.part {
+        "open" => if a.what == "happened" { go(roam.link(roam.Place { view: "search" })) } else { roam.Answer { html: "<style>$STYLE</style><button hidden runs=\"messages\" on-click=\"open\"></button>" } }
+        "menu" => {
+            let m = roam.from<Menu>(a.given) ?? Menu {}
+            // The last answer stays until the next one is there, so the list doesn't blink with each letter.
+            if m.text.trim().len() < 2 { roam.Answer { html: if m.none { NOTHING } else { "" } } } else { roam.Answer { html: roam.slot_with("search.few", "", "search/find", roam.json(Find { text: m.text.clone(), limit: FEW })).replace("<roam-slot ", "<roam-slot keeps ") } }
+        }
+        "few" | "all" => {
+            if a.what == "happened" {
+                if a.happened.name == "more" { return roam.Answer { calls: [roam.Call { to: "roam/part", args: roam.json(Tell { part: "search/view", name: "more" }) }] } }
+                // The menu closes, and the page only then goes where it was sent.
+                let out = go(a.happened.value)
+                if a.part == "few" { out.calls.insert(0, roam.Call { to: "roam/part", args: roam.json(Tell { part: "commands/menu", name: "close" }) }) ?? () }
+                return out
+            }
+            let got = roam.from<Found>(a.given) ?? return roam.Answer {}
+            let list = rows(got, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], roam.data<i64>(a, "minute") ?? 0)
+            roam.Answer { html: if a.part == "few" { few(got, list) } else if got.hits.is_empty() && got.problem.is_empty() { "<p class=\"note\">No messages found</p>" } else { "<div class=\"list\">$list</div>${if got.more && got.hits.len().to_i64() < LONGEST { "<button on-click=\"more\">Show more</button>" } else { "" }}" } }
+        }
+        _ => {
+            let what = (roam.data<roam.Place>(a, "place") ?? roam.Place {}).what.clone()
+            let look = roam.from<Look>(a.state) ?? Look {}
+            if look.asked != what { look = Look { asked: what.clone(), text: what } }
+            if a.what == "happened" {
+                match a.happened.name {
+                    "find" => look = Look { asked: look.asked.clone(), text: a.happened.value.clone() }
+                    "more" => look.more += 1
+                    _ => return roam.Answer {}
+                }
+                return roam.state(look)
+            }
+            roam.Answer { html: view(look) }
+        }
+    }
+}
+
+fn go(to: str) -> roam.Answer { roam.Answer { calls: [roam.Call { to: "roam/go", args: roam.json(Go { to: to.clone() }) }] } }
+
+const NOTHING: str = "<p class=\"note\">Nothing found</p>"
+
+fn few(got: Found, list: str) -> str {
+    if got.hits.is_empty() { return if got.text.is_empty() { "" } else { "<p class=\"note\">No messages found</p>" } }
+    let all = if got.more { "<button type=\"button\" class=\"all-messages\" on-click=\"go\" data-value=\"${roam.link(roam.Place { view: "search", what: got.text.trim().clone() })}\">All messages</button>" } else { "" }
+    "<h2>Messages</h2>$list$all"
+}
+
+fn view(look: Look) -> str {
+    let text = look.text.trim()
+    let found = if text.len() < 2 { "" } else { roam.slot_with("search.all", "", "search/find", roam.json(Find { text: look.text.clone(), limit: MOST * (look.more + 1) })).replace("<roam-slot ", "<roam-slot keeps ") }
+    roam.page("Search messages", "<div class=\"message-search\"><input type=\"search\" id=\"message-find\" aria-label=\"Search messages\" placeholder=\"Words in any chat\" value=\"${roam.safe(look.text)}\" on-input=\"find\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" autofocus>$found</div>")
+}
+
+/// The words with what was found in bold.
+fn marked(h: Hit) -> str {
+    let out = ""
+    let at: u64 = 0
+    let i: u64 = 0
+    while i + 1 < h.marks.len() {
+        if h.marks[i] < at || h.marks[i + 1] < h.marks[i] || h.marks[i + 1] > h.text.len() { break }
+        out.push("${roam.safe(h.text[at..h.marks[i]].clone())}<b>${roam.safe(h.text[h.marks[i]..h.marks[i + 1]].clone())}</b>")
+        at = h.marks[i + 1]
+        i += 2
+    }
+    "$out${roam.safe(h.text[at..h.text.len()].clone())}"
+}
+
+fn rows(got: Found, sessions: [roam.Session], now: i64) -> str {
+    if !got.problem.is_empty() { return "<p class=\"error\" role=\"alert\">${roam.safe(got.problem)}</p>" }
+    let out = ""
+    for h in got.hits {
+        let mood = ""
+        for s in sessions { if s.id == h.chat { mood = roam.mood(s) } }
+        let around: Vec<str> = []
+        if !h.subagent.is_empty() { around.push(h.subagent.clone()) }
+        if !h.place.is_empty() { around.push(h.place.clone()) }
+        if h.archived { around.push("Archive") }
+        let to = roam.link(roam.Place { at: h.conversation.clone(), message: h.message.clone() })
+        out.push("<button type=\"button\" class=\"message-hit\" on-click=\"go\" data-value=\"$to\" key=\"$to\">${roam.creature(h.chat, mood, 16)}<span class=\"said-in\"><span class=\"where\"><span class=\"name\">${roam.safe(h.title)}</span>${if around.is_empty() { "" } else { "<span class=\"around\">${roam.safe(std.text.join(around, " · "))}</span>" }}<span class=\"time\">${roam.ago(h.at, now)}</span></span><span class=\"words\">${if h.who.is_empty() { "" } else { "${roam.safe(h.who)}: " }}${marked(h)}</span></span></button>")
+    }
+    if got.partial { out.push("<p class=\"note\">Some chats aren't read yet</p>") }
+    out
+}
+
+const STYLE: str = """
+.list button.message-hit { display: flex; align-items: flex-start; justify-content: flex-start; gap: 8px; width: 100%; height: auto; min-height: 52px; margin: 0; padding: 8px; border-radius: var(--studio-corner); background: none; box-shadow: none; text-align: start }
+.list button.message-hit:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.message-hit > .creature { flex: none; margin-top: 2px }
+.said-in { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px }
+.said-in > .where { display: flex; align-items: baseline; gap: 8px; min-width: 0 }
+.where > .name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--studio-ink); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); text-overflow: ellipsis; white-space: nowrap }
+.where > .around { flex: 1 2 0; min-width: 0; overflow: hidden; color: var(--semantic-color-text-secondary); font-size: var(--studio-small); font-weight: 400; text-overflow: ellipsis; white-space: nowrap }
+.where > .time { flex: none; max-width: none; margin-left: auto; font-weight: 400 }
+.said-in > .words { display: -webkit-box; overflow: hidden; color: var(--semantic-color-text-secondary); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+.said-in b { color: var(--studio-ink); font-weight: 600 }
+.command-found .list h2 { margin: 8px 8px 4px; color: var(--semantic-color-text-secondary); font: 500 var(--studio-small)/20px var(--semantic-font-family-ui) }
+.command-found .list button.all-messages { width: 100%; background: none; box-shadow: none; min-height: 36px; margin: 0; padding: 0 8px 0 32px; color: var(--studio-ink); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); justify-content: flex-start }
+.command-found .list button:is(.message-hit, .all-messages)[aria-selected] { background: var(--semantic-color-background-fill-secondary) }
+.message-search { display: flex; flex-direction: column; align-items: stretch; gap: 12px }
+.message-search .list { margin: 0 -8px }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "what was found is bold, and a name can't be HTML" {
+    let h = Hit { chat: "7", conversation: "7.2", message: "14", title: "<b>", subagent: "Scout", who: "Kim", text: "a <till> is till", marks: [3, 7, 12, 16] }
+    let html = rows(Found { hits: [h] }, [], 0)
+    assert html.contains("Kim: a &lt;<b>till</b>&gt; is <b>till</b>") && html.contains("data-value=\"#7.2/m/14\"") && html.contains("&lt;b&gt;</span><span class=\"around\">Scout</span>")
+    assert marked(Hit { chat: "", conversation: "", message: "", text: "ab", marks: [1, 9] }) == "ab"
+}

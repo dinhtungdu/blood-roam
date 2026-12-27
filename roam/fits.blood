@@ -38,11 +38,20 @@ pub fn fits_lower(typed: str, name: str) -> u64 {
     if out == 0 { 1 } else { out }
 }
 
-pub fn fits(typed: str, name: str) -> u64 { fits_lower(std.text.lower(typed.trim()), std.text.lower(name)) }
+/// Marks don't matter, but a name with the same ones comes first.
+pub fn fits(typed: str, name: str) -> u64 {
+    let t = std.text.lower(typed.trim())
+    let n = std.text.lower(name)
+    let as_is = fits_lower(t, n)
+    if as_is >= 50 { return as_is }
+    let without = fits_lower(bare(t), bare(n))
+    if without > as_is + 1 { without - 1 } else { as_is }
+}
 
 test "names fit as in Pi" {
     let got: Vec<str> = []
     for name in ["Readme", "readme.md", "The readme", "already", "r-e-a-d-m-e", "other"] { got.push("${fits("readme", name)}") }
     assert std.text.join(got, " ") == "100 80 60 0 10 0"
     assert fits("", "x") == 1 && fits("src/", "Anna") == 0 && fits("src/a", "src/app.ts") == 80 && fits("ead", "readme") == 50 && fits("é", "caféé") == 50
+    assert fits("hoa don", "Hoá đơn tháng 12") == 79 && fits("hoá", "Hoá đơn") == 80 && fits("hoà", "Hoá đơn") == 79
 }

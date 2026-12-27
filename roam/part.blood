@@ -234,9 +234,10 @@ pub struct Piece { @std.Json(omit_empty: true) pub text: str = "", @std.Json(omi
 pub struct Message { pub text: str, pub mentions: Vec<Mention> = [], pub files: Vec<str> = [] }
 
 /// What `before_shorten` is asked, when a conversation gets too long for the model: the part that goes, as text, and the summary of what went before it.
+/// `focus` is what a person asked it to keep in mind, when they asked for it by hand.
 /// Its answer's `text` is the new summary of both, and with `refuse` nothing goes. Without either, the agent's model sums it up.
 @derive(std.Json, Shape)
-pub struct ToShorten { pub summary: str = "", pub text: str }
+pub struct ToShorten { pub summary: str = "", pub text: str, pub focus: str = "" }
 
 /// What they answer. Nothing in it means: go on as it is.
 /// With `wait` the tool doesn't run yet, and the hook is asked again later, as a tool that waits is.

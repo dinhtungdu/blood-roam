@@ -55,7 +55,8 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             place_later(s)?
             continue
         }
-        if !needs_reply(events) { return }
+        let by_hand = asked_to_shorten(events)
+        if !needs_reply(events) && by_hand.is_none() { return }
         // Looked up for every request, so another model or a new key works in the middle of the work.
         let (name, level) = chosen(events)
         let model = match ai.find(s.models, name, "chat") {
@@ -72,12 +73,16 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
         }
         // Plugins too, so the agent can use a tool right after it made it.
         let added = from_plugins(s, true)?
+        if by_hand is .Some(asked) {
+            shorten_by_hand(s, log, added, events, asked, model, access, level)?
+            continue
+        }
         if give(s, log, added, events)? { continue }
         let ask = ai.Ask { system: "${s.system}${added.prompt}", messages: messages(events, s.files), tools: added.offered(), level: level.clone(), session: s.conversation() }
         let window = model.context_window
         if window > 0 && size_of(events, ask) > window - at_most_a_quarter(FREE, window) {
             if cut_at(events, at_most_a_quarter(KEPT, window), false) is .Some(cut) {
-                match shorten(s, log, added, events, cut, model, access, level)? {
+                match shorten(s, log, added, events, cut, model, access, level, .None)? {
                     .Done => continue
                     .Failed => return
                     .Refused => ()
@@ -85,6 +90,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             }
         }
         if !claim(s, events)? { continue }
+        tell_prompt(s, events, ask)?
         // A lost piece only shows late: the whole reply follows.
         let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
@@ -94,7 +100,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
             if refused < 2 && ai.too_long(reply.error) {
                 refused += 1
                 if cut_at(events, at_most_a_quarter(KEPT, window), refused == 2) is .Some(cut) {
-                    match shorten(s, log, added, events, cut, model, access, level)? {
+                    match shorten(s, log, added, events, cut, model, access, level, .None)? {
                         .Done => continue
                         .Failed => return
                         .Refused => ()
@@ -121,6 +127,19 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
         if !has_calls(blocks) { append(log, if owes_reply(events, events.len()) { Event { kind: "user", text: ASK_REPLY, key: host.REPLY, by: .Some(roam.Who { kind: "roam", id: "roam", name: "Roam" }) } } else { Event { kind: "done" } })? }
         run_calls(s, log, added, open_calls(read(log)?))?
     }
+}
+
+/// Keeps what the model is told besides the conversation, when it isn't what it was told last. So one can see what each request had.
+/// It has a file of its own next to the log, because everybody who may read the chat gets the log, and this says more than they should know.
+priv fn tell_prompt(s: Settings, events: [Event], ask: ai.Ask) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let told = host.Told { text: ask.system.clone() }
+    for t in ask.tools { told.tools.push(host.GivenTool { name: t.name.clone(), words: t.description.clone(), takes: std.json.Value.parse(t.schema) ?? .Null }) }
+    let n: u64 = 0
+    for e in events { if e.kind == "prompt" { n += 1 } }
+    let text = std.json.encode(told)
+    if n > 0 && (std.sys.Fs.read_text(host.told_path(s.dir, n - 1)) ?? "") == text { return }
+    std.sys.Fs.write_atomic(host.told_path(s.dir, n), std.bytes.of_str(text))?
+    append(s.log(), Event { kind: "prompt", seen: n, data: .Some(roam.json(host.ToldSize { instructions: told.text.len(), tools: std.json.encode(told.tools).len() })) })?
 }
 
 /// Runs the calls of a reply at the same time, as Pi does, each in a program of its own when there are several. Each is written down before it runs, so a later agent

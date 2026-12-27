@@ -1,0 +1,25 @@
+/// Letters with marks, so that a name is found by who types it without them.
+namespace roam
+
+/// A letter, how one types its mark in Vietnamese, "-" for one that isn't Vietnamese, and the letters: without a tone when it has a mark of its own, and then with each tone.
+pub const MARKED: [str; 28] = [
+    "a  àáảãạ", "a w ăằắẳẵặ", "a a âầấẩẫậ", "e  èéẻẽẹ", "e e êềếểễệ", "i  ìíỉĩị", "o  òóỏõọ", "o o ôồốổỗộ", "o w ơờớởỡợ", "u  ùúủũụ", "u w ưừứửữự", "y  ỳýỷỹỵ", "d d đ",
+    "a - äåāą", "c - çćčĉċ", "d - ďð", "e - ëēęěė", "g - ğģġ", "i - îïīįı", "l - łĺľļ", "n - ñńňņ", "o - öøōő", "r - řŕ", "s - śšşșŝ", "t - ťţț", "u - üûůűū", "y - ÿ", "z - źžż",
+]
+
+/// A text without the marks of its letters: "Hoa don" for "Hoá đơn". Its letters have to be small.
+pub fn bare(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) {
+        // A mark that stands after its letter goes.
+        if c >= 0x300 && c <= 0x36F { continue }
+        let found: u8 = 0
+        if c >= 0xC0 && c < 0x1EFA { for line in MARKED { for one in std.text.chars(line[3..line.len()]) { if one == c { found = std.bytes.of_str(line)[0] } } } }
+        if found == 0 { out.push_char(c) } else { out.push_scalar(found.to_u32()) }
+    }
+    out
+}
+
+test "a text loses its marks" {
+    assert bare("hoá đơn, café ưởng") == "hoa don, cafe uong" && bare("e\u{302}\u{301} 日本") == "e 日本"
+}
