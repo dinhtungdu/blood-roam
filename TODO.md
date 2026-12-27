@@ -6,7 +6,6 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Things in places**, the last point of "Fix first" in `PORTING.md`. The table, kinds, steps, what comes down and the settings of a place are there. Left: `prompt`, `computers` and the keys moved over. After that `roam/contract/1.json` is frozen: a change then needs a new version and an answer for older plugins
 - [ ] **Code mode** is being wired into the agent. `PORTING.md` lists what that needs
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
@@ -14,7 +13,7 @@ One session coordinates, and each piece is made in a worktree of its own under `
 
 The order for all the rest is in `PORTING.md` under "Order of work".
 
-1. **The base, before more plugins.** Only things in places are left of "Fix first" in `PORTING.md`.
+1. **More of Pi's plugins,** now that the base is there. `roam/contract/1.json` is frozen: a change to what plugins get needs a new version and an answer for older plugins.
 2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` how each screen is built. The base is there: its values, panes on a ground, parts, icons and creatures, as `PLUGINS.md` says under "The look". Now the screens. The parts are listed in `PORTING.md` under "Studio".
 3. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
 
