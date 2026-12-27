@@ -188,7 +188,7 @@ def phone():
 
     # The question of a tool that waits, and one line once it is answered.
     until("document.querySelector('.ask strong')?.textContent === 'Which wood?'", "a card with the question")
-    want(browser.run("[...document.querySelectorAll('.answers button')].map((b) => b.textContent + b.className).join()") == "Oakprimary,Pine", "the recommended answer comes first")
+    want(browser.run("[...document.querySelectorAll('.answers button')].map((b) => b.textContent + (b.matches('.primary') ? ' first' : '')).join()") == "Oak first,Pine,Decline", "the recommended answer comes first")
     browser.press(".answers .primary")
     until("document.querySelector('.quiet-line .how')?.textContent === 'Oak'", "the answer as a quiet line")
     until("[...document.querySelectorAll('.reply')].some((r) => r.textContent.includes('Done:') && r.textContent.includes('Oak'))", "the agent goes on with it")
@@ -240,8 +240,9 @@ def reading():
     want(browser.run("document.querySelectorAll('.step pre')[1].textContent.split('\\n').length") == 12, "a long output shows twelve lines first")
     want(browser.run("document.querySelectorAll('.step pre')[1].textContent.startsWith('Error: ')"), "from what went wrong on")
     browser.run("document.querySelector('.step .more').scrollIntoView({ block: 'center' })")
+    time.sleep(0.3)  # a press right after scrolling can land where the page was
     browser.press(".step .more")
-    until("document.querySelectorAll('.step pre')[1].textContent.split('\\n').length === 60", "all of it")
+    until("document.querySelectorAll('.step pre')[1]?.textContent.split('\\n').length === 60", "all of it")
     time.sleep(0.5)
     browser.run(f"{line}.scrollIntoView({{ block: 'center' }})")
     browser.press(".turn:nth-last-child(2) > .quiet-line")
@@ -317,7 +318,7 @@ def around():
     browser.screen(390, 844)
     go("")
     until("document.querySelectorAll('.going li').length > 2 && document.querySelector('.home .composer')", "Home with its box and its list")
-    want(browser.run("[...document.querySelectorAll('.dock :is(a, button)')].map((e) => e.ariaLabel).join()") == "Home,Chats", "a phone's bar at the foot")
+    want(browser.run("[...document.querySelectorAll('.dock :is(a, button)')].map((e) => e.ariaLabel).join()") == "Home,Chats,Inbox", "a phone's bar at the foot")
     want(box(".dock")[3] == 46 and box(".going li > a")[3] == 60, "their heights", (box(".dock"), box(".going li > a")))
     go(session)
     time.sleep(0.5)  # a press right after a redraw can miss
