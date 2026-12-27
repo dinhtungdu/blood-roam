@@ -25,18 +25,21 @@ want "$(ask computers/add '{"name":"box","address":"-oProxyCommand=touch /tmp/x"
 want "$(ask computers/add "{\"name\":\"box\",\"address\":\"127.0.0.1\",\"port\":$closed}")" "Nothing answers" "a computer without SSH"
 want "$(ask computers/list null)" '"computers":[]' "neither is kept"
 box=$(ask computers/add "{\"name\":\"box\",\"address\":\"127.0.0.1\",\"user\":\"$(id -un)\",\"port\":$far_port}" | jq -r .)
-want "$(ask computers/test "{\"id\":\"$box\"}")" "isn't trusted yet" "a host key nobody trusted"
+want "$(ask computers/test "{\"thing\":\"$box\"}")" "isn't trusted yet" "a host key nobody trusted"
 seen=$(ask computers/list null | jq -r '.computers[0].seen')
 want "$(ssh-keygen -lf "$work/host.pub")" "$seen" "the fingerprint is the real one"
-want "$(ask computers/trust "{\"id\":\"$box\",\"seen\":\"SHA256:other\"}")" "changed since" "trusting another key than the one shown"
-want "$(ask computers/trust "{\"id\":\"$box\",\"seen\":\"$seen\"}")" null "trusting it"
-want "$(ask computers/test "{\"id\":\"$box\"}")" "doesn't let Roam sign in" "without Roam's key there"
+want "$(ask computers/trust "{\"thing\":\"$box\",\"seen\":\"SHA256:other\"}")" "changed since" "trusting another key than the one shown"
+want "$(ask computers/trust "{\"thing\":\"$box\",\"seen\":\"$seen\"}")" null "trusting it"
+want "$(ask computers/test "{\"thing\":\"$box\"}")" "doesn't let Roam sign in" "without Roam's key there"
 ask computers/list null | jq -r .key > "$work/auth"
-want "$(ask computers/test "{\"id\":\"$box\"}")" "It works: $(uname -sm)" "with it"
+want "$(ask computers/test "{\"thing\":\"$box\"}")" "It works: $(uname -sm)" "with it"
 
 repo="$work/it's a repo"; mkdir "$repo"; echo one > "$repo/a.txt"
 want "$(me -d "{\"cwd\":\"/no/such\",\"on\":\"$box\"}" $url/api/sessions)" "does not exist on box" "a folder that isn't there"
 want "$(me -d '{"on":"77"}' $url/api/sessions)" "was removed" "a computer that isn't there"
+shop=$(ask chats/make-project '{"name":"Shop","at":"roam"}' | jq -r .); ask things/move "{\"thing\":\"$box\",\"to\":\"$shop\"}" > /dev/null
+want "$(me -d "{\"cwd\":\"$repo\",\"on\":\"$box\"}" $url/api/sessions)" "box can't be used here" "one that is only for a project"
+ask things/move "{\"thing\":\"$box\",\"to\":\"roam\"}" > /dev/null; ask things/rename "{\"thing\":\"$box\",\"name\":\"Box\"}" > /dev/null; want "$(ask computers/list null)" '"name":"Box"' "it is renamed as any thing"; ask things/rename "{\"thing\":\"$box\",\"name\":\"box\"}" > /dev/null
 id=$(me -d "$(jq -nc --arg cwd "$repo" --arg on "$box" '{$cwd,$on}')" $url/api/sessions | jq -r .id)
 want "$(me $url/api/sessions)" '"on":"box"' "the page hears where it works"
 want "$(ask computers/list null "$id")" '"address":"127.0.0.1"' "who manages Roam sees all of it, also with a session on screen"
@@ -78,11 +81,11 @@ want "$(ask prompt/here null "$id" | jq -c '[.docs[]|select(.from=="project")|.p
 say "/greet you"; rest; want "$(cat "$work/data/sessions/$id/1/request.json")" THERE-RULES "the agent gets its AGENTS.md"; want "$(log)" '"kind":"given","text":"say you' "and a saved prompt filled in"
 
 # Who may use it.
-ask computers/agents "{\"id\":\"$box\",\"on\":false}" > /dev/null
+ask computers/agents "{\"thing\":\"$box\",\"on\":false}" > /dev/null
 say 'RUN {"name":"bash","input":{"command":"touch forbidden"}}'; rest
 want "$(results 1)" "Agents may not work" "agents kept off"; [ ! -e "$repo/forbidden" ] || { echo "FAIL: it ran anyway"; exit 1; }
 want "$(ask files/list "$(path "$repo/")" "$id")" a.txt "people still use it"
-ask computers/agents "{\"id\":\"$box\",\"on\":true}" > /dev/null
+ask computers/agents "{\"thing\":\"$box\",\"on\":true}" > /dev/null
 
 # Subagents. One works where its chat does, or on another computer than it.
 where() { jq -nc --arg name "$1" --argjson more "$2" '"RUN " + ({name: "subagents__spawn", input: ({$name, wait: true, task: "RUN {\"name\":\"bash\",\"input\":{\"command\":\"echo at-$WHERE; pwd\"}}"} + $more)} | tojson)' | jq -r .; }
@@ -104,9 +107,9 @@ id=$far
 kill $sshd; wait $sshd 2> /dev/null || true; ssh -S "$work/data/run/ssh-$box" -O exit x 2> /dev/null || true; far "$work/other"
 say 'RUN {"name":"bash","input":{"command":"echo x"}}'; rest
 want "$(results 1)" "another host key" "a changed host key is refused"
-ask computers/look "{\"id\":\"$box\"}" > /dev/null
+ask computers/look "{\"thing\":\"$box\"}" > /dev/null
 want "$(ask computers/list null | jq -r '.computers[0]|.shown != .seen')" true "and both are shown"
-ask computers/remove "{\"id\":\"$box\"}" > /dev/null
+ask things/delete "{\"thing\":\"$box\"}" > /dev/null
 say 'RUN {"name":"bash","input":{"command":"touch here"}}'; rest
 want "$(results 1)" "was removed" "a session of a removed computer"; [ ! -e here ] && [ ! -e "$HOME/here" ] || { echo "FAIL: it ran on Roam's computer"; exit 1; }
 echo "computers: ok"

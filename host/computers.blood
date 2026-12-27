@@ -1,26 +1,23 @@
 /// Other computers a session can work on, over SSH. Roam's server, its agents and plugins stay here: only commands and files go there.
 ///
-/// The plugin `computers` keeps the list in its folder, with a host key for each that a person trusted. All programs share
+/// Each is a thing of the plugin `computers`, so it can be used in its place and below. The plugin keeps how it is reached, and a host key that a person trusted. All programs share
 /// one connection to each computer, `run/ssh-ID`, which ends after ten minutes without use. The other side needs bash, on Linux or macOS.
 /// What runs there may only use options that both have. macOS has bash 3.2.
 namespace host
 
-/// `at` is the place it can be used in: "roam" or a project's id. With `own`, it is reached with the SSH setup of the person who runs Roam,
-/// otherwise with Roam's own key. `agents` says whether agents may work there too.
+/// How a computer is reached. With `own`, that is with the SSH setup of the person who runs Roam, otherwise with Roam's own key. `agents` says whether agents may work there too.
+@derive(std.Json, roam.Shape)
+pub struct Way { pub address: str, pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true }
+
+/// The same with its name, and the place it can be used in: "roam" or a project's id.
 @derive(std.Json, roam.Shape)
 pub struct Computer { pub id: str, pub name: str, pub address: str, pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub agents: bool = true }
 
-pub fn computers_in(root: str) -> Vec<Computer> needs { std.sys.Fs } {
-    std.json.decode<Vec<Computer>>(std.sys.Fs.read_text("$root/plugin-data/computers/computers.json") ?? "[]") ?? []
-}
+/// A computer from its thing and what the plugin keeps of it.
+pub fn computer_from(id: str, name: str, at: str, r: Way) -> Computer { Computer { id: id.clone(), name: name.clone(), at: at.clone(), address: r.address.clone(), user: r.user.clone(), port: r.port, own: r.own, agents: r.agents } }
 
-/// The computer with this id, or none for the one Roam runs on, whose id is empty.
-/// One that was removed is refused, so its work never lands on this computer by mistake.
-pub fn computer_in(root: str, id: str) -> Option<Computer> needs { std.sys.Fs } fails { Refused } {
-    if id.is_empty() { return .None }
-    for c in computers_in(root) { if c.id == id { return .Some(c.clone()) } }
-    fail Refused { message: "The computer this session works on was removed from Roam." }
-}
+/// What the plugin keeps of one, for Roam itself.
+pub fn way_in(root: str, id: str) -> Way needs { std.sys.Fs } { std.json.decode<Way>(std.sys.Fs.read_text("$root/plugin-data/computers/things/$id.json") ?? "") ?? Way { address: "" } }
 
 pub fn may_agents(c: Computer) fails { Refused } { if !c.agents { fail Refused { message: "Agents may not work on the computer ${c.name}. A person can change that under Computers." } } }
 
@@ -185,13 +182,4 @@ pub fn write_there(root: str, c: Computer, path: str, bytes: [u8]) needs { std.s
 
 test "a text stays one word in a shell" {
     assert quote("it's $$HOME") == "'it'\\''s $$HOME'"
-}
-
-test "a session whose computer was removed never works here instead" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/r/plugin-data/computers")?
-        std.sys.write_text("/r/plugin-data/computers/computers.json", "[{\"id\":\"1\",\"name\":\"box\",\"address\":\"box.example\"}]")?
-        assert computer_in("/r", "")?.is_none() && computer_in("/r", "1")?.map({ move c => c.name }) == .Some("box")
-        assert (try computer_in("/r", "2")) is .Err(_)
-    }
 }

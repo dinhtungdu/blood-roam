@@ -54,12 +54,8 @@ bin/agent "$work" "$work"
 want "$(last 3)" '529 Overloaded'
 want "$(last 2)" 'Done: BUSY'
 
-# A saved key wins over the environment, and a chosen model over ROAM_MODEL.
-echo '{"provider":"anthropic","key":"no"}' | bin/keys save
+# A chosen model wins over ROAM_MODEL. With a saved key it is in test/server.sh, because only Roam's server knows which keys hold where.
 say again
-bin/agent "$work" "$work"
-want "$(last)" 'bad key'
-echo '{"provider":"anthropic","key":""}' | bin/keys save
 echo '{"kind":"model","model":"anthropic/gone","text":"low"}' >> "$log"
 bin/agent "$work" "$work"
 want "$(last)" 'no model called anthropic/gone'

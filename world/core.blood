@@ -73,6 +73,7 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
             let o = given<host.OneThing>(c)?
             std.json.encode((look({ t => try held_for(t, o) })?)?)
         }
+        "own" => std.json.encode(look({ t => t.things_of(c.by.id, c.by) })?)
         "makes" => {
             let o = given<host.OneThing>(c)?
             std.json.encode(look({ t => t.makes(o.by, host.session_of(o.thing)) })?)
@@ -119,8 +120,8 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
         }
         "computer" => {
             let o = given<host.ComputerOf>(c)?
-            let on = if host.work_in(root, o.session) is .Some(s) { s.on.clone() } else { "" }
-            let out = host.computer_in(root, on)?
+            let on = if !o.id.is_empty() { o.id.clone() } else if host.work_in(root, o.session) is .Some(s) { s.on.clone() } else { "" }
+            let out = computer(root, on, o.session)?
             if o.agent { if out is .Some(one) { host.may_agents(one)? } }
             std.json.encode(out)
         }

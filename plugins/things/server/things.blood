@@ -152,7 +152,7 @@ fn answer(c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
             if !from.is_empty() { for x in host.things_at(c, from) ?? [] { if x.id == id { out.thing = x.clone() } } }
             if out.thing.id.is_empty() { out.thing = host.thing_of(c, id)? }
             let away = !out.from.is_empty() && out.from != out.thing.at && out.thing.at != ""
-            out.takes = !out.thing.at.is_empty() && (host.may(c, out.thing.at, "editor") || roam.may(out.thing.role, "admin"))
+            out.takes = !out.thing.at.is_empty() && !out.thing.fixed && (host.may(c, out.thing.at, "editor") || roam.may(out.thing.role, "admin"))
             if away { for k in host.makes(c, from) ?? [] { if k.kind == out.thing.kind && k.one && !k.asks { out.over = true } } }
             std.json.encode(out)
         }

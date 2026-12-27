@@ -29,13 +29,19 @@ want "$(status -b "roam=$token" $url/api/sessions/abc/log/0)" 404 "id that is no
 want "$(me -X POST -d '{"cwd":"/no/such"}' $url/api/sessions)" "does not exist" "missing folder"
 
 want "$(status $url/api/models)" 401 "models without a sign-in"
-want "$(status -b "roam=$token" -X POST -d '{"provider":"groq","key":"x"}' $url/api/keys)" 403 "a key from another site"
+want "$(status -b "roam=$token" -X POST -d '{"provider":"groq","key":"x"}' $url/api/ask/keys/save)" 403 "a key from another site"
 want "$(status "$url/signed-in?code=x")" 200 "the page people come back to"
-me -X POST -d '{"provider":"anthropic","key":"test-key"}' $url/api/keys
+up_keys() { [ -e "$work/data/run/keys.sock" ]; }; soon 30 up_keys
+want "$(me -X POST -d '{"at":"roam","provider":"anthropic","key":"test-key"}' $url/api/ask/keys/save)" null "a key is saved"
 want "$(rights "$work/data/keys.json")" 600 "keys file is private"
 want "$(me $url/api/models)" '"key":"saved","models":[{"id":"test"' "a saved key opens its models"
 [[ $(me $url/api/models) != *test-key* ]] || { echo "FAIL: a key was sent to the page"; exit 1; }
-me -X POST -d '{"provider":"anthropic","key":""}' $url/api/keys
+key=$(me -X POST $url/api/ask/keys/list | jq -r '.[0].thing'); shop=$(me -d '{"at":"roam","name":"With a key"}' $url/api/ask/chats/make-project | jq -r .)
+[[ $(me -X POST $url/api/ask/keys/list) != *test-key* ]] || { echo "FAIL: a key was sent to the page with the list"; exit 1; }
+want "$(me -X POST -d "{\"at\":\"$shop\",\"provider\":\"openrouter\",\"key\":\"near-key\"}" $url/api/ask/keys/save)" null "a key for one project"
+opens() { me -H "X-Roam-At: $1" $url/api/models | jq -r '.[]|select(.id=="openrouter").key'; }; want "$(opens "$shop" | tr -d "\n")$(opens roam)" "savedenvironment" "it holds only there"
+want "$(me -d "{\"thing\":\"$key\"}" $url/api/ask/things/delete)$(me -d "{\"thing\":\"$shop\"}" $url/api/ask/things/delete)" '"deleted""deleted"' "keys go as any thing"
+secret() { grep -q -- "-key" "$work/data/keys.json" && echo there || echo gone; }; comes secret gone "and the secrets with them"
 
 id=$(me -X POST -d "{\"cwd\":\"$work\"}" $url/api/sessions | jq -r .id)
 say() { me -X POST -d "$(jq -nc --arg text "$1" '{$text}')" $url/api/sessions/$id/say; }
@@ -45,6 +51,11 @@ say $'Say hi\nRUN {"name":"bash","input":{"command":"echo from-tool"}}'
 rest
 want "$(log)" from-tool "tool ran"
 want "$(log | tail -1)" done "finished"
+# A saved key wins over the environment, and a nearer one over that.
+save_key() { me -d "{\"at\":\"$1\",\"provider\":\"anthropic\",\"key\":\"$2\"}" $url/api/ask/keys/save > /dev/null; }
+save_key roam no; say "with a wrong key"; rest; want "$(log | tail -1)" "bad key" "a saved key is used"
+save_key $id test-key; say "with a right one"; rest; want "$(log | tail -2)" "Done: " "a key for the chat itself counts before it"
+for one in $(me -X POST $url/api/ask/keys/list | jq -r '.[].thing'); do me -d "{\"thing\":\"$one\"}" $url/api/ask/things/delete > /dev/null; done
 want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
 want "$(log | head -1)" '"kind":"start","version":1' "a log says its version"
 for _ in 1 2; do me -X POST -d '{"text":"only once","key":"k1"}' $url/api/sessions/$id/say; done; rest

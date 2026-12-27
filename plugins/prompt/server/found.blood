@@ -43,31 +43,35 @@ all "$1" | iconv -c -f UTF-8 -t UTF-8; exit 0
 
 const ROOT: str = "../.."
 
-fn run_look(on: Option<host.Computer>, cwd: str, what: str) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+fn run_look(on: Option<host.Computer>, cwd: str, what: str, off: Vec<str>) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
     let cmd = host.command(ROOT, on, cwd, ["bash", "-c", LOOK.clone(), "roam", what.clone()])?
     std.sys.timeout(mut cmd, 20_000_000_000)
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail host.Refused { message: "The folder $cwd can't be opened." } }
     if !(out.status is std.sys.Exit.Code { code: 0 }) { fail host.Refused { message: if out.stderr.trim().is_empty() { "The files there could not be read." } else { out.stderr.trim().clone() } } }
-    docs(out.stdout.split("\0"))
+    docs(out.stdout.split("\0"), off)
 }
 
-/// All files that count for a session.
-fn look(on: Option<host.Computer>, cwd: str) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+/// All files that count for a session. `off` names what isn't looked at, as "skill home".
+fn look(on: Option<host.Computer>, cwd: str, off: Vec<str>) -> Vec<Doc> needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
     let out: Vec<Doc> = []
-    if on.is_some() { for d in run_look(.None, "/", "home")? {
+    if on.is_some() { for d in run_look(.None, "/", "home", off)? {
         let one = d.clone()
         one.from = "roam"
         out.push(one)
     } }
-    for d in run_look(on, cwd, "all")? { out.push(d.clone()) }
+    for d in run_look(on, cwd, "all", off)? { out.push(d.clone()) }
     out
 }
 
 /// What the script printed, as files. Of two with the same name the first one counts.
-fn docs(said: [str]) -> Vec<Doc> {
+fn docs(said: [str], off: Vec<str>) -> Vec<Doc> {
     let out: Vec<Doc> = []
     let i: u64 = 0
     while i + 2 < said.len() {
+        if off.contains(said[i]) {
+            i += 3
+            continue
+        }
         let what = said[i].split(" ")
         let d = Doc { kind: what[0].clone(), from: what.get_cloned(1) ?? "", path: said[i + 1].clone() }
         let text = said[i + 2].replace("\r\n", "\n")
@@ -177,7 +181,7 @@ test "the top of a file is read as people write it" {
 }
 
 test "the first of two names counts, and a skill needs a description" {
-    let all = docs("skill project\0/w/.agents/skills/a/SKILL.md\0---\ndescription: near\n---\nx\0skill home\0/h/a/SKILL.md\0---\nname: a\ndescription: far\n---\ny\0skill home\0/h/b/SKILL.md\0text\0template home\0/h/fix.md\0\n# Fix it\0template home\0/h/two words.md\0x\0".split("\0"))
+    let all = docs("skill project\0/w/.agents/skills/a/SKILL.md\0---\ndescription: near\n---\nx\0skill home\0/h/a/SKILL.md\0---\nname: a\ndescription: far\n---\ny\0skill home\0/h/b/SKILL.md\0text\0template home\0/h/fix.md\0\n# Fix it\0template home\0/h/two words.md\0x\0".split("\0"), [])
     assert all.len() == 5
     assert all[0].name == "a" && all[0].why.is_empty() && all[1].why.contains("/w/.agents") && all[2].why.contains("no description")
     assert all[3].name == "fix" && all[3].about == "# Fix it" && all[4].why.contains("one word")

@@ -89,13 +89,12 @@ pub fn run_tool(at: Spot, name: str, input: str) -> Event needs { std.sys.Fs, st
 }
 
 /// Where this call works. Looked up each time, so a computer that agents may no longer use stops them at the next call.
-priv fn spot(s: Settings, input: str) -> Spot needs { std.sys.Env, std.sys.Fs } fails { ToolFailed } {
+priv fn spot(s: Settings, input: str) -> Spot needs { host.Reach, std.sys.Env } fails { ToolFailed } {
     let root = ai.data_dir()
     if s.on.is_empty() { return Spot { root, on: .None, cwd: s.cwd.clone(), conversation: s.conversation() } }
     let at_roam = (try std.json.Value.parse(input)).ok().map({ move v => (v.get("at_roam") ?? std.json.Value.Null).as_bool() ?? false }) ?? false
     if at_roam { return Spot { root, on: .None, cwd: std.sys.Env.var("HOME") ?? "/", conversation: s.conversation() } }
-    let on = host.computer_in(root, s.on) catch { host.Refused { message } => fail ToolFailed { message } }
-    if on is .Some(c) { host.may_agents(c) catch { host.Refused { message } => fail ToolFailed { message } } }
+    let on = host.computer_of("$root/run", s.conversation()) catch { host.Refused { message } => fail ToolFailed { message } }
     Spot { root, on, cwd: s.cwd.clone() }
 }
 

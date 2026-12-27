@@ -18,6 +18,7 @@ pub const SESSION: str = "roam/session"
 
 /// `at` is the place it is in, empty only for all of Roam. A private one lets no role in from further up, except admin.
 /// `archived` is the time of the archive that took it, 0 when none did. All that one archive took has the same time, so a restore finds it again.
+/// One that is `fixed` was made for its kind by itself, and stays where it is.
 /// `state` is `making` until the thing is all there. Nobody sees it before.
 @derive(sql.Row)
 pub struct Thing {
@@ -30,6 +31,7 @@ pub struct Thing {
     pub private: bool = false
     pub archived: i64 = 0
     pub state: str = ""
+    pub fixed: bool = false
 }
 
 /// Something that a plugin still has to do, or `roam` itself. It is written down in the commit that is the reason for it, and goes once it was done.
@@ -434,10 +436,23 @@ pub fn Table.add(mut t: Table, kind: str, name: str, at: str, by: roam.Who, now:
     one
 }
 
+/// The kinds of which there must be one in all of Roam and is none.
+fn Table.unseeded(t: Table) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in t.kinds.keys() {
+        if !t.kind_of(kind).seed { continue }
+        let there = false
+        for x in t.inside.lookup(ROOT) ?? [] { if t.things.lookup(x) is .Some(one) { if one.kind == kind { there = true } } }
+        if !there { out.push(kind.clone()) }
+    }
+    out
+}
+
 /// What was being made is all there now.
 pub fn Table.finish(mut t: Table, id: str) {
     let one = t.things.lookup(id) ?? return
     one.state = ""
+    one.fixed = t.kind_of(one.kind).seed && one.at == ROOT && one.by.is_empty()
     t.put(one)
 }
 
@@ -467,6 +482,7 @@ pub fn Table.may_take(t: Table, by: roam.Who, one: Thing) -> bool {
 }
 
 fn Table.need_take(t: Table, by: roam.Who, one: Thing) fails { No } {
+    if one.fixed { fail no("\"${one.name}\" comes with its plugin and stays. It can be disabled in a place.") }
     if t.may_take(by, one) { return }
     if one.at.is_empty() { fail no("All of Roam stays where it is.") }
     if t.role_of(by, one.id) == "none" { fail lacks(by, "none", one.id, "editor") }
@@ -478,6 +494,7 @@ pub fn Table.move_to(mut t: Table, by: roam.Who, id: str, to: str) fails { No } 
     let one = t.known(id)?
     if one.at.is_empty() { fail no("All of Roam stays where it is.") }
     t.need(by, one.id, "admin")?
+    if one.fixed { fail no("\"${one.name}\" comes with its plugin and stays. It can be disabled in a place.") }
     let place = t.get(to) ?? fail No { code: "none", message: "There is no such place that you can see." }
     t.need(by, place.id, t.least(by, one))?
     if t.path(to).contains(one.id) { fail no("A place can't go into itself.") }
@@ -738,6 +755,17 @@ test "only what someone can make in a place is offered there" {
     assert t.makes(agents("40"), "10").len() == 2
     let _ = t.add("notes/rules", "Rules", "10", person(OWNER), 72, "")?
     assert t.makes(person("5"), "10").len() == 2
+}
+
+test "what comes with a plugin stays" {
+    let t = example()?
+    t.learn([("notes", roam.About { kinds: [roam.Kind { name: "rules", sets: true, one: true, seed: true, tool: "Make rules." }] })])
+    assert t.unseeded() == ["notes/rules"]
+    let one = t.add("notes/rules", "Rules", ROOT, roam.Who { kind: "roam" }, 90, "making")?.id.clone()
+    assert t.unseeded().is_empty()
+    t.finish(one)
+    let me = person(OWNER)
+    assert refused(try t.delete(me, one)) && refused(try t.archive(me, one, 100)) && refused(try t.move_to(me, one, "10")) && !refused(try t.rename(me, one, "House rules")) && !refused(try t.hide(me, one, "10", true))
 }
 
 test "every plugin that has to do something about it gets a step, until it did it" {

@@ -1,0 +1,34 @@
+/// Other computers as Roam itself needs them: the thing says what one is called and where it can be used, and the plugin `computers` how it is reached.
+namespace world
+
+const COMPUTER: str = "computers/computer"
+
+/// The computer with this id, for something that works in the place `at`. None is the one Roam runs on, whose id is empty.
+/// One that is gone or not for this place is refused, so its work never lands on this computer by mistake.
+pub fn computer(root: str, id: str, at: str) -> Option<host.Computer> needs { World, std.sys.Fs } fails { No } {
+    if id.is_empty() { return .None }
+    let (one, comes) = look({ t => (t.get(id), t.comes(id, at)) })?
+    let c = one ?? fail no("The computer this session works on was removed from Roam.")
+    if c.kind != COMPUTER { fail no("There is no computer $id.") }
+    if !comes { fail no("The computer ${c.name} can't be used here${if c.archived > 0 { ", because it is in the archive" } else { "" }}.") }
+    .Some(host.computer_from(c.id, c.name, c.at, host.way_in(root, c.id)))
+}
+
+/// What a computer is called, for a list.
+pub fn computer_name(id: str) -> str needs { World } {
+    if id.is_empty() { return "" }
+    (look({ t => t.get(id).map({ move c => c.name }) }) ?? .None) ?? "a removed computer"
+}
+
+test "a session whose computer was removed never works here instead" {
+    let t = example()?
+    t.learn([("computers", roam.About { kinds: [roam.Kind { name: "computer", sets: true }] }), ("chats", roam.About { kinds: [roam.Kind { name: "project", place: true }] })])
+    let box = t.add(COMPUTER, "box", "10", person(OWNER), 90, "")?.id.clone()
+    provide { std.sys.MemFs, InMemory(move t) } {
+        std.sys.Fs.make_dir_all("/r/plugin-data/computers/things")?
+        std.sys.write_text("/r/plugin-data/computers/things/$box.json", "{\"address\":\"box.example\"}")?
+        assert computer("/r", "", "30")?.is_none() && computer("/r", box, "30")?.map({ move c => "${c.name} ${c.address}" }) == .Some("box box.example")
+        assert refused(try computer("/r", "77", "30")) && refused(try computer("/r", box, "40")) && refused(try computer("/r", "30", "30"))
+        assert computer_name(box) == "box" && computer_name("77") == "a removed computer" && computer_name("").is_empty()
+    }
+}

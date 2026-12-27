@@ -60,14 +60,27 @@ say "$agent"; want "$(system)" "FROM-AGENT" "an agent that is admin keeps one, a
 want "$(me -d "{\"at\":\"$id\"}" $url/api/people/shared | jq -c '[.private,(.people[]|select(.who|startswith("agent/"))|.name)]')" '[true,"hello"]' "its chat is private"
 want "$(me -d "{\"at\":\"$id\",\"on\":false}" $url/api/people/private)" "stays private" "as long as it has that role"
 
-# Turned off.
-ask use '{"what":"agents","at":"roam"}' > /dev/null; ask use "{\"what\":\"template\",\"at\":\"$id\"}" > /dev/null
-say "/review x"; lacks "$(system)" "TOP-RULES" "AGENTS.md files turned off"; want "$(last)" "/review x" "saved prompts turned off here"
-want "$(ask here null | jq -c .off)" "{\"agents\":\"roam\",\"skill\":\"\",\"template\":\"$id\"}" "the page sees where"
-ask use '{"what":"agents","at":"roam","on":true}' > /dev/null; say x; want "$(system)" "TOP-RULES" "and on again"
+# Which files are used. All of Roam has a setting, and a place can have its own.
+used() { ask here null | jq -c --arg what "$1" '.used[]|select(.what==$what)|[.at,.home,.project]'; }
+want "$(used agents)" '["roam",true,true]' "both are used from the start"
+ask set '{"what":"agents","at":"roam","home":true,"project":false}' > /dev/null; ask set "{\"what\":\"template\",\"at\":\"$id\",\"home\":false,\"project\":false}" > /dev/null
+say "/review x"; lacks "$(system)" "TOP-RULES" "the project's AGENTS.md files aren't used"; want "$(system)" "HOME-RULES" "the home folder's are"; want "$(last)" "/review x" "saved prompts are off in this chat"
+want "$(used template)$(used agents)" "[\"$id\",false,false][\"roam\",true,false]" "the page sees where that is set"
+ask set '{"what":"agents","at":"roam","home":true,"project":true}' > /dev/null; ask set "{\"what\":\"template\",\"at\":\"$id\",\"home\":true,\"project\":false}" > /dev/null
+say "/review x"; want "$(system)" "TOP-RULES" "and used again"; want "$(last)" "far review" "the home folder's saved prompt, when the nearer one isn't used"
+one=$(ask here null | jq -r '.used[]|select(.what=="template").thing'); me -d "{\"thing\":\"$one\"}" $url/api/ask/things/delete > /dev/null; want "$(used template)" '["roam",true,true]' "as further up again"
+seed=$(ask here null | jq -r '.used[]|select(.what=="skill").thing'); want "$(me -d "{\"thing\":\"$seed\"}" $url/api/ask/things/delete)" "comes with its plugin and stays" "the one of all of Roam stays"
+me -d "{\"thing\":\"$seed\",\"at\":\"$id\"}" $url/api/ask/things/hide > /dev/null; say x; lacks "$(system)" "Cut a release" "disabled in a chat, no skill is offered"
+me -d "{\"thing\":\"$seed\",\"at\":\"$id\"}" $url/api/ask/things/show > /dev/null
+
+# A place can have several instructions, and any can be disabled further down.
+more=$(ask make-instructions '{"at":"roam","name":"House","input":{"text":"SECOND-TEXT"}}' | jq -r .)
+say x; want "$(system)" 'for="all chats" name="House"' "one more, with its name"
+want "$(system)" "SECOND-TEXT" "it adds up"; want "$(system)" "FROM-AGENT" "with the first"
+me -d "{\"thing\":\"$more\",\"at\":\"$id\"}" $url/api/ask/things/hide > /dev/null; say x; lacks "$(system)" "SECOND-TEXT" "disabled in one chat"; say x "$other"; want "$(system "$other")" "SECOND-TEXT" "and not in another"
+ask write "{\"at\":\"roam\",\"thing\":\"$more\",\"text\":\"\"}" > /dev/null; want "$(ask here null | jq -c '[.told[].text]')" '["FROM-AGENT","FOR-ONE"]' "an empty text deletes them"
 
 # Someone who may only write still gets saved prompts, and an editor of one chat can't change what holds for all.
-ask use "{\"what\":\"template\",\"at\":\"$id\",\"on\":true}" > /dev/null
 link=$(me -d "{\"at\":\"$id\",\"role\":\"participant\",\"uses\":1}" $url/api/people/invite | jq -r .path); both=${link#*#}
 curl -s -c "$work/kim" -H 'X-Roam: 1' -d "{\"id\":\"${both%%.*}\",\"secret\":\"${both#*.}\",\"name\":\"Kim\"}" $url/api/join
 kim() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $id" -d "$2" $url/api/$1; }

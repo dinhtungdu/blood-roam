@@ -264,7 +264,7 @@ It knows that session from `c.session`, so let the answer name it when it depend
 | `roam/go` | `to`: an address from `roam.link` |
 | `roam/copy` | `text`: to the clipboard |
 | `roam/paste` | none. The answer is the clipboard's text, if the person allows it |
-| `roam/key`, `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |
+| `roam/providers`, `roam/sign-in`, `roam/signed-in`, `roam/forget-sign-in`, `roam/forget-problem` | see `plugins/keys` and `plugins/frame` |
 
 ### People and roles
 
@@ -367,11 +367,12 @@ fn about() -> roam.About {
   and only who has a role in the project can rename or move it.
 - `host.thing(id, Page {})` reads what you keep of a thing, or answers the second one when there is nothing yet. `host.change_thing(id, Page {}, { mut p => p.text = text.clone() })?` changes it, one change at a time. Call that in a named `fn`,
   not right in the layer. `host.save_thing(id, page)?` writes it whole. All of it is in `things/ID.json` and goes with the thing.
-- What holds in a place comes from above too: `host.in_effect("page", c.from())?` are the ids of your things that count there, from far to near, for what every chat in it should follow. `host.things_at(c, at)?` has all of them, also those that the place disabled.
+- What holds in a place comes from above too: `host.in_effect(c.from())?` are your things that count there, from far to near, for what every chat in it should follow. `host.things_at(c, at)?` has all of them, also those that the place disabled.
   People disable one from above in the settings of a place, and make a nearer one for a kind with `one: true`.
 - `host.things_in(c, at)?` lists what is right in a place, as far as who asks can see it. A `kind` in there is "notes/page".
 - `takes: roam.shape<Page>()` in the kind asks for more than a name, in the field `input`. Write `fn make(n: host.New) fails { host.Refused }` in the layer to keep it, or to refuse. Nobody sees the thing before that worked.
 - `sets: true` is for a kind that says how agents in a place work. They need the role admin to make or change one. `one: true` allows one in a place. `place: true` lets it hold things and other places, and with `leaf: true` only things.
+- `seed: true` has one of it in all of Roam from the start, which stays, for a kind with `one: true` that says how something works everywhere.
 - `make: "participant"` lets more people make one, and `make: "nobody"` leaves it to the plugin, with `host.make_thing`. Without words in `tool` agents can't make one.
 
 **When one is archived, restored or deleted**, write `fn step(s: host.Step) fails { host.Refused }` in the layer for anything of your own that has to follow, such as a program to end. `s.what` is archive, restore or gone.
@@ -563,7 +564,7 @@ roam.About { version: 3, methods: [
 4. `oldest: 3` ends all that was before version 3.
 
 Whoever can't be answered any more gets a refusal that names the plugin, the method and both versions, and never a wrong value. It works again by itself once a version that fits is live.
-What Roam itself gives plugins, such as `roam.Session`, follows the same rules, so plugins that were built with an older Roam go on working.
+What Roam itself gives plugins, such as `roam.Session`, follows the same rules since version 1, which is kept in `roam/contract/1.json`, so plugins that were built with an older Roam go on working.
 Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
 Only the shapes are looked at. When a field keeps its shape but means something else, give it another name.
 

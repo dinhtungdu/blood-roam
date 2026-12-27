@@ -265,7 +265,10 @@ function show() {
   if (current?.conversation !== conversation) {
     page.forget("item/")
     page.forgetPlaces() // the same path can be on another computer
+    const before = current?.id
     current = known ? opened(known, conversation) : null
+    // Another chat can have other keys, and so other models.
+    if (current?.id !== before && page.names("providers").length) loadProviders()
     // A server side can answer something else for another session.
     for (const name of page.names("")) if (/^[^/]+\/[^/]+$/.test(name) && !/^(item|access|doing|parts)\//.test(name)) load(name)
   } else if (current) Object.assign(current, known)
@@ -370,7 +373,8 @@ async function fetchData(name, plugin, method, rest, one) {
   do {
     one.again = false
     // What follows the method is its argument, as one text. The plugin's name can have the version it was made for.
-    const got = await ask(`/api/ask/${plugin}/${method}`, rest.length ? rest.join("/") : undefined)
+    const arg = rest.join("/")
+    const got = await ask(`/api/ask/${plugin}/${method}`, !rest.length ? undefined : arg.startsWith("{") ? JSON.parse(arg) : arg)
     if (got.answer?.final) finals.add(name)
     // A part that asked for one thing, such as a folder, says itself what is wrong with it.
     // Someone whose role is too low simply has no such data.
@@ -397,7 +401,7 @@ const asking = new Map() // data being asked for -> whether to ask again, and wh
 const finals = new Set() // data that said it never changes
 
 async function loadProviders() {
-  const res = await fetch("/api/models").catch(() => null)
+  const res = await fetch("/api/models", { headers: { "X-Roam-At": current?.id || placeNow().at || "roam" } }).catch(() => null)
   if (!res?.ok) return failed(res)
   page.setData({ providers: await res.json() })
   return { ok: true, answer: null }
@@ -485,14 +489,13 @@ const ACTIONS = {
   go: ({ to }) => page.go(to.replace(/^#/, "")),
   copy: ({ text }) => navigator.clipboard.writeText(text),
   paste: async () => ({ ok: true, answer: await navigator.clipboard.readText() }),
-  key: ({ provider, key }) => changeKeys("/api/keys", { provider, key }),
   providers: loadProviders,
   // The secret half of a sign-in waits in this tab until the person is back.
-  async "sign-in"({ provider }) {
+  async "sign-in"({ provider, at }) {
     setSignIn({})
-    const started = await ask("/api/sign-in", { provider, back: `${location.origin}/signed-in` })
+    const started = await ask("/api/ask/keys/sign-in", { provider, back: `${location.origin}/signed-in` })
     if (!started.ok) return started
-    sessionStorage.setItem("sign-in", JSON.stringify({ provider, sign_in: started.answer }))
+    sessionStorage.setItem("sign-in", JSON.stringify({ at: at || "roam", provider, sign_in: started.answer }))
     if (provider === "openrouter") location.assign(started.answer.url)
     else setSignIn({ step: "paste", url: started.answer.url })
     return started
@@ -500,7 +503,7 @@ const ACTIONS = {
   async "signed-in"({ address }) {
     const started = JSON.parse(sessionStorage.getItem("sign-in"))
     if (!started) return { ok: false, value: "That sign-in was started in another tab. Start again." }
-    const done = await changeKeys("/api/signed-in", { ...started, address })
+    const done = await changeKeys("/api/ask/keys/signed-in", { ...started, address })
     if (done.ok) {
       sessionStorage.removeItem("sign-in")
       setSignIn({})
@@ -512,7 +515,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], go: ["to"], copy: ["text"], key: ["provider", "key"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], go: ["to"], copy: ["text"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
 async function call(to, args, scope) {
@@ -602,5 +605,6 @@ changes.addEventListener("people", () => {
 changes.addEventListener("sessions", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {
+  if (event.data === "keys" && page.names("providers").length) loadProviders()
   for (const name of page.names("")) if (name.split(/[@/]/)[0] === event.data && name.includes("/") && !finals.has(name)) load(name)
 })

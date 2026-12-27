@@ -311,6 +311,7 @@ def around():
     want(browser.run("[...document.querySelectorAll('.dock :is(a, button)')].map((e) => e.ariaLabel).join()") == "Home,Chats", "a phone's bar at the foot")
     want(box(".dock")[3] == 46 and box(".going li > a")[3] == 60, "their heights", (box(".dock"), box(".going li > a")))
     go(session)
+    time.sleep(0.5)  # a press right after a redraw can miss
     browser.press(".to-list")
     until("getComputedStyle(document.querySelector('.sidebar')).visibility === 'visible' && history.state?.over === 1", "the list")
     browser.run("history.back()")

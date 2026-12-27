@@ -55,9 +55,9 @@ fn other(c: host.Call, id: str, instead: str) -> str needs { host.Reach } fails 
     to
 }
 
-/// Fails when a chat can't use the model "provider/model".
-fn known(name: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    let why = ai.not_usable(name)
+/// Fails when a chat in this place can't use the model "provider/model".
+fn known(name: str, at: str) needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let why = ai.not_usable(name, host.keys_at(at)?)
     if !why.is_empty() { fail no(why) }
 }
 
@@ -74,12 +74,12 @@ fn make(c: host.Call, d: Make) -> str needs { host.Reach, std.sys.Env, std.sys.P
     let from = host.session(c.session)?
     let now = host.choice(c.conversation)?
     if !d.model.is_empty() {
-        known(d.model)?
+        known(d.model, d.at)?
         now.model = d.model.clone()
     }
     let cwd = if d.cwd.is_empty() { from.cwd.clone() } else { d.cwd.clone() }
     if host.computer(c)? is .Some(one) {
-        if one.at != "roam" && one.at != d.at { fail no("${one.name}, where this chat works, isn't for chats there.") }
+        let _ = host.computer_with(d.at, one.id, true)?
         let _ = host.run_there("../..", one, ["test", "-d", cwd.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder $cwd on ${one.name}, or it can't be reached.") }
     } else if !(std.sys.Fs.exists(cwd) ?? false) { fail no("There is no folder $cwd.") }
     let made = host.begin_conversation(host.Begin { text: d.text.clone(), title: d.title.trim().clone(), cwd, model: now.model.clone(), level: now.level.clone(), at: d.at.clone(), on: from.on.clone(), from: myself(c)? })?
@@ -113,7 +113,7 @@ fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process 
             if !host.may(c, at, "editor") { fail no("The agents of this chat need the role editor there. A person can give it to them under Share.") }
             let now = host.choice(at)?
             if !d.model.is_empty() {
-                known(d.model)?
+                known(d.model, at)?
                 now.model = d.model.clone()
             }
             if now.model.is_empty() { fail no("Name a model too.") }
@@ -141,7 +141,7 @@ layer Chats(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Proces
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, kinds: [roam.Kind { name: "project", title: "Project", place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
+    roam.About { version: 1, kinds: [roam.Kind { name: "project", title: "Project", icon: roam.icons.FOLDER, place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
         roam.Method { name: "list", answers: roam.shape<host.Reached>(), agents: "viewer", safe: true, tool: "The chats and projects that you have a role in, the newest first, and the chats in the archive." }
         roam.Method { name: "make", takes: roam.shape<Make>(), answers: roam.shape<str>(), agents: "editor", at: "input", tool: "Start a new chat with an agent of its own, and get its id. You need the role editor where it goes." }
         roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Write to the agent of another chat." }

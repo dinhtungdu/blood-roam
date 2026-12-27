@@ -61,7 +61,7 @@ want "$(results)" "There is nothing there that the agents of this chat can see" 
 want "$(ask roam things/list "{\"at\":\"$till\"}")" "Named by its agent" "it names its own chat"
 
 # What comes down can be disabled in a place, and of some kinds a nearer one takes over.
-held() { ask "$1" things/held '{}' | jq -c 'map((if .hidden then "-" elif .used then "" else "~" end)+.name)'; }
+held() { ask "$1" things/held '{}' | jq -c 'map(select(.kind|startswith("pages/"))|(if .hidden then "-" elif .used then "" else "~" end)+.name)'; }
 ask roam pages/make-rule '{"name":"Far"}' > /dev/null; far=$(ask roam things/list '{"at":"roam"}' | jq -r '.[]|select(.name=="Far").id')
 want "$(held "$chat")" '["Far","Opening hours","In a chat","By the agent"]' "what holds in a chat"
 near=$(ask "$till" pages/make-rule '{"name":"Near"}' | jq -r .); want "$(ask "$chat" pages/rules)" "[\"$near\"]" "a nearer one takes over"
@@ -91,7 +91,7 @@ window=$(ask "$chat" terminals/start "{\"cwd\":\"$work\"}" | jq -r .id)
 kept="$work/data/plugin-data/pages/things/$page.json"; [ -e "$kept" ] || { echo "FAIL: nothing is kept of a page"; exit 1; }
 touch "$work/data/plugin-data/pages/blocked"
 want "$(ask roam things/delete "{\"thing\":\"$shop\"}")" deleted "a project is deleted with all in it"
-want "$(ask roam things/list '{}' | jq -c 'map(.id)')" "[\"$other\"]" "it is gone at once"
+want "$(ask roam things/list '{}' | jq -c 'map(select(.kind|startswith("prompt/")|not)|.id)')" "[\"$other\"]" "it is gone at once"
 [ ! -e "$work/data/sessions/$chat" ] || { echo "FAIL: a deleted chat left its files"; exit 1; }
 ended() { ! pgrep -f "keep $window" > /dev/null; }; soon 10 ended; ended || { echo "FAIL: a deleted chat left its terminal"; exit 1; }
 soon 10 grep -q "it is blocked" "$work/err"; want "$(cat "$work/err")" "pages could not do its part" "a step that fails says so"

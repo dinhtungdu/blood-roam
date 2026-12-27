@@ -18,9 +18,9 @@ The agent can run any command as you, so keep the link private, and let only peo
   An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in the session's `images/`.
 - `world/` has every place and thing of this Roam and the rules for who may do what in them: people, groups, projects, sessions, roles, invites and signed-in browsers. The server keeps it in `roam.db` and is the only one that opens it. Plugins and agents ask it over `run/roam.sock`.
 - `ai/` talks to the models: one message format, one file per provider API, prices, and pi.dev's model list, which it fetches once a day.
-  It also keeps the keys people save, in `keys.json`, which only the owner can read. A saved key wins over the environment.
+  It also keeps the keys people save, in `keys.json`, which only the owner can read. A key is for a place, the nearest one counts, and it wins over the environment.
   `ROAM_MODELS` names a list of your own instead.
-- `keys/` lists the models there are keys for, and saves keys and sign-ins. The server runs it as a program of its own.
+- `keys/` lists the models there are keys for. The server runs it as a program of its own. The plugin `keys` saves keys and sign-ins.
 - `plugins/` draws the whole page: the frame, the sidebar, the chat, the composer, the model picker, the keys, and next to the chat files, Git changes, terminals and instructions. `plugins/modeltools` gives the agent its tools for image and classifier models, and `plugins/chats` those for other chats and the choice of its model. `plugins/subagents` lets it start helpers in its own chat. The agent can change or replace
   any of it while the page is open. [PLUGINS.md](PLUGINS.md) says how, and is what the agent reads.
 - `codemode/` runs a script that the agent wrote, with tools as its only way out, and goes on with it after a restart. The agent doesn't use it yet.
@@ -45,7 +45,7 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 143 | 49 | 182 | 7 |
+| Their features, with the base | 145 | 49 | 180 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
 Of 44 design decisions, 22 are the same, 17 differ and 5 are missing here.

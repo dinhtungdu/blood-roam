@@ -47,6 +47,7 @@ CREATE TABLE book(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """ }
         sql.Migration { version: 2, name: "steps", up: "CREATE TABLE steps(id INTEGER PRIMARY KEY, plugin TEXT NOT NULL, what TEXT NOT NULL, thing TEXT NOT NULL, kind TEXT NOT NULL)" }
         sql.Migration { version: 3, name: "hides", up: "CREATE TABLE hides(at TEXT NOT NULL, thing TEXT NOT NULL, PRIMARY KEY(at, thing))" }
+        sql.Migration { version: 4, name: "fixed", up: "ALTER TABLE things ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0" }
     ])?
 }
 
@@ -55,7 +56,7 @@ struct Hide { pub at: str, pub thing: str }
 
 priv fn read_all() -> Table needs { sql.Db } fails { sql.Error } {
     let t = Table {}
-    for one in sql"SELECT id, kind, name, at, made, by, private, archived, state FROM things".query_as<Thing>()? { t.put(one) }
+    for one in sql"SELECT id, kind, name, at, made, by, private, archived, state, fixed FROM things".query_as<Thing>()? { t.put(one) }
     for r in sql"SELECT at, who, role FROM roles".query_as<Row>()? { t.put_role(r.at, r.who, r.role) }
     for s in sql"SELECT id, plugin, what, thing, kind FROM steps ORDER BY id".query_as<ToDo>()? { t.put_step(s) }
     for h in sql"SELECT at, thing FROM hides".query_as<Hide>()? {
@@ -83,7 +84,7 @@ priv fn write_all(t: Table) needs { sql.Db } fails { sql.Error } {
     sql.tx_write(|mut tx: sql.Tx| -> () {
         for id in t.dirty.keys() {
             match t.things.get_view(id) {
-                .Some(x) => { let _ = tx.exec(sql"INSERT OR REPLACE INTO things(id, kind, name, at, made, by, private, archived, state) VALUES(${x.id}, ${x.kind}, ${x.name}, ${x.at}, ${x.made}, ${x.by}, ${x.private}, ${x.archived}, ${x.state})")? }
+                .Some(x) => { let _ = tx.exec(sql"INSERT OR REPLACE INTO things(id, kind, name, at, made, by, private, archived, state, fixed) VALUES(${x.id}, ${x.kind}, ${x.name}, ${x.at}, ${x.made}, ${x.by}, ${x.private}, ${x.archived}, ${x.state}, ${x.fixed})")? }
                 .None => { let _ = tx.exec(sql"DELETE FROM things WHERE id = $id")? }
             }
         }
@@ -124,6 +125,12 @@ priv fn load(root: str) -> Table needs { std.sys.Clock, std.sys.Fs } fails { sql
             write_all(t)?
             t.written()
             kept_old(root)?
+        }
+        let old = old_plugins(root, mut t, std.sys.Clock.wall().ns / 1_000_000)?
+        if !old.is_empty() {
+            write_all(t)?
+            t.written()
+            old_aside(old)?
         }
         for one in t.things.values() { if !one.state.is_empty() { let _ = t.sweep(one.id) } }
         if t.is_dirty() {

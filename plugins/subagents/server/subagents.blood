@@ -185,24 +185,22 @@ fn place(c: host.Call, at: Location) -> (str, str) needs { host.Reach, std.sys.P
     let on = host.session(c.conversation)?.on.clone()
     if at.machine == "roam" { on = "" } else if !at.machine.is_empty() {
         let all = std.json.decode<Computers>(host.other_for(c, "computers@1", "list", "null")?) ?? Computers {}
-        let places = host.path_of(c.session)?
         let found: Option<Computer> = Option.None
-        for one in all.computers { if (one.id == at.machine || one.name == at.machine) && places.contains(one.at) { found = .Some(one.clone()) } }
+        for one in all.computers { if (one.id == at.machine || one.name == at.machine) { found = .Some(one.clone()) } }
         on = (found ?? fail no("There is no computer ${at.machine} for this chat. `computers__list` has them.")).id.clone()
     }
     if !at.folder.starts_with("/") { fail no("A folder needs its full path.") }
     if on.is_empty() {
         if !(std.sys.Fs.exists(at.folder) ?? false) { fail no("There is no folder ${at.folder}.") }
     } else {
-        let there = host.computer_in("../..", on)? ?? fail no("That computer is gone.")
-        host.may_agents(there)?
+        let there = host.computer_with(c.session, on, true)? ?? fail no("That computer is gone.")
         let _ = host.run_there("../..", there, ["test", "-d", at.folder.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder ${at.folder} on ${there.name}, or it can't be reached.") }
     }
     (at.folder.clone(), on)
 }
 
-fn usable(model: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    let why = ai.not_usable(model)
+fn usable(model: str, session: str) needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let why = ai.not_usable(model, host.keys_at(session)?)
     if !why.is_empty() { fail no(why) }
 }
 
@@ -233,7 +231,7 @@ fn spawn(c: host.Call, d: Spawn) -> str needs { host.Reach, std.sys.Env, std.sys
     let tools = allowed(d.tools, offers)?
     let choice = host.choice(c.conversation)?
     if d.model is .Some(model) {
-        usable(model)?
+        usable(model, c.session)?
         choice.model = model.clone()
     }
     let cwd = ""
@@ -290,7 +288,7 @@ fn update(c: host.Call, d: Update) -> str needs { host.Reach, std.sys.Env, std.s
     // All that can fail comes first, so that it changes all or nothing.
     let choice: Option<host.Choice> = Option.None
     if d.model is .Some(model) {
-        usable(model)?
+        usable(model, c.session)?
         choice = .Some(host.Choice { model: model.clone(), level: host.choice(one.id)?.level.clone() })
     } else if is_null(c.input, "model") { choice = .Some(mine) }
     let there: Option<(str, str)> = Option.None

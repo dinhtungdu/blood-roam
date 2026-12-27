@@ -26,9 +26,9 @@ struct ToSay { pub conversation: str, pub text: str }
 @derive(std.Json, roam.Shape)
 pub struct Signal { pub conversation: str, pub call: str, pub value: std.json.Value }
 
-/// The computer of a session. For agents it has to be one they may work on.
+/// The computer of a session or a conversation, or the one with an `id`. For agents it has to be one they may work on.
 @derive(std.Json, roam.Shape)
-pub struct ComputerOf { pub session: str, pub agent: bool }
+pub struct ComputerOf { pub session: str, pub agent: bool, pub id: str = "" }
 
 @derive(std.Json, roam.Shape)
 pub struct ToWho { pub by: roam.Who }
@@ -82,9 +82,6 @@ struct ToTell { pub said: str, pub undo: Option<roam.Call> = Option.None }
 struct ToPart { pub part: str, pub name: str, pub value: str = "" }
 
 @derive(std.Json, roam.Shape)
-struct ToKey { pub provider: str, pub key: str }
-
-@derive(std.Json, roam.Shape)
 struct Typed { pub text: str }
 
 fn asks(name: str, takes: std.json.Value, answers: std.json.Value) -> roam.Method { roam.Method { name: name.clone(), takes: takes.clone(), answers: answers.clone() } }
@@ -112,6 +109,7 @@ pub fn core() -> roam.About {
         asks("things", roam.shape<OneThing>(), roam.shape<Vec<roam.Thing>>())
         asks("held", roam.shape<OneThing>(), roam.shape<Vec<roam.Thing>>())
         asks("makes", roam.shape<OneThing>(), roam.shape<Vec<roam.Makes>>())
+        asks("own", none.clone(), roam.shape<Vec<roam.Thing>>())
         asks("change", roam.shape<Change>(), none.clone())
         asks("pin", roam.shape<Pin>(), none.clone())
         asks("people", roam.shape<AboutPeople>(), none.clone())
@@ -152,7 +150,6 @@ pub fn core() -> roam.About {
         asks("page/roam/go", std.json.Value.parse("{\"type\":\"object\",\"properties\":{\"to\":{\"type\":\"string\"}},\"required\":[\"to\"]}") ?? none.clone(), none.clone())
         asks("page/roam/copy", roam.shape<Typed>(), none.clone())
         asks("page/roam/paste", none.clone(), text.clone())
-        asks("page/roam/key", roam.shape<ToKey>(), none.clone())
         asks("given/chat", none.clone(), roam.shape<roam.Item>())
         asks("given/people.access", none.clone(), roam.shape<roam.Access>())
         asks("given/composer.menu", none.clone(), roam.shape<Typed>())
@@ -189,6 +186,25 @@ pub fn refusal(run: str, name: str, c: Call) -> No needs { Reach } fails { Refus
 pub fn places_of(run: str, session: str) -> Vec<At> needs { Reach } fails { Refused } {
     let text = of_roam_at(run, "where", std.json.encode(ToWho { by: roam.Who { kind: "agent", id: session.clone() } }))?
     std.json.decode<Vec<At>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
+}
+
+/// The computer that a conversation's agent works on. None is the one Roam runs on. It is refused when it is gone, or not for agents.
+pub fn computer_of(run: str, conversation: str) -> Option<Computer> needs { Reach } fails { Refused } {
+    let text = of_roam_at(run, "computer", std.json.encode(ComputerOf { session: conversation.clone(), agent: true }))?
+    std.json.decode<Option<Computer>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
+}
+
+/// The ids of the saved keys that hold where a conversation is, the nearest first, for `ai.access`.
+pub fn keys_of(run: str, conversation: str) -> Vec<str> needs { Reach } fails { Refused } {
+    let text = of_roam_at(run, "held", std.json.encode(OneThing { by: roam.Who { kind: "roam" }, thing: conversation.clone() }))?
+    keys_in(std.json.decode<Vec<roam.Thing>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } })
+}
+
+pub fn keys_in(all: [roam.Thing]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in all { if t.kind == "keys/key" && t.used { out.push(t.id.clone()) } }
+    out.reverse()
+    out
 }
 
 // ---- What a plugin's program calls. Each asks Roam.
@@ -248,12 +264,24 @@ pub fn things_in(c: Call, at: str) -> Vec<roam.Thing> needs { Reach } fails { Re
 /// Of a kind with `one` only the nearest has `used`.
 pub fn things_at(c: Call, at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: c.by.clone(), thing: at.clone() }))? }
 
-/// The ids of the things of one of this plugin's own kinds that count in a place, from far to near, whoever asks. For what holds for everyone there, such as what agents are told.
-pub fn in_effect(kind: str, at: str) -> Vec<str> needs { Reach } fails { Refused } {
+/// This plugin's own things that count in a place, from far to near, whoever asks. For what holds for everyone there, such as what agents are told.
+/// Of a kind with `one` that is one at most, and none when it is disabled there.
+pub fn in_effect(at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } {
     let me = myself()
-    let out: Vec<str> = []
-    for x in asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: me.clone(), thing: at.clone() }))? { if x.used && x.kind == "${me.id}/$kind" { out.push(x.id.clone()) } }
+    let out: Vec<roam.Thing> = []
+    for x in asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: me.clone(), thing: at.clone() }))? { if x.used && x.kind.starts_with("${me.id}/") { out.push(x.clone()) } }
     out
+}
+
+/// The same as `keys_of` for a plugin that asks a model itself. `at` is a place or a conversation.
+pub fn keys_at(at: str) -> Vec<str> needs { Reach } fails { Refused } { keys_in(asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: myself(), thing: at.clone() }))?) }
+
+/// All things of this plugin, wherever they are.
+pub fn own_things() -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("own", "null")? }
+
+/// A computer by its id, for a session that can use it.
+pub fn computer_with(session: str, id: str, agent: bool) -> Option<Computer> needs { Reach } fails { Refused } {
+    asked<Option<Computer>>("computer", std.json.encode(ComputerOf { session: session.clone(), agent, id: id.clone() }))?
 }
 
 /// Makes a thing of any plugin's kind, in the name of whoever made this call, and answers its id. `kind` is "PLUGIN/KIND".

@@ -2,36 +2,61 @@
 /// files, and the skills where the chat works. It also fills in a saved prompt, `/NAME` at the start of a message, and adds a skill that a message names with `@NAME`.
 namespace prompt.server
 
-/// What is kept for a place: "roam", or the id of a project or a session. `off` names what isn't used there and below: agents, skill or template.
-@derive(std.Json)
-struct Kept { pub at: str, pub text: str = "", pub off: Vec<str> = [] }
-
-/// A place of the chat on screen, from all of Roam down to the chat. `may` says whether the person can change it.
+/// What is kept of an instruction.
 @derive(std.Json, roam.Shape)
-struct Spot { pub at: str, pub text: str = "", pub may: bool = false }
+struct Text { pub text: str = "" }
 
-/// What the page gets. `off` has, for agents, skill and template, the place where it is turned off, or nothing.
+/// What is kept for a kind of files: whether those of the home folder and those of the project are used.
 @derive(std.Json, roam.Shape)
-struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = [], pub off: std.Map<str, str> = std.Map.new(), pub problem: str = "" }
+struct Files { pub home: bool = true, pub project: bool = true }
+
+/// Instructions that hold in the chat on screen. `at` is the place they are in, and `may` says whether the person can change them.
+@derive(std.Json, roam.Shape)
+struct Told { pub thing: str, pub name: str, pub at: str, pub text: str, pub may: bool = false }
+
+/// A place of the chat on screen, from all of Roam down to the chat. `may` says whether the person can write there.
+@derive(std.Json, roam.Shape)
+struct Spot { pub at: str, pub may: bool = false }
+
+/// How a kind of files is used in the chat on screen: `what` is agents, skill or template, `at` the place that says so, and empty when it is disabled on the way.
+@derive(std.Json, roam.Shape)
+struct Used { pub what: str, pub thing: str = "", pub at: str = "", pub home: bool = false, pub project: bool = false }
+
+/// What the page gets.
+@derive(std.Json, roam.Shape)
+struct Here { pub session: str, pub spots: Vec<Spot> = [], pub told: Vec<Told> = [], pub used: Vec<Used> = [], pub docs: Vec<Doc> = [], pub problem: str = "" }
 
 @derive(std.Json, roam.Shape)
 struct Write {
     /// "roam" for all chats, or the id of a project or a chat.
     pub at: str
-    /// All of the text. It replaces the one that is there.
+    /// All of the text. It replaces the one that is there. Without any, the instructions there are deleted.
     pub text: str = ""
+    /// The id of the instructions, for a place that has several. Without it, the first ones there, or new ones.
+    pub thing: str = ""
 }
 
-/// Turns something off in a place, or on again.
+/// Says which files are used in a place and below.
 @derive(std.Json, roam.Shape)
-struct Use {
+struct Set {
     @roam.Shape(one_of: "agents,skill,template") pub what: str
     /// "roam" for all chats, or the id of a project or a chat.
     pub at: str
-    pub on: bool = false
+    /// Those in the home folder.
+    pub home: bool
+    /// Those in the chat's folder and the folders around it.
+    pub project: bool
 }
 
+@derive(std.Json, roam.Shape)
+struct Which { pub thing: str }
+
 const KINDS: [str; 3] = ["agents", "skill", "template"]
+
+/// The kind of thing that says how files are used.
+fn kind_for(what: str) -> str { match what { "agents" => "prompt/agents-files", "skill" => "prompt/skills", _ => "prompt/templates" } }
+
+const TEXTS: str = "prompt/instructions"
 
 fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
 
@@ -39,42 +64,66 @@ fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } 
 fn places(session: str) -> Vec<str> needs { host.Reach } {
     let near = if session.is_empty() { [] } else { host.path_of(session) ?? [] }
     if near.is_empty() { near.push("roam") }
-    let out: Vec<str> = []
-    let i = near.len()
-    while i > 0 {
-        i -= 1
-        out.push(near[i].clone())
+    near.reverse()
+    near
+}
+
+/// What holds in a place, of this plugin's things: the instructions from far to near, and how each kind of files is used.
+struct Held { told: Vec<Told>, used: Vec<Used> }
+
+fn held(at: str) -> Held needs { host.Reach } fails { host.Refused } {
+    let out = Held { told: [], used: [] }
+    let all = host.in_effect(at)?
+    for t in all { if t.kind == TEXTS { out.told.push(Told { thing: t.id.clone(), name: t.name.clone(), at: t.at.clone(), text: host.thing(t.id, Text {}).text.clone() }) } }
+    for what in KINDS {
+        let one = Used { what: what.clone() }
+        for t in all { if t.kind == kind_for(what) {
+            let f = host.thing(t.id, Files {})
+            one = Used { what: what.clone(), thing: t.id.clone(), at: t.at.clone(), home: f.home, project: f.project }
+        } }
+        // Right after the first start the setting of all of Roam isn't there yet, which isn't the same as disabled.
+        if one.thing.is_empty() && !is_made(kind_for(what))? { one = Used { what: what.clone(), at: "roam", home: true, project: true } }
+        out.used.push(one)
     }
     out
 }
 
-fn text_of(all: [Kept], at: str) -> str {
-    for k in all { if k.at == at { return k.text.clone() } }
-    ""
+fn is_made(kind: str) -> bool needs { host.Reach } fails { host.Refused } {
+    for t in host.own_things()? { if t.kind == kind && t.at == "roam" { return true } }
+    false
 }
 
-/// The place where something is turned off for a session, or nothing.
-fn off_at(all: [Kept], places: Vec<str>, what: str) -> str {
-    for k in all { if places.contains(k.at) && k.off.contains(what) { return k.at.clone() } }
-    ""
+/// What isn't looked at, as "skill home".
+fn Held.off(h: Held) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in h.used {
+        if !u.home { out.push("${u.what} home") }
+        if !u.project { out.push("${u.what} project") }
+    }
+    out
 }
 
 /// Whether who asks may change what holds in a place. Agents need more, as in Pi, because what stands there tells other agents what to do.
 fn may(c: host.Call, at: str) -> bool needs { host.Reach } { host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
 
 /// The files that count where a call comes from.
-fn look_for(c: host.Call) -> Vec<Doc> needs { host.Reach, std.sys.Process } fails { host.Refused } {
+fn look_for(c: host.Call, h: Held) -> Vec<Doc> needs { host.Reach, std.sys.Process } fails { host.Refused } {
     if c.session.is_empty() { return [] }
-    look(host.computer(c)?, host.session(c.session)?.cwd)?
+    look(host.computer(c)?, host.session(c.session)?.cwd, h.off())?
 }
 
-fn here(all: [Kept], c: host.Call) -> Here needs { host.Reach, std.sys.Process } {
-    let out = Here { session: c.session.clone() }
-    let places = places(c.session)
-    for at in places { out.spots.push(Spot { at: at.clone(), text: text_of(all, at), may: may(c, at) }) }
-    for what in KINDS { out.off.insert(what.clone(), off_at(all, places, what)) }
+fn here(c: host.Call) -> Here needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let at = c.from()
+    let h = held(at)?
+    let out = Here { session: c.session.clone(), used: h.used.clone() }
+    for spot in places(if at == "roam" { "" } else { at }) { out.spots.push(Spot { at: spot.clone(), may: may(c, spot) }) }
+    for t in h.told {
+        let one = t.clone()
+        for spot in out.spots { if spot.at == t.at { one.may = spot.may } }
+        out.told.push(one)
+    }
     // What people wrote is still there to change when the other computer isn't.
-    let found = look_for(c) catch { host.Refused { message } => {
+    let found = look_for(c, h) catch { host.Refused { message } => {
         out.problem = message.clone()
         return out
     } }
@@ -92,18 +141,15 @@ fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").r
 /// The last of the places is the chat itself.
 fn name_of(at: str, places: Vec<str>) -> str { if at == "roam" { "all chats" } else if places[places.len() - 1] == at { "this chat" } else { "this project" } }
 
-/// What the agent reads before every answer. It is the same as long as nothing changed, so the model's cache keeps it.
-fn told(all: [Kept], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
+/// What the agent reads before every answer. It is the same as long as nothing changed, so the model's cache keeps it. `may` are the places where it can write.
+fn told(all: [Told], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
     let out = ""
-    for at in places {
-        let text = text_of(all, at)
-        if !text.is_empty() { out.push("<instructions for=\"${name_of(at, places)}\">\n$text\n</instructions>\n") }
-    }
+    for t in all { if !t.text.is_empty() { out.push("<instructions for=\"${name_of(t.at, places)}\" name=\"${escaped(t.name)}\" id=\"${t.thing}\">\n${t.text}\n</instructions>\n") } }
     if !out.is_empty() { out = "The person wrote these instructions for you:\n$out\n" }
     let files = ""
     let skills = ""
     for d in docs {
-        if !d.why.is_empty() || !off_at(all, places, d.kind).is_empty() { continue }
+        if !d.why.is_empty() { continue }
         if d.kind == "agents" { files.push("<project_instructions path=\"${escaped(d.path)}\">\n${d.text}\n</project_instructions>\n") }
         if d.kind == "skill" && !d.asked_for { skills.push("  <skill>\n    <name>${escaped(d.name)}</name>\n    <description>${escaped(d.about)}</description>\n    <location>${escaped(d.path)}</location>\n  </skill>\n") }
     }
@@ -115,22 +161,23 @@ fn told(all: [Kept], places: Vec<str>, docs: [Doc], may: Vec<str>) -> str {
     }
     let where = ""
     for at in may {
-        where.push("\n- \"$at\" for ${name_of(at, places)}, ${if text_of(all, at).is_empty() { "where nothing is written yet" } else { "where the instructions above are the whole text now" }}")
+        let some = false
+        for t in all { if t.at == at && !t.text.is_empty() { some = true } }
+        where.push("\n- \"$at\" for ${name_of(at, places)}, ${if some { "where the instructions above are the whole text now" } else { "where nothing is written yet" }}")
     }
-    out.push("When the person wants something to hold from now on, keep it at once with the tool `prompt__write`. The text replaces the one in that place, so repeat what should stay. `at` is one of:$where")
+    out.push("When the person wants something to hold from now on, keep it at once with the tool `prompt__write`. The text replaces the one in that place, so repeat what should stay. A place can have several, and `thing` with an id from above says which one. `at` is one of:$where")
     out
 }
 
 /// The message as the agent reads it: a saved prompt filled in, and the skills it names after it.
-fn filled(all: [Kept], places: Vec<str>, docs: [Doc], text: str) -> str {
+fn filled(docs: [Doc], text: str) -> str {
     let out = text.clone()
-    if text.starts_with("/") && off_at(all, places, "template").is_empty() {
+    if text.starts_with("/") {
         let end: u64 = 1
         let b = std.bytes.of_str(text)
         while end < b.len() && !std.bytes.is_space(b[end]) { end += 1 }
         for d in docs { if d.kind == "template" && d.why.is_empty() && d.name == text[1..end] { out = fill(d.text, text[end..text.len()]) } }
     }
-    if !off_at(all, places, "skill").is_empty() { return out }
     let added: Vec<str> = []
     for word in std.text.split_whitespace(text) {
         if !word.starts_with("@") { continue }
@@ -149,28 +196,35 @@ fn is_end(word: str, name: str) -> bool {
     true
 }
 
-fn change(mut all: Vec<Kept>, c: host.Call) needs { std.sys.Fs } fails { host.Refused } {
-    if c.method == "write" {
-        let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that needs an at and a text") }
-        if w.text.len() > 100_000 { fail no("That is too long. Put it in a file and name the file here.") }
-        let i = place_of(mut all, w.at)
-        all[i].text = w.text.trim().clone()
-    } else {
-        let u = std.json.decode<Use>(c.input) catch { std.json.Bad { .. } => fail no("that needs a what") }
-        let i = place_of(mut all, u.at)
-        all[i].off.retain { one => one != u.what }
-        if !u.on { all[i].off.push(u.what.clone()) }
-    }
-    all.retain { k => !k.text.is_empty() || !k.off.is_empty() }
-    host.save("places", all)?
+const LONGEST: u64 = 100_000
+
+fn checked(text: str) -> str fails { host.Refused } {
+    if text.len() > LONGEST { fail no("That is too long. Put it in a file and name the file here.") }
+    text.trim().clone()
 }
 
-fn place_of(mut all: Vec<Kept>, at: str) -> u64 {
-    let i: u64 = 0
-    while i < all.len() && all[i].at != at { i += 1 }
-    if i == all.len() { all.push(Kept { at: at.clone() }) }
-    i
+/// Writes instructions in a place: into the ones that are there, or new ones.
+fn write(c: host.Call) needs { host.Reach } fails { host.Refused } {
+    let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that needs an at and a text") }
+    let text = checked(w.text)?
+    let id = ""
+    for t in host.things_in(c, w.at)? { if t.kind == TEXTS && t.archived == 0 && (id.is_empty() && w.thing.is_empty() || t.id == w.thing) { id = t.id.clone() } }
+    if id.is_empty() {
+        if !w.thing.is_empty() { fail no("There are no instructions ${w.thing} in that place.") }
+        if text.is_empty() { return }
+        let _ = host.make_for(c, TEXTS, "Instructions", w.at, roam.json(Text { text }))?
+    } else if text.is_empty() { host.change(c, "delete", id, "")? } else { host.save_thing(id, Text { text })? }
 }
+
+/// Says in a place which files are used there and below: in the one it has, or in a nearer one of its own.
+fn set(c: host.Call) needs { host.Reach } fails { host.Refused } {
+    let u = std.json.decode<Set>(c.input) catch { std.json.Bad { .. } => fail no("that needs a what, an at, home and project") }
+    let now = Files { home: u.home, project: u.project }
+    for t in host.things_in(c, u.at)? { if t.kind == kind_for(u.what) && t.archived == 0 { return host.save_thing(t.id, now)? } }
+    let _ = host.make_for(c, kind_for(u.what), title_for(u.what), u.at, roam.json(now))?
+}
+
+fn title_for(what: str) -> str { match what { "agents" => "AGENTS.md files", "skill" => "Skills", _ => "Saved prompts" } }
 
 /// A chat whose files the page shows, and what they were when it last looked.
 struct Shown { call: host.Call, print: u32, asked: i64 }
@@ -179,33 +233,35 @@ const FORGET_MS: i64 = 600_000
 
 fn print(docs: [Doc]) -> u32 { std.hash.fnv1a32(std.bytes.of_str(std.json.encode(docs.to_vec()))) }
 
-fn open_places() -> std.sync.Mutex<Vec<Kept>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("places", [])? }
-
 fn none_shown() -> std.sync.Mutex<Vec<Shown>> { std.sync.Mutex.new([]) }
 
-layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.IoError } {
-    let kept: std.sync.Mutex<Vec<Kept>> = open_places()?
+layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } {
     let shown: std.sync.Mutex<Vec<Shown>> = none_shown()
 
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.method == "write" || c.method == "use" {
-            kept.with { mut all => change(mut all, c)? }
-            return "null"
-        }
-        let all = kept.with { mut all => all.clone() }
         match c.method {
+            "write" => {
+                write(c)?
+                "null"
+            }
+            "set" => {
+                set(c)?
+                "null"
+            }
+            "text" => std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Text {}))
             "prompt" => {
+                let h = held(c.from())?
                 let places = places(c.session)
-                told(all, places, look_for(c)?, places.filter { at => may(c, at) })
+                told(h.told, places, look_for(c, h)?, places.filter { at => may(c, at) })
             }
             "message" => {
                 let m = std.json.decode<roam.Message>(c.input) catch { std.json.Bad { .. } => fail no("that is not a message") }
                 // Most messages need nothing, and then nothing is looked for.
                 if !m.text.starts_with("/") && !m.text.contains("@") { return "{}" }
-                std.json.encode(roam.Hooked { text: .Some(filled(all, places(c.session), look_for(c)?, m.text)) })
+                std.json.encode(roam.Hooked { text: .Some(filled(look_for(c, held(c.from())?)?, m.text)) })
             }
             "here" => {
-                let out = here(all, c)
+                let out = here(c)?
                 if c.by.kind == "person" && !c.session.is_empty() {
                     let now = std.sys.Clock.wall().ns / 1_000_000
                     shown.with { mut s =>
@@ -219,13 +275,21 @@ layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.
         }
     }
 
+    fn make(n: host.New) fails { host.Refused } {
+        if n.kind == TEXTS {
+            let t = std.json.decode<Text>(n.input.encode()) ?? Text {}
+            return host.save_thing(n.thing, Text { text: checked(t.text)? })?
+        }
+        host.save_thing(n.thing, std.json.decode<Files>(n.input.encode()) ?? Files {})?
+    }
+
     /// Looks whether the files of a chat on screen changed, so a new skill is there at once.
     fn work() -> Option<i64> {
         let changed = false
         let all = shown.with { mut s => s.clone() }
         for one in all {
             if std.sys.Clock.wall().ns / 1_000_000 - one.asked > FORGET_MS { continue }
-            let now = print(here([], one.call).docs)
+            let now = print((here(one.call) catch { host.Refused { .. } => continue }).docs)
             if now != one.print {
                 changed = true
                 // The page asks again only when it still shows that chat.
@@ -237,11 +301,22 @@ layer Prompt: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.
     }
 }
 
+/// A kind that says how files are used. There is one for all of Roam, and a place can have its own.
+fn files_kind(what: str, about: str) -> roam.Kind {
+    roam.Kind { name: kind_for(what)["prompt/".len()..kind_for(what).len()].clone(), title: title_for(what), icon: roam.icons.DESCRIPTION, sets: true, one: true, seed: true, takes: roam.shape<Files>(), tool: about.clone() }
+}
+
 fn about() -> roam.About {
-    roam.About { version: 1, hooks: ["prompt", "message"], methods: [
-        roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer", agents: "viewer", tool: "What agents are told in this chat and by which files, why a file isn't used, and what is turned off where.", safe: true }
+    roam.About { version: 1, hooks: ["prompt", "message"], kinds: [
+        roam.Kind { name: "instructions", title: "Instructions", icon: roam.icons.EDIT_SQUARE, sets: true, takes: roam.shape<Text>(), tool: "Make one more text of instructions for the agents in a place, with a name of its own. To change what a place has already, use `prompt__write`." }
+        files_kind("agents", "Give a place its own setting for which AGENTS.md files agents get. `prompt__set` does the same and also changes it.")
+        files_kind("skill", "Give a place its own setting for which skills agents get. `prompt__set` does the same and also changes it.")
+        files_kind("template", "Give a place its own setting for which saved prompts people get. `prompt__set` does the same and also changes it.")
+    ], methods: [
+        roam.Method { name: "here", answers: roam.shape<Here>(), people: "viewer", agents: "viewer", tool: "What agents are told in this chat and by which files, why a file isn't used, and which place says which files are used.", safe: true }
         roam.Method { name: "write", takes: roam.shape<Write>(), people: "editor", agents: "admin", at: "input", tool: "Write the instructions that agents get in a place, from their next step on: in all chats, a project or one chat.", safe: true }
-        roam.Method { name: "use", takes: roam.shape<Use>(), people: "editor", agents: "admin", at: "input", tool: "Turn AGENTS.md files, skills or saved prompts off in a place and below, or on again.", safe: true }
+        roam.Method { name: "set", takes: roam.shape<Set>(), people: "editor", agents: "admin", at: "input", tool: "Say which AGENTS.md files, skills or saved prompts are used in a place and below: those of the home folder, those of the project, both or none. To go back to what holds further up, delete the thing that `prompt__here` names.", safe: true }
+        roam.Method { name: "text", takes: roam.shape<Which>(), answers: roam.shape<Text>(), people: "viewer", agents: "viewer", kind: "instructions", tool: "Read one of the instructions, also of another place.", safe: true }
     ] }
 }
 
@@ -249,19 +324,25 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Prompt } { host.serve()? } }? }
 }
 
-test "instructions add up from far to near, and what is off is left out" {
-    let all: Vec<Kept> = [Kept { at: "1", text: "near" }, Kept { at: "roam", text: "far" }, Kept { at: "2", text: "other", off: ["skill"] }, Kept { at: "3", off: ["agents"] }]
+test "instructions add up from far to near, and what isn't used is left out" {
+    let all: Vec<Told> = [Told { thing: "7", name: "House", at: "roam", text: "far" }, Told { thing: "8", name: "A \"b\"", at: "1", text: "near" }]
     let docs: Vec<Doc> = [Doc { kind: "agents", from: "project", path: "/w/AGENTS.md", text: "RULES" }, Doc { kind: "skill", from: "home", path: "/s/SKILL.md", name: "a", about: "x < y", text: "STEPS" }, Doc { kind: "skill", from: "home", path: "/t/SKILL.md", name: "b", about: "hidden", asked_for: true, text: "MORE" }]
     let got = told(all, ["roam", "1"], docs, [])
-    assert (got.find("far") ?? 9999) < (got.find("near") ?? 0) && !got.contains("other") && got.contains("RULES") && got.contains("x &lt; y") && !got.contains("hidden") && !got.contains("STEPS")
-    assert !told(all, ["roam", "3", "1"], docs, []).contains("RULES") && !told(all, ["roam", "2"], docs, []).contains("available_skills")
+    assert (got.find("far") ?? 9999) < (got.find("near") ?? 0) && got.contains("for=\"this chat\" name=\"A &quot;b&quot;\"") && got.contains("RULES") && got.contains("x &lt; y") && !got.contains("hidden") && !got.contains("STEPS")
     // A skill that is only used when it is named, and one at the end of a sentence.
-    let said = filled(all, ["roam"], docs, "Use @b, then @a. Mail a@a.com, not @ab")
+    let said = filled(docs, "Use @b, then @a. Mail a@a.com, not @ab")
     assert said.starts_with("Use @b, then @a. Mail a@a.com, not @ab\n\n<skill name=\"b\"") && said.contains("MORE") && said.contains("STEPS")
+}
+
+test "a file of the home folder counts when the nearer one with its name isn't used" {
+    let said = ["skill project", "/w/a/SKILL.md", "---\nname: a\ndescription: near\n---\n1", "skill home", "/h/a/SKILL.md", "---\nname: a\ndescription: far\n---\n2"]
+    let both = docs(said, [])
+    assert both.len() == 2 && both[0].why.is_empty() && !both[1].why.is_empty()
+    let one = docs(said, Held { told: [], used: [Used { what: "skill", home: true }] }.off())
+    assert one.len() == 1 && one[0].from == "home" && one[0].why.is_empty()
 }
 
 test "only a known saved prompt is filled in" {
     let docs: Vec<Doc> = [Doc { kind: "template", from: "home", path: "/p/fix.md", name: "fix", text: "Fix $$1." }]
-    assert filled([], ["roam"], docs, "/fix it") == "Fix it." && filled([], ["roam"], docs, "/fixed it") == "/fixed it" && filled([], ["roam"], docs, "/etc/hosts") == "/etc/hosts"
-    assert filled([Kept { at: "roam", off: ["template"] }], ["roam"], docs, "/fix it") == "/fix it"
+    assert filled(docs, "/fix it") == "Fix it." && filled(docs, "/fixed it") == "/fixed it" && filled(docs, "/etc/hosts") == "/etc/hosts"
 }

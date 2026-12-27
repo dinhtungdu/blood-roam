@@ -1,10 +1,12 @@
-/// Keys and sign-ins the person saved in Roam. They are kept in one file that only the owner can read.
+/// Keys and sign-ins the person saved in Roam. They are kept in one file that only the owner can read, `keys.json`, by the ids of their things:
+/// a key is for a place, and the nearest one for a provider counts. Whoever asks for a model passes the ids that hold where it works, the nearest first.
 namespace ai
 
 /// `refresh` and `expires` are only there for a sign-in that ends by itself. `expires` is in milliseconds.
 @derive(std.Json)
 pub struct Saved {
     pub key: str
+    pub provider: str = ""
     @std.Json(omit_empty: true) pub refresh: str = ""
     pub expires: i64 = 0
     /// The name the provider gave this copy of Roam when the person signed in.
@@ -29,6 +31,12 @@ pub fn saved_keys() -> std.Map<str, Saved> needs { std.sys.Env, std.sys.Fs } fai
     read_saved("${data_dir()}/keys.json")?
 }
 
+/// The nearest of the saved keys for a provider. `keys` are ids, the nearest first.
+pub fn nearest(saved: std.Map<str, Saved>, provider: str, keys: [str]) -> Option<str> {
+    for id in keys { if saved.lookup(id) is .Some(s) { if s.provider == provider { return .Some(id.clone()) } } }
+    .None
+}
+
 /// The new file is private before anything is in it, and replaces the old one in one step.
 priv fn write_saved(path: str, all: std.Map<str, Saved>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let next = "$path.new"
@@ -41,13 +49,13 @@ priv fn write_saved(path: str, all: std.Map<str, Saved>) needs { std.sys.Fs } fa
     std.sys.Fs.rename(next, path)?
 }
 
-/// Saves a provider's key, or forgets it when `one` is none.
-pub fn save_key(provider: str, one: Option<Saved>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+/// Saves the key of a thing, or forgets it when `one` is none.
+pub fn save_key(id: str, one: Option<Saved>) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = "${data_dir()}/keys.json"
     std.sys.Fs.make_dir_all(data_dir())?
     std.sys.Fs.with_lock("$path.lock", .Exclusive) {
         let all = read_saved(path)?
-        if one is .Some(s) { all.insert(provider.clone(), s.clone()) } else { let _ = all.remove(provider) }
+        if one is .Some(s) { all.insert(id.clone(), s.clone()) } else { let _ = all.remove(id) }
         write_saved(path, all)?
     }?
 }
@@ -56,17 +64,26 @@ priv fn Saved.ends_soon(s: Saved) -> bool needs { std.sys.Clock } { s.expires !=
 
 /// The saved key, renewed first when it is about to end. One process renews at a time, because a renewal
 /// can make the old one worthless and the others must then use the new one.
-priv fn fresh_key(provider: str) -> Option<Saved> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, SignInFailed } {
-    let found = saved_keys()?.lookup(provider) ?? return .None
+priv fn fresh_key(provider: str, keys: [str]) -> Option<Saved> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad, SignInFailed } {
+    let saved = saved_keys()?
+    let id = nearest(saved, provider, keys) ?? return .None
+    let found = saved.lookup(id) ?? return .None
     if !found.ends_soon() { return .Some(found) }
     let path = "${data_dir()}/keys.json"
     std.sys.Fs.with_lock("$path.lock", .Exclusive) {
         let all = read_saved(path)?
-        let now = all.lookup(provider) ?? return .None
+        let now = all.lookup(id) ?? return .None
         if !now.ends_soon() { return .Some(now) }
         let next = renew(now)?
-        all.insert(provider.clone(), next.clone())
+        next.provider = provider.clone()
+        all.insert(id, next.clone())
         write_saved(path, all)?
         .Some(next)
     }?
+}
+
+test "the nearest key for a provider counts" {
+    let all: std.Map<str, Saved> = std.Map.new()
+    for (id, provider) in [("1", "openai"), ("2", "openai"), ("3", "groq")] { all.insert(id.clone(), Saved { key: "k$id", provider: provider.clone() }) }
+    assert nearest(all, "openai", ["9", "2", "1"]) == .Some("2") && nearest(all, "openai", ["3"]).is_none() && nearest(all, "openai", []).is_none()
 }

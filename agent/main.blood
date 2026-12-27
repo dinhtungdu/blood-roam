@@ -4,23 +4,25 @@
 namespace agent
 
 /// `dir` is the folder of the conversation, and `files` the one of its session, where the pictures are. `kept` is what is said of the conversation, as its tools.
-struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str = "", home: str, dir: str, files: str, cwd: str, on: str = "", kept: host.Conversation = host.Conversation { id: "" } }
+struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str = "", home: str, dir: str, files: str, cwd: str, on: str = "", kept: host.Conversation = host.Conversation { id: "" }, keys: Vec<str> = [] }
 
 fn Settings.session(s: Settings) -> str { std.path.file_name(s.files) ?? "" }
 
 /// The conversation's id.
 fn Settings.conversation(s: Settings) -> str { "${s.session()}.${std.path.file_name(s.dir) ?? ""}" }
 
-/// Looks up where the agent works and which tools it has. Both can change while it works.
-fn Settings.look(mut s: Settings) needs { std.sys.Env, std.sys.Fs } {
+/// Looks up where the agent works which tools it has and which keys it can use. All of it can change while it works.
+fn Settings.look(mut s: Settings) needs { host.Reach, std.sys.Env } {
     let root = ai.data_dir()
     if host.work_in(root, s.conversation()) is .Some(at) {
         s.cwd = at.cwd.clone()
         s.on = at.on.clone()
     }
     s.kept = host.conversation_in(root, s.conversation()) ?? host.Conversation { id: s.conversation() }
-    let far = if s.on.is_empty() { "" } else { "that was removed" }
-    for c in host.computers_in(root) { if c.id == s.on { far = c.name.clone() } }
+    let far = if s.on.is_empty() { "" } else { "that can't be used now" }
+    if !s.on.is_empty() { if (try host.computer_of("$root/run", s.conversation())) is .Ok(.Some(c)) { far = c.name.clone() } }
+    // Without Roam's server there are only those of the environment.
+    s.keys = host.keys_of("$root/run", s.conversation()) ?? []
     s.system = system_prompt(s.home, s.cwd, far)
 }
 
@@ -54,7 +56,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
                 return
             }
         }
-        let access = ai.access(model.provider)
+        let access = ai.access(model.provider, s.keys)
         if !access.problem.is_empty() {
             append(log, Event { kind: "error", text: access.problem.clone() })?
             return

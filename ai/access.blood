@@ -68,11 +68,11 @@ priv fn aws_access() -> Access needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     }
 }
 
-/// How to get in to a provider. A key saved in Roam wins over the environment.
+/// How to get in to a provider. `keys` are the ids of the saved ones that hold there, the nearest first. A key saved in Roam wins over the environment.
 /// When a sign-in can't be renewed, `problem` says why and the environment isn't tried, so it can't be billed by surprise.
-pub fn access(provider: str) -> Access needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn access(provider: str, keys: [str]) -> Access needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
-        if fresh_key(provider)? is .Some(s) { return Access { key: s.key.clone() } }
+        if fresh_key(provider, keys)? is .Some(s) { return Access { key: s.key.clone() } }
     } catch {
         SignInFailed { message } => return Access { problem: "Sign in to $provider again: $message" }
         std.sys.IoError { kind, path } => return Access { problem: "The saved keys can't be read: $kind: $path" }

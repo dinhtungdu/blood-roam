@@ -39,9 +39,6 @@ const SAY: u32 = 7
 const STOP: u32 = 8
 const CHANGES: u32 = 9
 const MODELS: u32 = 13
-const KEY: u32 = 14
-const SIGN_IN: u32 = 15
-const SIGNED_IN: u32 = 16
 const CHOOSE: u32 = 17
 const RETURNED: u32 = 18
 const PICTURE: u32 = 19
@@ -128,12 +125,6 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
 priv fn asked_at(req: http.Request) -> str { req.header("X-Roam-At") ?? world.ROOT.clone() }
 
-/// What people call the computer with this id. Empty for this one.
-priv fn computer_name(all: [host.Computer], id: str) -> str {
-    for c in all { if c.id == id { return c.name.clone() } }
-    if id.is_empty() { "" } else { "a removed computer" }
-}
-
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
 priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
@@ -158,7 +149,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         let path = "/"
         std.enc.push_percent_decode(mut path, req.param(0) ?? "")?
         let far = host.work_in(setup.data, at).map({ move s => s.on }) ?? ""
-        let on = try { host.computer_in(setup.data, far)? } catch { host.Refused { message } => return http.Response.text(404, message.clone()) }
+        let on = world.computer(setup.data, far, at)?
         return raw(setup.data, on, path)
     }
     if req.route_id == VERSION { return http.Response.text(200, "${setup.home}\n${roam.VERSION}") }
@@ -184,10 +175,9 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     }
     if req.route_id == SESSIONS {
         let out: Vec<Seen> = []
-        let computers = host.computers_in(setup.data)
         for one in world.sessions_for(setup.data, a.who)? {
             let s = one.0.clone()
-            let on = computer_name(computers, s.on)
+            let on = world.computer_name(s.on)
             let f = host.facts_in(setup.data, s.id)
             let state = host.state_in(setup.data, s.id, f)
             let others: Vec<roam.Conversation> = []
@@ -197,7 +187,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
                 let one = host.state_in(setup.data, c.id, its)
                 // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
                 if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
-                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one, name: c.name.clone(), touched: if its.touched > 0 { its.touched } else { c.created }, since: its.since, why: its.why.clone(), model: its.model.clone(), cwd: c.cwd.clone(), on: computer_name(computers, c.on), forked: c.forked, archived: c.archived })
+                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one, name: c.name.clone(), touched: if its.touched > 0 { its.touched } else { c.created }, since: its.since, why: its.why.clone(), model: its.model.clone(), cwd: c.cwd.clone(), on: world.computer_name(c.on), forked: c.forked, archived: c.archived })
             }
             out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.who.id), pinned: host.pinned_by(setup.data, s.id, a.who.id), archived: s.archived, id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, at: s.at.clone(), role: one.1.clone(), on })
         }
@@ -206,11 +196,9 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
         need(a, asked.at, "editor")?
-        let places = world.look({ t => t.path(asked.at) })?
-        let on = try { host.computer_in(setup.data, asked.on)? } catch { host.Refused { message } => return http.Response.text(400, message.clone()) }
+        let on = world.computer(setup.data, asked.on, asked.at)?
         let cwd = asked.cwd.clone()
         if on is .Some(c) {
-            if !places.contains(c.at) { return http.Response.text(400, "${c.name} isn't for sessions there.") }
             // Its full name, as the computer itself writes it. Without one, the home folder.
             let words = ["bash", "-c", "cd -- \"$${1:-$$HOME}\" && pwd", "roam", cwd.clone()]
             cwd = try { host.run_there(setup.data, c, words, 20)?.trim().clone() } catch { host.Refused { message } => return http.Response.text(400, if message.contains("No such file") { "that folder does not exist on ${c.name}" } else { message.clone() }) }
@@ -362,10 +350,9 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
         let data = setup.data.clone()
         let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.route_id == NEW || meta.route_id == RAW { return provide { std.sys.Env.Fixed(env.clone()) } { reply(setup, a, mut req) } }
-        let at = if meta.route_id == ASK { asked_at(req) } else { world.ROOT.clone() }
-        // Keys are everybody's. Each method of a plugin has a lowest role of its own, which the plugin's program checks.
-        let lowest = if meta.route_id == ASK { "viewer" } else { "admin" }
-        if meta.route_id != MODELS { need(a, at, lowest) catch { http.Answered { answer } => return .Reply(answer.clone()) } }
+        let at = asked_at(req)
+        // Each method of a plugin has a lowest role of its own, which is checked below.
+        need(a, at, "viewer") catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.route_id == ASK {
             let method = req.param(1) ?? ""
             let in_chat = (try world.session(data, at)).is_ok()
@@ -389,8 +376,9 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
             }
             return .Reply(asked.with_header("Cache-Control", "no-store"))
         }
-        let what = if meta.route_id == MODELS { "list" } else if meta.route_id == KEY { "save" } else if meta.route_id == SIGN_IN { "start" } else { "finish" }
-        let out = plugin.call("${setup.home}/bin/keys", data, [what.clone()], req.body_bytes(), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
+        // The models that the keys for this place open.
+        let keys = world.look({ t => t.keys_at(at) }) ?? []
+        let out = plugin.call("${setup.home}/bin/keys", data, ["list"], std.bytes.of_str(std.json.encode(keys)), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
         if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
         .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
     }
@@ -431,9 +419,6 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Get, "/join.js", JOIN_SCRIPT)?
         b.add(.Post, "/api/join", JOIN)?
         b.add_with_plan(.Get, "/api/models", MODELS, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Post, "/api/keys", KEY, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Post, "/api/sign-in", SIGN_IN, http.BodyPlan.Worker {})?
-        b.add_with_plan(.Post, "/api/signed-in", SIGNED_IN, http.BodyPlan.Worker {})?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {

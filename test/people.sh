@@ -39,7 +39,7 @@ for try in "/api/sessions/$one/say {\"text\":\"x\"}" "/api/sessions/$one/stop {}
   want "$(code kim POST ${try%% *} "${try#* }")" 403 "a viewer at ${try%% *}"
 done
 # What a guest of one session must not do, as nothing outside it is there for them.
-for path in /api/keys /api/sign-in /api/sessions /api/broke /api/drawn /api/ask/files/list; do want "$(code kim POST $path '{}')" 404 "a guest at $path"; done
+for path in /api/ask/keys/save /api/ask/keys/sign-in /api/sessions /api/broke /api/drawn /api/ask/files/list; do want "$(code kim POST $path '{}')" 404 "a guest at $path"; done
 want "$(code kim GET /api/raw/etc/passwd)$(code kim GET "/api/raw/etc/passwd?at=$one")" 404403 "a guest can't read files"
 want "$(as kim POST /api/people/shared "{\"at\":\"$one\"}")" '"name":"Kim","role":"viewer"' "a guest sees who is here"
 lacks "$(as kim POST /api/people/shared "{\"at\":\"$one\"}")" '#' "but no links"
@@ -52,7 +52,7 @@ want "$(code kim POST "/api/sessions/$one/say" '{"text":"hello"}')" 204 "a parti
 comes 'as kim GET "/api/sessions/$one/log/0"' "\"by\":{\"kind\":\"person\",\"id\":\"$kim\",\"name\":\"Kim\"}" "a message has its writer"
 ask() { curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $1" -X POST -d "\"$work\"" $url/api/ask/files/list; }
 want "$(ask "$one")" "doesn't allow" "a participant has no files"
-want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d null $url/api/ask/prompt/here)" '"at":"roam","text":"","may":false' "but can use what a plugin has for them"
+want "$(curl -s -b "$work/kim" -H 'X-Roam: 1' -H "X-Roam-At: $one" -d null $url/api/ask/prompt/here)" '"at":"roam","may":false' "but can use what a plugin has for them"
 role "$one" "$kim" editor > /dev/null
 want "$(ask "$one")" '"entries"' "an editor of a session has files there"
 want "$(ask "$two")" "nothing here" "but not from another one"

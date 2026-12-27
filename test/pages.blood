@@ -25,12 +25,18 @@ fn about() -> roam.About {
 
 fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
 
+fn rules(all: [roam.Thing]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all { if x.kind == "pages/rule" { out.push(x.id.clone()) } }
+    out
+}
+
 fn write(w: Write) needs { std.sys.Fs } fails { host.Refused } { host.change_thing(w.thing, Page {}, { mut p => p.text = w.text.clone() })? }
 
 layer Pages: host.Plugin needs { host.Reach } {
     fn call(c: host.Call) -> str fails { host.Refused } {
         if c.method == "told" { return std.json.encode(std.sys.Fs.read_text("told") ?? "") }
-        if c.method == "rules" { return std.json.encode(host.in_effect("rule", c.from())?) }
+        if c.method == "rules" { return std.json.encode(rules(host.in_effect(c.from())?)) }
         if c.method == "read" { return std.json.encode(host.thing((std.json.decode<Which>(c.input) ?? Which { thing: "" }).thing, Page {})) }
         let w = std.json.decode<Write>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
         write(w)?

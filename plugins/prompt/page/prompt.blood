@@ -5,18 +5,30 @@ namespace prompt.page
 struct Doc { pub kind: str, pub from: str, pub path: str, pub name: str = "", pub about: str = "", pub hint: str = "", pub asked_for: bool = false, pub why: str = "" }
 
 @derive(std.Json)
-struct Spot { pub at: str, pub text: str = "", pub may: bool = false }
+struct Spot { pub at: str, pub may: bool = false }
 
 @derive(std.Json)
-struct Here { pub session: str, pub spots: Vec<Spot> = [], pub docs: Vec<Doc> = [], pub off: std.Map<str, str> = std.Map.new(), pub problem: str = "" }
+struct Told { pub thing: str, pub name: str, pub at: str, pub text: str, pub may: bool = false }
 
 @derive(std.Json)
-struct Write { pub at: str, pub text: str }
+struct Used { pub what: str, pub thing: str = "", pub at: str = "", pub home: bool = false, pub project: bool = false }
 
 @derive(std.Json)
-struct Use { pub what: str, pub at: str, pub on: bool }
+struct Here { pub session: str, pub spots: Vec<Spot> = [], pub told: Vec<Told> = [], pub used: Vec<Used> = [], pub docs: Vec<Doc> = [], pub problem: str = "" }
 
-/// What came of the last change, and the place it was in.
+@derive(std.Json)
+struct Write { pub at: str, pub text: str, pub thing: str = "" }
+
+@derive(std.Json)
+struct Set { pub what: str, pub at: str, pub home: bool, pub project: bool }
+
+@derive(std.Json)
+struct Which { pub thing: str }
+
+@derive(std.Json)
+struct Text { pub text: str = "" }
+
+/// What came of the last change, and what it was about: the thing or place, or the kind of files.
 @derive(std.Json)
 struct Look { pub at: str = "", pub said: str = "", pub failed: bool = false }
 
@@ -49,10 +61,24 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "tab", slot: "side.tabs", order: 400, reads: ["place"] },
         roam.Part { name: "pane", slot: "side.prompt", reads: ["session", "me", "prompt/here"] },
         roam.Part { name: "menu", slot: "composer.menu", reads: ["session", "prompt/here"] },
+        roam.Part { name: "one", slot: "thing.prompt/instructions" },
+        roam.Part { name: "text", slot: "prompt.text" },
+        roam.Part { name: "agents", slot: "thing.prompt/agents-files" },
+        roam.Part { name: "skill", slot: "thing.prompt/skills" },
+        roam.Part { name: "template", slot: "thing.prompt/templates" },
     ] } }
     if a.part == "tab" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
         return roam.Answer { html: "<a href=\"${roam.link(place.with("prompt", ""))}\"${roam.current(place.view == "prompt")}>Instructions</a>" }
+    }
+    match a.part {
+        "one" => {
+            let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+            return roam.Answer { html: roam.slot_with("prompt.text", t.id, "prompt/text", roam.json(Which { thing: t.id.clone() })) }
+        }
+        "text" => return alone(a)
+        "agents" | "skill" | "template" => return roam.Answer { html: "<p class=\"note\">${help(a.part)}</p><p class=\"note\">Which of them count in a chat is set under Instructions, next to the chat.</p>" }
+        _ => ()
     }
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     let got = roam.data<Here>(a, "prompt/here")
@@ -65,25 +91,38 @@ fn answer(a: roam.Asked) -> roam.Answer {
     }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a.happened, look, got ?? return roam.Answer {}) }
-    let name = "this project"
-    for p in (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects { if p.id == s.at { name = p.name.clone() } }
-    roam.Answer { html: "<style>$STYLE</style><div class=\"told\" key=\"${roam.safe(s.id)}\">${pane(got ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, s, name, look)}</div>" }
+    let projects = (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).projects.clone()
+    roam.Answer { html: "<style>$STYLE</style><div class=\"told\" key=\"${roam.safe(s.id)}\">${pane(got ?? return roam.Answer { html: "<p class=\"note center\">Loading…</p>" }, s, projects, look)}</div>" }
 }
 
 fn happened(h: roam.Happened, look: Look, now: Here) -> roam.Answer {
     if h.name == "changed" { return roam.state(Look { at: look.at.clone(), said: if h.ok { "Saved. The agent reads it from its next step on." } else { h.value.clone() }, failed: !h.ok }) }
     if h.name == "save" {
+        // The value is "PLACE", or "PLACE THING".
+        let words = h.value.split(" ")
         let out = roam.state(Look { at: h.value.clone() })
-        out.calls = [roam.Call { to: "prompt/write", args: roam.json(Write { at: h.value.clone(), text: h.fields.lookup("text") ?? "" }), then: "changed" }]
+        out.calls = [roam.Call { to: "prompt/write", args: roam.json(Write { at: words[0].clone(), text: h.fields.lookup("text") ?? "", thing: words.get_cloned(1) ?? "" }), then: "changed" }]
         return out
     }
-    // One for each kind: "off-skill" with the place as its value, or nothing to turn it on again where it is off.
-    let what = h.name["off-".len()..h.name.len()].clone()
-    let out = roam.state(Look { at: what.clone() })
-    let off = now.off.lookup(what) ?? ""
-    if !off.is_empty() { out.calls.push(roam.Call { to: "prompt/use", args: roam.json(Use { what: what.clone(), at: off, on: true }), then: "changed" }) }
-    if !h.value.is_empty() { out.calls.push(roam.Call { to: "prompt/use", args: roam.json(Use { what, at: h.value.clone(), on: false }), then: "changed" }) }
+    if h.name == "back" {
+        let out = roam.state(Look {})
+        out.calls = [roam.Call { to: "things@1/delete", args: roam.json(Which { thing: h.value.clone() }), then: "changed" }]
+        return out
+    }
+    // One for each box, such as "skill home". The value is the place that gets its own setting, or the one that has it.
+    let words = h.name.split("-")
+    let out = roam.state(Look { at: words[0].clone() })
+    for u in now.used { if u.what == words[0] {
+        let home = if words[1] == "home" { !u.home } else { u.home }
+        let project = if words[1] == "project" { !u.project } else { u.project }
+        out.calls = [roam.Call { to: "prompt/set", args: roam.json(Set { what: u.what.clone(), at: h.value.clone(), home, project }), then: "changed" }]
+    } }
     out
+}
+
+/// One text by itself, at the address of its thing. What is kept comes as `given`.
+fn alone(a: roam.Asked) -> roam.Answer {
+    roam.Answer { html: "<p class=\"told-text\">${roam.safe((roam.from<Text>(a.given) ?? return roam.Answer {}).text).replace("\n", "<br>")}</p><p class=\"note\">Agents in this place and below get it. Change it under Instructions, next to a chat.</p>" }
 }
 
 fn said(look: Look, at: str) -> str {
@@ -91,36 +130,69 @@ fn said(look: Look, at: str) -> str {
     "<p class=\"${if look.failed { "error" } else { "note" }}\" role=\"status\">${roam.safe(look.said)}</p>"
 }
 
-fn title(at: str, session: str, project: str) -> str { if at == "roam" { "All chats" } else if at != session { "All chats in ${roam.safe(project)}" } else { "Only this chat" } }
+/// A place as the person knows it.
+fn title(at: str, session: str, projects: [roam.Project]) -> str {
+    if at == "roam" { return "All chats" }
+    if at == session { return "Only this chat" }
+    for p in projects { if p.id == at { return "All chats in ${p.name}" } }
+    "All chats in the project"
+}
 
-fn pane(h: Here, s: roam.Session, project: str, look: Look) -> str {
+/// A text to change, or an empty one for a place where nothing is written yet.
+fn field(value: str, name: str, text: str, hint: str, look: Look) -> str {
+    let id = roam.safe(value)
+    "<form key=\"$id\" on-submit=\"save\" data-value=\"$id\"><div class=\"line\"><label for=\"told-$id\">${roam.safe(name)}</label><button>Save</button></div><textarea id=\"told-$id\" name=\"text\" value=\"${roam.safe(text)}\" placeholder=\"$hint\"></textarea>${said(look, value)}</form>"
+}
+
+fn pane(h: Here, s: roam.Session, projects: [roam.Project], look: Look) -> str {
     let out = "<h3>What the agent should always know or do</h3>"
     for spot in h.spots {
-        let at = roam.safe(spot.at)
-        let name = title(spot.at, s.id, project)
-        if !spot.may {
-            if !spot.text.is_empty() { out.push("<label>$name</label><p class=\"item user\">${roam.safe(spot.text)}</p>") }
-            continue
+        let name = title(spot.at, s.id, projects)
+        let any = false
+        for t in h.told {
+            if t.at != spot.at { continue }
+            any = true
+            // One that was made by hand has a name of its own.
+            let called = if t.name == "Instructions" { "$name" } else { "$name: ${t.name}" }
+            if t.may { out.push(field("${t.at} ${t.thing}", called, t.text, "", look)) } else if !t.text.is_empty() { out.push("<label>${roam.safe(called)}</label><p class=\"item user\">${roam.safe(t.text)}</p>") }
         }
-        out.push("<form key=\"$at\" on-submit=\"save\" data-value=\"$at\"><div class=\"line\"><label for=\"told-$at\">$name</label><button>Save</button></div><textarea id=\"told-$at\" name=\"text\" value=\"${roam.safe(spot.text)}\" placeholder=\"${if spot.at == "roam" { "For example: answer in short sentences" } else if spot.at == s.id { "For example: only plan, change no files yet" } else { "For example: dates look like 2026-12-27" }}\"></textarea>${said(look, spot.at)}</form>")
+        if !any && spot.may { out.push(field(spot.at, name, "", if spot.at == "roam" { "For example: answer in short sentences" } else if spot.at == s.id { "For example: only plan, change no files yet" } else { "For example: dates look like 2026-12-27" }, look)) }
     }
     if !h.problem.is_empty() { return "$out<p class=\"error\" role=\"alert\">${roam.safe(h.problem)}</p>" }
-    out.push(section(h, s, project, look, "agents", "AGENTS.md files", "Roam looks for <code>AGENTS.md</code> or <code>CLAUDE.md</code> in the chat's folder, the folders above it, and <code>~/.config/pi</code>."))
-    out.push(section(h, s, project, look, "skill", "Skills", "Guides the agent reads when a task needs them. Write <code>@</code> and a name to have it use one. They are in <code>.agents/skills</code> of the chat's folder or your home folder."))
-    out.push(section(h, s, project, look, "template", "Saved prompts", "Write <code>/</code> at the start of a message to use one. They are <code>.md</code> files in <code>.pi/prompts</code> of the chat's folder, or in <code>~/.config/pi/prompts</code>."))
+    out.push(section(h, s, projects, look, "agents", "AGENTS.md files"))
+    out.push(section(h, s, projects, look, "skill", "Skills"))
+    out.push(section(h, s, projects, look, "template", "Saved prompts"))
     out
 }
 
-fn section(h: Here, s: roam.Session, project: str, look: Look, kind: str, name: str, help: str) -> str {
-    let off = h.off.lookup(kind) ?? ""
-    let choices = "<option value=\"\"${if off.is_empty() { " selected" } else { "" }}>Used</option>"
-    let can = false
-    for spot in h.spots {
-        if spot.at == off || spot.may { choices.push("<option value=\"${roam.safe(spot.at)}\"${if spot.at == off { " selected" } else { "" }}>Off: ${std.text.lower(title(spot.at, s.id, "")[0..1])}${title(spot.at, s.id, project)[1..title(spot.at, s.id, project).len()]}</option>") }
-        if spot.may { can = true }
+fn help(kind: str) -> str {
+    match kind {
+        "agents" => "Roam looks for <code>AGENTS.md</code> or <code>CLAUDE.md</code> in the chat's folder, the folders above it, and <code>~/.config/pi</code>."
+        "skill" => "Guides the agent reads when a task needs them. Write <code>@</code> and a name to have it use one. They are in <code>.agents/skills</code> of the chat's folder or your home folder."
+        _ => "Write <code>/</code> at the start of a message to use one. They are <code>.md</code> files in <code>.pi/prompts</code> of the chat's folder, or in <code>~/.config/pi/prompts</code>."
     }
+}
+
+fn may_at(h: Here, at: str) -> bool {
+    for spot in h.spots { if spot.at == at { return spot.may } }
+    false
+}
+
+fn section(h: Here, s: roam.Session, projects: [roam.Project], look: Look, kind: str, name: str) -> str {
+    let u = Used { what: kind.clone() }
+    for x in h.used { if x.what == kind { u = x.clone() } }
+    // A chat's own setting is changed in it. Any other one stays as it is, and the chat gets its own.
+    let own = u.at == s.id
+    let can = may_at(h, s.id)
+    let boxes = ""
+    for (part, words, on) in [("home", "From the home folder", u.home), ("project", "From the chat's folder", u.project)] {
+        boxes.push("<label class=\"check\"><input type=\"checkbox\" on-click=\"$kind-$part\" data-value=\"${roam.safe(s.id)}\"${if on { " checked" } else { "" }}${if can { "" } else { " disabled" }}> $words</label>")
+    }
+    let from = if u.thing.is_empty() { "Disabled for this chat." } else if own { "Set for this chat." } else { "As set for ${roam.safe(title(u.at, s.id, projects).replace("All chats", "all chats"))}." }
+    let back = if own && can { " <button class=\"quiet\" on-click=\"back\" data-value=\"${roam.safe(u.thing)}\">Undo that</button>" } else { "" }
+    let off = !u.home && !u.project
     let list = ""
-    if off.is_empty() { for d in h.docs {
+    if !off { for d in h.docs {
         if d.kind != kind { continue }
         let path = roam.safe(d.path)
         // The Files pane shows only the computer the chat works on.
@@ -130,8 +202,8 @@ fn section(h: Here, s: roam.Session, project: str, look: Look, kind: str, name: 
         let words = if !d.why.is_empty() { "<p class=\"error\">Not used. ${roam.safe(d.why)}</p>" } else if d.about.is_empty() { "" } else { "<p>${roam.safe(d.about)}</p>" }
         list.push("<li key=\"$path\">$head$words$file</li>")
     } }
-    let empty = if off.is_empty() && list.is_empty() { "<p class=\"note\">None here.</p>" } else { "" }
-    "<section key=\"$kind\"><div class=\"head\"><h3>$name</h3><select aria-label=\"$name\" on-change=\"off-$kind\"${if can { "" } else { " disabled" }}>$choices</select></div><p class=\"note\">$help</p>${said(look, kind)}$empty<ul>$list</ul></section>"
+    let empty = if !off && list.is_empty() { "<p class=\"note\">None here.</p>" } else { "" }
+    "<section key=\"$kind\"><div class=\"head\"><h3>$name</h3></div><p class=\"note\">${help(kind)}</p>$boxes<p class=\"note\">$from$back</p>${said(look, kind)}$empty<ul>$list</ul></section>"
 }
 
 /// The skills or saved prompts that fit what is being typed. Each button's value is the whole message with that name in it.
@@ -141,7 +213,6 @@ fn menu(h: Here, text: str) -> str {
     while from > 0 && !std.bytes.is_space(b[from - 1]) { from -= 1 }
     let word = text[from..text.len()].clone()
     let kind = if word.starts_with("/") && from == 0 { "template" } else if word.starts_with("@") { "skill" } else { return "" }
-    if !(h.off.lookup(kind) ?? "").is_empty() { return "" }
     let typed = std.text.lower(word[1..word.len()])
     // Names that begin with it come before names that only have it in them.
     let first: Vec<Doc> = []

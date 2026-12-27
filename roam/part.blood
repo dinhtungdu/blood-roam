@@ -94,6 +94,7 @@ pub struct Method {
 /// With `place` it can hold things, and also places unless it is a `leaf`. With `sets` it configures the place it is in and what is below, so agents need the role admin to
 /// make, change or move one. With `one` there is at most one in a place, and a nearer one takes over from those above.
 /// `make` is the lowest role that may make one, and `nobody` leaves it to the plugin. `takes` is the shape of what is needed for that besides a name.
+/// With `seed` there is always one in all of Roam, which nobody can move or delete, for a kind with `one` that says how something works everywhere.
 /// Words in `tool` let agents make one too. `title` is what people read, and without it the name.
 @derive(std.Json, Shape)
 pub struct Kind {
@@ -104,6 +105,7 @@ pub struct Kind {
     pub leaf: bool = false
     pub sets: bool = false
     pub one: bool = false
+    pub seed: bool = false
     pub make: str = "editor"
     pub takes: std.json.Value = std.json.Value.Null
     @std.Json(omit_empty: true) pub tool: str = ""
@@ -238,6 +240,9 @@ pub fn slot_from(name: str, key: str, data: str) -> str {
 
 /// The chat of another conversation of the session, with its own box to write in, for a part next to the main one. All parts of a chat work in it as they are.
 pub fn chat(conversation: str) -> str { "<roam-slot name=\"chat\" key=\"${safe(conversation)}\" of=\"${safe(conversation)}\" given=\"null\"></roam-slot>" }
+
+/// The same for data that is asked for with a struct: `roam.slot_with("page.text", id, "notes/read", roam.json(Which { thing: id }))`.
+pub fn slot_with(name: str, key: str, method: str, args: std.json.Value) -> str { slot_from(name, key, "$method/${args.encode()}") }
 
 /// The part this one is drawn instead of, for a replacement that only adds something around it.
 pub fn built_in(part: str, given: std.json.Value) -> str { slot("part:$part", "", given.encode()) }

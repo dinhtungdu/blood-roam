@@ -1,9 +1,9 @@
 /// The other computers of this Roam: adding one, trusting its host key, and trying whether it can be reached.
-/// `host/computers.blood` does the work on them, from the list that this keeps.
+/// Each is a thing, so it is used in its place and below, and named, moved and deleted as any other. `host/computers.blood` does the work on them.
 namespace computers.server
 
 /// `known` says that a person trusted its host key, `shown` is that key's fingerprint, and `seen` one that waits for a yes.
-/// Someone who doesn't manage all of Roam only gets `id`, `name` and `at`, and so do agents, as in Pi.
+/// Someone who doesn't manage all of Roam only gets `id`, `name` and `at` of those that can be used where they ask, and so do agents, as in Pi.
 @derive(std.Json, roam.Shape)
 struct Listed { pub id: str, pub name: str, pub at: str, pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub agents: bool = true, pub known: bool = false, pub shown: str = "", pub seen: str = "" }
 
@@ -12,19 +12,17 @@ struct Listed { pub id: str, pub name: str, pub at: str, pub address: str = "", 
 struct All { pub computers: Vec<Listed> = [], pub key: str = "" }
 
 @derive(std.Json, roam.Shape)
-struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+struct Act { pub thing: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
 
 @derive(std.Json, roam.Shape)
-struct Which { pub id: str }
+struct Which { pub thing: str }
 
 @derive(std.Json, roam.Shape)
-struct Let { pub id: str, pub on: bool }
+struct Let { pub thing: str, pub on: bool }
 
 const ROOT: str = "../.."
 
 fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
-
-fn save(all: Vec<host.Computer>) needs { std.sys.Fs } fails { host.Refused } { host.save("computers", all)? }
 
 /// The words go to ssh, so nothing that it could read as an option gets through.
 fn is_word(text: str) -> bool {
@@ -66,19 +64,23 @@ fn look(c: host.Computer) needs { std.sys.Fs, std.sys.Process } fails { host.Ref
     if !(std.sys.Fs.exists(aside) ?? false) { fail no(host.why_not(out.stderr)) }
 }
 
-fn list(all: Vec<host.Computer>, manages: bool) -> All needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+fn list(c: host.Call) -> All needs { host.Reach, std.sys.Process } fails { host.Refused } {
     let out = All {}
-    for c in all {
-        let one = Listed { id: c.id.clone(), name: c.name.clone(), at: c.at.clone() }
+    let manages = c.by.kind != "agent" && host.may(c, "roam", "admin")
+    let all = if manages { host.own_things()? } else { host.things_at(c, c.from())? }
+    for t in all {
+        if t.kind != KIND || t.archived > 0 || t.hidden { continue }
+        let one = Listed { id: t.id.clone(), name: t.name.clone(), at: t.at.clone() }
         if manages {
-            one.address = c.address.clone()
-            one.user = c.user.clone()
-            one.port = c.port
-            one.own = c.own
-            one.agents = c.agents
-            one.shown = print_of("known-${c.id}")
+            let w = host.thing(t.id, host.Way { address: "" })
+            one.address = w.address.clone()
+            one.user = w.user.clone()
+            one.port = w.port
+            one.own = w.own
+            one.agents = w.agents
+            one.shown = print_of("known-${t.id}")
             one.known = !one.shown.is_empty()
-            one.seen = print_of("known-${c.id}.new")
+            one.seen = print_of("known-${t.id}.new")
         }
         out.computers.push(one)
     }
@@ -86,31 +88,24 @@ fn list(all: Vec<host.Computer>, manages: bool) -> All needs { std.sys.Fs, std.s
     out
 }
 
-fn find(all: Vec<host.Computer>, id: str) -> host.Computer fails { host.Refused } {
-    for c in all { if c.id == id { return c.clone() } }
-    fail no("That computer isn't in the list any more.")
+const KIND: str = "computers/computer"
+
+fn find(c: host.Call, id: str) -> host.Computer needs { host.Reach } fails { host.Refused } {
+    let t = host.thing_of(c, id)?
+    host.computer_from(t.id, t.name, t.at, host.thing(t.id, host.Way { address: "" }))
 }
 
-fn next_id(all: Vec<host.Computer>) -> str needs { std.sys.Clock } {
-    // Never one that was used before, because a session may still name it.
-    "${std.sys.Clock.wall().ns / 1_000_000}"
+fn add(c: host.Call, d: Act) -> str needs { host.Reach } fails { host.Refused } {
+    if !is_word(d.address) { fail no("That isn't an address, such as box.example.com or 192.168.1.20.") }
+    if !d.user.is_empty() && !is_word(d.user) { fail no("That isn't a user's name.") }
+    if d.port == 0 || d.port > 65535 { fail no("A port is a number from 1 to 65535.") }
+    if d.own && c.by.id != "1" { fail no("Only the owner of this computer can use its SSH setup.") }
+    host.make_for(c, KIND, d.name, d.at, roam.json(host.Way { address: d.address.clone(), user: d.user.clone(), port: d.port, own: d.own }))?
 }
 
-fn change(mut all: Vec<host.Computer>, c: host.Call, d: Act) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { host.Refused } {
-    if c.method == "add" {
-        if d.name.trim().is_empty() || d.name.len() > 100 { fail no("Give the computer a name.") }
-        if !is_word(d.address) { fail no("That isn't an address, such as box.example.com or 192.168.1.20.") }
-        if !d.user.is_empty() && !is_word(d.user) { fail no("That isn't a user's name.") }
-        if d.port == 0 || d.port > 65535 { fail no("A port is a number from 1 to 65535.") }
-        if d.own && c.by.id != "1" { fail no("Only the owner of this computer can use its SSH setup.") }
-        let new = host.Computer { id: next_id(all), name: d.name.trim().clone(), address: d.address.clone(), user: d.user.clone(), port: d.port, own: d.own, at: d.at.clone() }
-        // One that can't be reached isn't kept.
-        look(new)?
-        all.push(new.clone())
-        save(all)?
-        return std.json.encode(new.id)
-    }
-    let one = find(all, d.id)?
+fn change(c: host.Call, d: Act) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    if c.method == "add" { return std.json.encode(add(c, d)?) }
+    let one = find(c, d.thing)?
     let known = "known-${one.id}"
     match c.method {
         "look" => look(one)?
@@ -120,59 +115,52 @@ fn change(mut all: Vec<host.Computer>, c: host.Call, d: Act) -> str needs { std.
             std.sys.Fs.rename("$known.new", known) catch { std.sys.IoError { kind, path } => fail no("$kind: $path") }
             host.disconnect(ROOT, one.id)
         }
-        "agents" => {
-            let i: u64 = 0
-            while i < all.len() {
-                if all[i].id == d.id { all[i].agents = d.on }
-                i += 1
-            }
-            save(all)?
-        }
-        "remove" => {
-            all.retain { x => x.id != d.id }
-            save(all)?
+        "agents" => host.change_thing(one.id, host.Way { address: "" }, { mut w => w.agents = d.on })?
+        "test" => {
             host.disconnect(ROOT, one.id)
-            for file in [known.clone(), "$known.new"] { std.sys.Fs.remove(file) ?? () }
+            let began = std.sys.Clock.wall().ns
+            let said = host.run_there(ROOT, one, ["uname", "-sm"], 20)?
+            return std.json.encode("It works: ${said.trim()}, connected in ${(std.sys.Clock.wall().ns - began) / 1_000_000} ms.")
         }
         _ => fail no("there is no ${c.method}")
     }
     "null"
 }
 
-fn open_list() -> std.sync.Mutex<Vec<host.Computer>> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("computers", [])? }
-
-layer Computers: host.Plugin needs { host.Reach, std.sys.Process } fails { std.sys.IoError } {
-    let all: std.sync.Mutex<Vec<host.Computer>> = open_list()?
-
+layer Computers: host.Plugin needs { host.Reach, std.sys.Process } {
     fn call(c: host.Call) -> str fails { host.Refused } {
-        if c.method == "list" { return std.json.encode(list(all.with { mut a => a.clone() }, c.by.kind != "agent" && host.may(c, "roam", "admin"))?) }
-        let d = std.json.decode<Act>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") }
-        if c.method == "test" {
-            let one = find(all.with { mut a => a.clone() }, d.id)?
-            host.disconnect(ROOT, one.id)
-            let began = std.sys.Clock.wall().ns
-            let said = host.run_there(ROOT, one, ["uname", "-sm"], 20)?
-            return std.json.encode("It works: ${said.trim()}, connected in ${(std.sys.Clock.wall().ns - began) / 1_000_000} ms.")
-        }
-        all.with { mut a => change(mut a, c, d)? }
+        if c.method == "list" { return std.json.encode(list(c)?) }
+        change(c, std.json.decode<Act>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") })?
     }
 
     fn work() -> Option<i64> { .None }
+
+    /// One that can't be reached isn't kept.
+    fn make(n: host.New) fails { host.Refused } {
+        let w = std.json.decode<host.Way>(n.input.encode()) catch { std.json.Bad { .. } => fail no("that does not fit") }
+        look(host.computer_from(n.thing, n.name, n.at, w))?
+        host.save_thing(n.thing, w)?
+    }
+
+    fn step(s: host.Step) fails { host.Refused } {
+        if s.what != "gone" { return }
+        host.disconnect(ROOT, s.thing)
+        for file in ["known-${s.thing}", "known-${s.thing}.new"] { std.sys.Fs.remove(file) ?? () }
+    }
 }
 
 /// As in Pi, where an address and a sign-in are for people.
 const PERSON: str = "a person connects a computer, under Computers"
 
 fn about() -> roam.About {
-    let out = roam.About { version: 1, methods: [
+    let out = roam.About { version: 1, kinds: [roam.Kind { name: "computer", title: "Computer", icon: roam.icons.COMPUTER, sets: true, make: "admin", takes: roam.shape<host.Way>() }], methods: [
         // Whoever can make a chat picks one of these.
-        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer", agents: "viewer", tool: "The other computers that chats can work on, and the place each is for." }
-        roam.Method { name: "agents", takes: roam.shape<Let>(), people: "admin", agents: "admin", at: "roam", tool: "Let agents work on a computer, or keep them off it.", safe: true }
-        roam.Method { name: "remove", takes: roam.shape<Which>(), people: "admin", agents: "admin", at: "roam", tool: "Take a computer out of Roam. Chats that work on it can't go on then." }
-        roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "roam", people_only: PERSON }
-        roam.Method { name: "test", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "admin", at: "roam", people_only: PERSON }
+        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer", agents: "viewer", tool: "The other computers that chats here can work on." }
+        roam.Method { name: "agents", takes: roam.shape<Let>(), people: "admin", agents: "admin", kind: "computer", tool: "Let agents work on a computer, or keep them off it. To take one out of Roam, use `things__delete`.", safe: true }
+        roam.Method { name: "add", takes: roam.shape<Act>(), answers: roam.shape<str>(), people: "admin", at: "input", people_only: PERSON }
+        roam.Method { name: "test", takes: roam.shape<Which>(), answers: roam.shape<str>(), people: "admin", kind: "computer", people_only: PERSON }
     ] }
-    for name in ["look", "trust"] { out.methods.push(roam.Method { name: name.clone(), takes: roam.shape<Act>(), people: "admin", at: "roam", people_only: "a person compares the computer's key with the one that the computer itself shows" }) }
+    for name in ["look", "trust"] { out.methods.push(roam.Method { name: name.clone(), takes: roam.shape<Act>(), people: "admin", kind: "computer", people_only: "a person compares the computer's key with the one that the computer itself shows" }) }
     out
 }
 

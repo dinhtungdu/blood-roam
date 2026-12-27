@@ -197,6 +197,9 @@ dialog.pop .error:empty { display: none }
   .bar-end { gap: 0 }
   .bar :is(button, .button):not(dialog *) { min-height: 44px }
   .bar .sign:not(dialog *) { width: 44px }
+  /* A finger's reach is larger than what is drawn as chosen. */
+  .bar .sign[aria-current]:not(dialog *) { background: none; isolation: isolate }
+  .bar .sign[aria-current]:not(dialog *)::before { content: ''; position: absolute; z-index: -1; inset: 7px; border-radius: var(--studio-corner); background: light-dark(rgb(22 22 20 / 0.075), rgb(255 255 255 / 0.11)) }
   .bar h1.title, .bar .title { font: 600 1rem/22px var(--semantic-font-family-ui); letter-spacing: -0.014em }
   .bar .words { padding-left: 8px }
   .to-list + .words { padding-left: 4px }

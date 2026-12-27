@@ -7,7 +7,8 @@ namespace world
 priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 fn shown(t: Table, by: roam.Who, one: Thing) -> roam.Thing {
-    roam.Thing { id: one.id.clone(), kind: one.kind.clone(), name: one.name.clone(), at: one.at.clone(), role: t.role_of(by, one.id), made: one.made, archived: one.archived }
+    let k = t.kind_of(one.kind)
+    roam.Thing { id: one.id.clone(), kind: one.kind.clone(), name: one.name.clone(), at: one.at.clone(), role: t.role_of(by, one.id), made: one.made, archived: one.archived, fixed: one.fixed, title: if k.title.is_empty() { roam.title_of(k.name) } else { k.title.clone() }, icon: k.icon.clone() }
 }
 
 fn thing_for(t: Table, o: host.OneThing) -> roam.Thing fails { No } {
@@ -39,6 +40,21 @@ fn held_for(t: Table, o: host.OneThing) -> Vec<roam.Thing> fails { No } {
         x.used = h.used
         if x.role != "none" { out.push(x) }
     }
+    out
+}
+
+/// The saved keys that hold in a place, the nearest first.
+pub fn Table.keys_at(t: Table, at: str) -> Vec<str> {
+    let all: Vec<roam.Thing> = []
+    for h in t.held(at) { if h.used { all.push(shown(t, roam.Who { kind: "roam" }, h.thing)) } }
+    host.keys_in(all)
+}
+
+/// All things of a plugin.
+fn Table.things_of(t: Table, plugin: str, by: roam.Who) -> Vec<roam.Thing> {
+    let out: Vec<roam.Thing> = []
+    for one in t.things.values_view() { if one.state.is_empty() && one.kind.starts_with("$plugin/") { out.push(shown(t, by, one)) } }
+    out.sort_by({ a, b => a.made.cmp(b.made) })
     out
 }
 
@@ -120,6 +136,16 @@ pub struct Later { pub at: i64, pub fails: u64 }
 /// Does what is left to do, one step of each plugin after the other. The server calls it again and again. A plugin that isn't up keeps its steps until it is.
 pub fn do_steps(root: str, mut later: Map<str, Later>) needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
     own_steps(root)
+    for kind in look({ t => t.unseeded() }) ?? [] {
+        let plugin = kind.split("/").get_cloned(0) ?? ""
+        if (later.lookup("seed $kind").map({ move l => l.at }) ?? 0) > now() || !(std.sys.Fs.exists("$root/run/$plugin.sock") ?? false) { continue }
+        let title = look({ t => t.kind_of(kind).title.clone() }) ?? ""
+        let _ = make(root, host.MakeThing { kind: kind.clone(), name: if title.is_empty() { roam.title_of(kind.split("/").get_cloned(1) ?? kind) } else { title }, at: ROOT.clone(), by: roam.Who { kind: "roam" } }) catch { No { message, .. } => {
+            std.sys.Stdio.eprintln("there is no $kind yet: $message")
+            later.insert("seed $kind", Later { at: now() + 10_000, fails: 1 })
+            ""
+        } }
+    }
     let next = look({ t =>
         let out: Vec<(ToDo, bool)> = []
         for s in t.next_steps() { out.push((s.clone(), t.holds(s))) }

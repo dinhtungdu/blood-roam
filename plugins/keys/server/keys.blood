@@ -1,0 +1,119 @@
+/// Keys and sign-ins for model providers. Each is a thing, so it is for the place it is in and all below, and a nearer one for the same provider counts.
+/// The secret itself is in the file `keys.json` of Roam's data folder, by the thing's id, which only the owner of this computer can read. It never goes to the page or into a tool.
+namespace keys.server
+
+/// One that is saved. `account` says that it is a sign-in and not a key.
+@derive(std.Json, roam.Shape)
+struct One { pub thing: str, pub provider: str, pub name: str, pub at: str, pub account: bool = false }
+
+@derive(std.Json, roam.Shape)
+struct Made { pub provider: str }
+
+@derive(std.Json, roam.Shape)
+struct Save { pub at: str, pub provider: str, pub key: str }
+
+/// `back` is where the provider sends the person after they signed in.
+@derive(std.Json, roam.Shape)
+struct Start { pub provider: str, pub back: str }
+
+/// `sign_in` is what `sign-in` answered, and `address` the one the person came back to.
+@derive(std.Json, roam.Shape)
+struct Finish { pub at: str, pub provider: str, pub sign_in: std.json.Value, pub address: str }
+
+const KIND: str = "keys/key"
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn args<T: std.Json>(c: host.Call) -> T fails { host.Refused } { std.json.decode<T>(c.input) catch { std.json.Bad { .. } => fail no("that does not fit") } }
+
+fn saved() -> std.Map<str, ai.Saved> needs { std.sys.Env, std.sys.Fs } fails { host.Refused } { try { ai.saved_keys()? } catch { _ => fail no("The saved keys can't be read.") } }
+
+fn list() -> Vec<One> needs { host.Reach, std.sys.Env } fails { host.Refused } {
+    let all = saved()?
+    let out: Vec<One> = []
+    for t in host.own_things()? {
+        if t.archived > 0 { continue }
+        if all.lookup(t.id) is .Some(s) { out.push(One { thing: t.id.clone(), provider: s.provider.clone(), name: t.name.clone(), at: t.at.clone(), account: !s.refresh.is_empty() || !s.client.is_empty() }) }
+    }
+    out
+}
+
+/// Keeps a secret for a place: in the thing that is there for this provider, or in a new one.
+fn keep(c: host.Call, at: str, provider: str, move s: ai.Saved) needs { host.Reach, std.sys.Env } fails { host.Refused } {
+    let id = ""
+    for one in list()? { if one.at == at && one.provider == provider { id = one.thing.clone() } }
+    let new = id.is_empty()
+    if new { id = host.make_for(c, KIND, provider, at, roam.json(Made { provider: provider.clone() }))? }
+    s.provider = provider.clone()
+    try { ai.save_key(id, .Some(s))? } catch { _ => {
+        if new { host.change(c, "delete", id, "")? }
+        fail no("The key could not be saved.")
+    } }
+    // Pages ask again which models there are.
+    host.tell()
+}
+
+fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process, std.sys.Random } fails { host.Refused } {
+    match c.method {
+        "list" => std.json.encode(list()?)
+        "save" => {
+            let d = args<Save>(c)?
+            let key = d.key.trim()
+            if ai.models().lookup(d.provider).is_none() { fail no("Pick a provider.") }
+            if key.is_empty() { fail no("Type the key.") }
+            for b in std.bytes.of_str(key) { if b <= ' ' || b > '~' { fail no("That doesn't look like a key.") } }
+            keep(c, d.at, d.provider, ai.Saved { key: key.clone() })?
+            "null"
+        }
+        "sign-in" => {
+            let d = args<Start>(c)?
+            std.json.encode(try { ai.start_sign_in(d.provider, d.back)? } catch {
+                ai.SignInFailed { message } => fail no(message)
+                std.os.Errno { .. } => fail no("This computer gave no random numbers.")
+                std.sys.IoError { kind, path } => fail no("$kind: $path")
+                std.Malformed { .. } => fail no("The provider's answer could not be read.")
+            })
+        }
+        "signed-in" => {
+            let d = args<Finish>(c)?
+            let started = std.json.decode<ai.SignIn>(d.sign_in.encode()) catch { std.json.Bad { .. } => fail no("that does not fit") }
+            let got = ai.finish_sign_in(d.provider, started, d.address) catch {
+                ai.SignInFailed { message } => fail no(message)
+                std.sys.IoError { kind, path } => fail no("$kind: $path")
+            }
+            keep(c, d.at, d.provider, got)?
+            "null"
+        }
+        _ => fail no("there is no ${c.method}")
+    }
+}
+
+/// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.
+layer Keys(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Process, std.sys.Random } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        try { provide { std.sys.Env.Fixed(env.clone()) } { answer(c)? } } catch { host.Refused { message } => fail no(message) }
+    }
+
+    fn work() -> Option<i64> { .None }
+
+    fn step(s: host.Step) fails { host.Refused } {
+        if s.what != "gone" { return }
+        try { provide { std.sys.Env.Fixed(env.clone()) } { ai.save_key(s.thing, .None)? } } catch { _ => fail no("the key could not be deleted") }
+        host.tell()
+    }
+}
+
+const PERSON: str = "an agent never holds a key. Ask the person to add it under Keys"
+
+fn about() -> roam.About {
+    roam.About { version: 1, kinds: [roam.Kind { name: "key", title: "Key", icon: roam.icons.KEY, sets: true, make: "admin", takes: roam.shape<Made>() }], methods: [
+        roam.Method { name: "list", answers: roam.shape<Vec<One>>(), people: "admin", at: "roam", people_only: PERSON }
+        roam.Method { name: "save", takes: roam.shape<Save>(), people: "admin", at: "input", people_only: PERSON }
+        roam.Method { name: "sign-in", takes: roam.shape<Start>(), people: "admin", at: "roam", people_only: PERSON }
+        roam.Method { name: "signed-in", takes: roam.shape<Finish>(), people: "admin", at: "input", people_only: PERSON }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Keys(std.sys.Env.snapshot()) } { host.serve()? } }? }
+}

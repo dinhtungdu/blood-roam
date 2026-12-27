@@ -12,7 +12,10 @@ struct All { pub computers: Vec<Computer> = [], pub key: str = "" }
 struct Look { pub about: str = "", pub said: str = "", pub failed: bool = false, pub busy: bool = false, pub form: u64 = 0 }
 
 @derive(std.Json)
-struct Act { pub id: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+struct Act { pub thing: str = "", pub name: str = "", pub address: str = "", pub user: str = "", pub port: u64 = 22, pub own: bool = false, pub at: str = "roam", pub on: bool = false, pub seen: str = "" }
+
+@derive(std.Json)
+struct Which { pub thing: str }
 
 @derive(std.Json)
 struct Text { pub text: str }
@@ -20,7 +23,10 @@ struct Text { pub text: str }
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "view", slot: "view.computers", title: "Computers", icon: roam.icons.COMPUTER, settings: "admin", reads: ["me", "computers/list"] },
+        roam.Part { name: "make", slot: "make.computers/computer" },
     ] } }
+    // Its key has to be compared, which that page leads through.
+    if a.part == "make" { return roam.Answer { html: "<p class=\"note\">A computer is added under Computers, where you also see its key.</p><a class=\"button primary ends\" href=\"${roam.link(roam.Place { view: "computers" })}\">Computers</a>" } }
     let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
     if me.role != "admin" { return roam.Answer { html: "<p class=\"note center\">Only someone who manages all of Roam can add computers</p>" } }
     let look = roam.from<Look>(a.state) ?? Look {}
@@ -30,7 +36,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
 
 fn act(look: Look, to: str, about: str, move d: Act) -> roam.Answer {
     let out = roam.state(Look { about: about.clone(), busy: true, form: look.form })
-    out.calls = [roam.Call { to: "computers/$to", args: roam.json(d), then: if to == "add" { "added" } else { "done" } }]
+    out.calls = [roam.Call { to: if to == "remove" { "things@1/delete" } else { "computers/$to" }, args: if to == "remove" { roam.json(Which { thing: d.thing.clone() }) } else { roam.json(d) }, then: if to == "add" { "added" } else { "done" } }]
     out
 }
 
@@ -43,17 +49,17 @@ fn happened(h: roam.Happened, look: Look) -> roam.Answer {
         })
         "added" | "done" => {
             // Only trying one answers with a text to show.
-            let said = if !h.ok { h.value.clone() } else if h.name == "added" { "" } else { h.answer.as_str() ?? "" }
+            let said = if !h.ok { h.value.clone() } else if h.name == "added" { "" } else { if (h.answer.as_str() ?? "") == "deleted" { "" } else { h.answer.as_str() ?? "" } }
             roam.state(Look { about: look.about.clone(), said, failed: !h.ok, form: look.form + if h.name == "added" && h.ok { 1 } else { 0 } })
         }
-        "look" | "test" | "remove" => act(look, h.name, id, Act { id: id.clone() })
-        "agents-on" => act(look, "agents", id, Act { id: id.clone(), on: true })
-        "agents-off" => act(look, "agents", id, Act { id: id.clone() })
+        "look" | "test" | "remove" => act(look, h.name, id, Act { thing: id.clone() })
+        "agents-on" => act(look, "agents", id, Act { thing: id.clone(), on: true })
+        "agents-off" => act(look, "agents", id, Act { thing: id.clone() })
         // The value is "ID FINGERPRINT".
         "trust" => {
             let parts = id.split(" ")
             if parts.len() != 2 { return roam.Answer {} }
-            act(look, "trust", parts[0], Act { id: parts[0].clone(), seen: parts[1].clone() })
+            act(look, "trust", parts[0], Act { thing: parts[0].clone(), seen: parts[1].clone() })
         }
         "copy" => roam.Answer { calls: [roam.Call { to: "roam/copy", args: roam.json(Text { text: id }) }] }
         _ => roam.Answer {}

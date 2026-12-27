@@ -107,10 +107,7 @@ fn said(text: str) -> roam.Call { roam.Call { to: "roam/done", args: roam.json(D
 /// The words for a kind, from its full name, for one that nobody can make here.
 fn kind_name(kind: str) -> str { roam.title_of(kind.split("/").get_cloned(1) ?? kind.clone()) }
 
-fn icon_of(kind: str, makes: [roam.Makes]) -> str {
-    for k in makes { if k.kind == kind && !k.icon.is_empty() { return k.icon.clone() } }
-    if kind == "chats/project" { roam.icons.FOLDER.clone() } else { roam.icons.DRAFT.clone() }
-}
+fn sign(icon: str) -> str { roam.icon(if icon.is_empty() { roam.icons.DRAFT.clone() } else { icon.clone() }) }
 
 // ---- The settings of a place
 
@@ -157,7 +154,10 @@ fn drawn(p: Place, me: roam.Me, look: Look) -> str {
         if t.hidden { off.push(disabled(t, p, roam.may(p.here.role, "editor"))) } else { rows.push(row(t, p)) }
     }
     if rows.is_empty() { rows = "<p class=\"note\">Nothing yet. What is made in a place holds there and in every place in it.</p>" } else { rows = "<div class=\"list card\">$rows</div>" }
-    let add = if p.makes.is_empty() { "" } else { "<div class=\"row\"><button on-click=\"new\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.ADD)}New…</button></div>" }
+    // With only one kind there is nothing to pick.
+    let pick = "<button on-click=\"new\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.ADD)}New…</button>"
+    if p.makes.len() == 1 { pick = "<button on-click=\"kind\" data-value=\"${roam.safe(p.makes[0].kind)}\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.ADD)}New ${roam.safe(std.text.lower(p.makes[0].title))}</button>" }
+    let add = if p.makes.is_empty() { "" } else { "<div class=\"row\">$pick</div>" }
     let out = "<style>$STYLE</style><div class=\"view holds\">$up<div class=\"head\"><h1>${if root { "All of Roam" } else { roam.safe(p.here.name) }}</h1>$more</div>"
     out.push("<h3>${if root { "Things" } else if chat { "What this chat uses" } else { "Things in it, and from above" }}</h3>$rows$add")
     if !off.is_empty() { out.push("<h3>Disabled here</h3><div class=\"list card\">$off</div>") }
@@ -182,12 +182,17 @@ fn row(t: roam.Thing, p: Place) -> str {
     let from = from_where(t, p)
     // A project is a place, not something to look at.
     let to = if t.kind == "chats/project" { "<span class=\"plain\">" } else { "<a href=\"${roam.link(roam.Place { at: p.here.id.clone(), thing: t.id.clone() })}\">" }
-    let words = "${roam.safe(kind_name(t.kind))}${if from.is_empty() { "" } else { ", $from" }}${if t.used { "" } else { ", not used" }}"
-    "<div class=\"entry${if t.used { "" } else { " idle" }}\" key=\"$id\" on-contextmenu=\"menu\" data-value=\"$id\">$to${roam.icon(icon_of(t.kind, p.makes))}<span class=\"name\">$name</span><span class=\"time\">$words</span>${if to.starts_with("<a") { "</a>" } else { "</span>" }}<button class=\"quiet sign\" on-click=\"menu\" data-value=\"$id\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>"
+    // One that is called as its kind needs that only once.
+    let says: Vec<str> = []
+    if t.name != t.title { says.push(roam.safe(t.title)) }
+    if !from.is_empty() { says.push(from) }
+    if !t.used { says.push("not used") }
+    let words = std.text.join(says, ", ")
+    "<div class=\"entry${if t.used { "" } else { " idle" }}\" key=\"$id\" on-contextmenu=\"menu\" data-value=\"$id\">$to${sign(t.icon)}<span class=\"name\">$name</span><span class=\"time\">$words</span>${if to.starts_with("<a") { "</a>" } else { "</span>" }}<button class=\"quiet sign\" on-click=\"menu\" data-value=\"$id\" aria-label=\"What to do with $name\" aria-haspopup=\"menu\">${roam.icon(roam.icons.MORE_HORIZ)}</button></div>"
 }
 
 fn disabled(t: roam.Thing, p: Place, may: bool) -> str {
-    "<div class=\"entry\" key=\"off${roam.safe(t.id)}\"><span class=\"plain\">${roam.icon(icon_of(t.kind, p.makes))}<span class=\"name\">${roam.safe(t.name)}</span><span class=\"time\">${from_where(t, p)}</span></span>${if may { "<button class=\"quiet\" on-click=\"show\" data-value=\"${roam.safe(t.id)}\">Enable</button>" } else { "" }}</div>"
+    "<div class=\"entry\" key=\"off${roam.safe(t.id)}\"><span class=\"plain\">${sign(t.icon)}<span class=\"name\">${roam.safe(t.name)}</span><span class=\"time\">${from_where(t, p)}</span></span>${if may { "<button class=\"quiet\" on-click=\"show\" data-value=\"${roam.safe(t.id)}\">Enable</button>" } else { "" }}</div>"
 }
 
 /// Picking a kind, then its name.
@@ -197,7 +202,7 @@ fn dialog(p: Place, look: Look) -> str {
         let own = ""
         let sets = ""
         for k in p.makes {
-            let one = "<button on-click=\"kind\" data-value=\"${roam.safe(k.kind)}\" key=\"${roam.safe(k.kind)}\">${roam.icon(icon_of(k.kind, p.makes))}<span class=\"name\">${roam.safe(k.title)}</span></button>"
+            let one = "<button on-click=\"kind\" data-value=\"${roam.safe(k.kind)}\" key=\"${roam.safe(k.kind)}\">${sign(k.icon)}<span class=\"name\">${roam.safe(k.title)}</span></button>"
             if k.sets { sets.push(one) } else { own.push(one) }
         }
         return "<dialog class=\"pop\" at-press on-close=\"close\" aria-label=\"New\"><div class=\"list card\">$own</div>${if sets.is_empty() { "" } else { "<h2>For the agents here</h2><div class=\"list card\">$sets</div>" }}</dialog>"
@@ -280,7 +285,7 @@ fn menu(one: One, step: str, me: roam.Me) -> str {
             if place { first.push(button("settings", "Settings", roam.icons.SETTINGS)) }
             if t.archived > 0 { if one.takes { first.push(button("restore", "Restore", roam.icons.UNARCHIVE)) } } else if !above {
                 if roam.may(t.role, "editor") { first.push(button("rename", "Rename", roam.icons.EDIT)) }
-                if roam.may(t.role, "admin") && !targets(t, me).is_empty() { first.push(button("move", "Move…", roam.icons.MOVE_UP)) }
+                if roam.may(t.role, "admin") && !t.fixed && !targets(t, me).is_empty() { first.push(button("move", "Move…", roam.icons.MOVE_UP)) }
                 first.push(button("share", "Share…", roam.icons.PERSON_ADD))
                 if one.takes { last.push(button("archive", "Archive", roam.icons.ARCHIVE)) }
             }
@@ -307,6 +312,10 @@ const STYLE: str = """
 .holds .head, .thing > .head { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .holds .head > h1, .thing > .head > h1 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere }
 .holds > .up { margin: 0 0 4px -8px; padding: 0 8px 0 2px }
+/* Without a box around them, headings, words and rows begin under the page's name. A row's light goes past its words. */
+.view.holds :is(h3, label:not(.check), .note, summary) { margin-left: 0; padding-left: 0 }
+.holds .list > .entry { margin-left: -14px; margin-right: -8px }
+.view.holds .check { padding-left: 0 }
 .holds .entry > :is(a, .plain) { white-space: normal; padding-block: 4px }
 .holds .entry .time { text-align: end }
 @media (width < 48rem) {

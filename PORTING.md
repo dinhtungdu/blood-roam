@@ -13,7 +13,7 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 27 | 13 | 3 |
-| Their features, with the base | 143 | 49 | 182 | 7 |
+| Their features, with the base | 145 | 49 | 180 | 7 |
 | Studio's features | 29 | 9 | 2 | 0 |
 
 Of 44 design decisions, 22 are the same, 17 differ and 5 are missing here.
@@ -95,7 +95,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | --- | --- | --- | --- |
 | A1 | Places | same | keep |
 | A2 | Things and kinds | same | keep, add mentions |
-| A3 | What comes down from above | same | keep, move plugins onto it |
+| A3 | What comes down from above | same | keep |
 | A4 | Making, moving, archiving, deleting | same | keep |
 | A5 | Many kinds behind one shape | missing | follow, later |
 | A6 | Rights for each action | same | keep |
@@ -107,7 +107,7 @@ These get costlier with every plugin, because each plugin would build on what is
 
 - **A1.** Pi: places in places, each of a kind a plugin adds; a session is a place too. `src/things/{tree,workspace}.ts`. We: the same. `chats` has the kind project. `world/table.blood`.
 - **A2.** Pi: a thing has a kind, an id, a name and one place. A plugin declares the kind once and gets Settings, Share, lists, mentions and tools for it. `src/things/{kind,thing-server,store}.ts`. We: the same, without mentions. `roam/part.blood` (`Kind`), `host/things.blood`, `world/things.blood`, `plugins/things`.
-- **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: the same, but a place can't have back what one above it disabled. `prompt` and `computers` still do it by hand. `world/table.blood` (`held`).
+- **A3.** Pi: a thing holds in its place and below. A nearer one adds to it or takes over, and a place can disable it. `src/things/rules.ts` (`accessHere`). We: the same, but a place can't have back what one above it disabled. `world/table.blood` (`held`).
 - **A4.** Pi: one way to make, move, archive, restore and delete anything, with hooks a crash can't lose. `src/things/{make,archive,removal}.ts`. We: the same, but for a report of what a move takes away. An archived session's agents rest where they are, as in Pi. `world/{table,things}.blood`, `plugins/things`.
 - **A5.** Pi: `Machine`, `ModelProvider`, `AgentTools` and `Vault` are shapes that other plugins fill. `src/things/interface.ts`, `plugins/environments/contract.ts`. We: one kind of computer and the providers of one list, both built in.
 - **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `world/rights.blood`.
@@ -229,7 +229,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 | `make` | the lowest role that may make one, or `nobody` but its plugin | editor |
 | `takes` | the shape of what is needed to make one | only a name |
 | `tool` | words for the model, which make it a tool | agents get no tool for it |
-| `seed` | there is always one in all of Roam, which can't be moved or deleted | there is none until someone makes it |
+| `seed` | there is always one in all of Roam, which can't be moved, archived or deleted | there is none until someone makes it |
 
 - The full name of a kind is `PLUGIN/KIND`. The core has `roam/session`. The plugin `chats` has `chats/project`.
 - A method with `kind` is about one thing, which its input names as `thing`. Roam checks the role on that thing, and that it is of that kind.
@@ -270,7 +270,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
 - Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
 
-**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. Next: `prompt`, `computers` and the keys as things.
+**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen at version 1 with this.
 
 ### Code mode
 
@@ -325,14 +325,14 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | Take a person out of Roam, sign out a browser, make a link for another one | people only | It is about who someone is. Pi keeps it for people too | none |
 | Save a key, or sign in to a provider | people only | An agent never holds a key. Later it can ask for one (A10) | `request` |
 | See the computers | yes | `computers__list`, without addresses | `things` |
-| Let agents work on a computer, remove one | with a role | `computers__agents`, `computers__remove` | roles, `remove` |
+| Let agents work on a computer, remove one | with a role | `computers__agents`, `things__delete` | roles, `remove` |
 | Add, try and trust a computer | people only | A person signs in there and compares its key | people only |
 | Look at files, change and download them | yes | `read`, `write`, `edit`, `bash` | the same |
 | Use terminals | yes | `terminals__open`, `send`, `read`, `list`, `close` | the same |
 | Look at Git changes | yes | `git` with `bash` | the same |
 | Comment on lines of a change | no | Later. The comments are only in the browser until they are sent | `pi.vcs` |
 | Read what agents are told | yes | `prompt__here` | `config` |
-| Write instructions, turn skills and files off | with a role: admin there | `prompt__write`, `prompt__use` | the same |
+| Write instructions, turn skills and files off | with a role: admin there | `prompt__write`, `prompt__set` | the same |
 | Copy and paste, open `/safe` | people only | They are about the person's own browser | none |
 
 Two things to know. The page uses `things` for what a chat's menu does. To write, stop and choose a model it still asks the server itself. And `plugin ask` asks as the owner, for a person at the command line and for trying a plugin, so `people_only` doesn't stop it.
@@ -607,9 +607,9 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] `@` names a skill, and the agent gets its text
 - [x] `/` fills in a saved prompt, with its arguments
 - [x] Lists of what was found, and why a file isn't used
-- [~] Each kind off for a place. Missing: only the home folder's, or only the project's
+- [x] Each kind off for a place, or only the home folder's, or only the project's
 - [x] The agent writes instructions, where a person made it admin
-- [ ] Several texts for one place, each with a name
+- [x] Several texts for one place, each with a name
 
 ### pi.providers · part
 
@@ -620,7 +620,7 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] A picker with search, and how much the model thinks
 - [x] Keys from the environment
 - [~] Your own list of models, in a file for all. Missing: one server of your own beside the others, on the page
-- [~] One key for each provider, for all of Roam. Missing: several, and for one place
+- [~] One key for each provider in a place, and the nearest one counts. Missing: several in one place
 - [ ] The nearest letters in the search ("snnt" for Sonnet)
 - [ ] The last models you chose come first
 - [ ] Refresh the list
@@ -712,7 +712,7 @@ This is what a page with its own JavaScript is for. We had such pages, made with
 - [x] Commands, files, Git and terminals work there
 - [ ] A password, or a key you paste
 - [ ] Put Roam's key there with the password
-- [ ] Change a computer. Here you remove it and add it again
+- [~] Change a computer. It can be renamed and moved to another place. Missing: another address
 - [ ] Names from the SSH setup to pick from
 - [x] The other computer can be a Mac or run Linux
 

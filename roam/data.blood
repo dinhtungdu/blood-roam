@@ -167,9 +167,10 @@ pub struct Named { pub id: str, pub name: str }
 pub struct Project { pub id: str, pub name: str, pub at: str = "roam", pub role: str }
 
 /// A thing or place, with what the person may do with it. `kind` is "PLUGIN/KIND", and `at` the place it is in.
-/// In a list of what holds in a place, `hidden` says that it is disabled there, and `used` that it counts: of some kinds only the nearest one does.
+/// In a list of what holds in a place, `hidden` says that it is disabled there, and `used` that it counts: of some kinds only the nearest one does. One that is `fixed` comes with its plugin and stays.
+/// `title` and `icon` are those of its kind.
 @derive(std.Json, Shape)
-pub struct Thing { pub id: str, pub kind: str, pub name: str, pub at: str = "", pub role: str = "", pub made: i64 = 0, pub archived: i64 = 0, pub hidden: bool = false, pub used: bool = true }
+pub struct Thing { pub id: str, pub kind: str, pub name: str, pub at: str = "", pub role: str = "", pub made: i64 = 0, pub archived: i64 = 0, pub hidden: bool = false, pub used: bool = true, pub fixed: bool = false, pub title: str = "", pub icon: str = "" }
 
 /// A kind of thing that the person can make in a place. `asks` says that it needs more than a name.
 @derive(std.Json, Shape)
