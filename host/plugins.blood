@@ -1,0 +1,70 @@
+/// The plugins of this Roam, for a plugin that shows them or changes which there are. Roam's server does it, because only it knows where they are and keeps them running.
+namespace host
+
+/// A plugin. `built_in` says that Roam came with one of this name, and `own` that the person has one, which runs instead once `uses_own`. `folder` has its source.
+/// `state` is live, starting, off, new (an own one that was never applied) or failed, and `why` says what broke last. That can be a version that gave way to the one before it, and then it is live all the same.
+/// `libraries` is the version of Roam's libraries that it is built with. `needs` are the plugins that it can't work without, and `needed_by` those that can't without it.
+/// `fixed` says why it can't be turned off, and `changed` that its source isn't what is live.
+@derive(std.Json, roam.Shape)
+pub struct PluginNow {
+    pub name: str
+    pub title: str
+    /// What it is for.
+    pub about: str = ""
+    pub version: str = ""
+    pub built_in: bool = false
+    pub own: bool = false
+    pub uses_own: bool = false
+    pub folder: str = ""
+    pub state: str
+    pub why: str = ""
+    pub libraries: u64 = 0
+    pub needs: Vec<str> = []
+    pub needed_by: Vec<str> = []
+    pub fixed: str = ""
+    pub page: bool = false
+    pub server: bool = false
+    pub changed: bool = false
+}
+
+/// A file that `apply` would put live. `what` is new, changed or gone, and the numbers are lines.
+@derive(std.Json, roam.Shape)
+pub struct PluginChange { pub file: str, pub what: str, pub added: u64 = 0, pub removed: u64 = 0 }
+
+/// `diff` has the lines, up to a length.
+@derive(std.Json, roam.Shape)
+pub struct PluginChanges { pub files: Vec<PluginChange>, pub diff: str = "" }
+
+/// Something to do with plugins, as the command `plugin` does it: new, edit, apply, undo, update, on or off. `link` uses `folder` as the source of a new one, and `unlink` ends that.
+/// Only on and off take several `names`. With `leave` those that need them, or that they need, stay as they are.
+/// Roam does it for the owner of this computer, for agents, and for plugins, because a plugin runs as the owner.
+@derive(std.Json, roam.Shape)
+pub struct PluginAct { @roam.Shape(one_of: "new,edit,apply,undo,update,on,off,link,unlink") pub what: str, pub names: Vec<str>, pub folder: str = "", pub leave: bool = false, pub by: roam.Who = roam.Who {} }
+
+/// Every plugin there is, by its name.
+pub fn plugins() -> Vec<PluginNow> needs { Reach } fails { Refused } { asked<Vec<PluginNow>>("plugins", "null")? }
+
+/// What applying a plugin of the person would put live.
+pub fn plugin_changes(name: str) -> PluginChanges needs { Reach } fails { Refused } { asked<PluginChanges>("plugin-changes", std.json.encode(name))? }
+
+/// Does something with plugins, in the name of whoever made this call, and answers what came of it in words. A build can take minutes.
+pub fn change_plugins(c: Call, act: PluginAct) -> str needs { Reach } fails { Refused } {
+    let asks = act.clone()
+    asks.by = c.by.clone()
+    let text = ask("../../run", "roam", Call { method: "plugin", input: std.json.encode(asks), version: roam.VERSION, by: myself() }, 600)?
+    std.json.decode<str>(text) ?? text
+}
+
+/// The folder of the Roam that runs. Its programs are in `bin`.
+pub fn home() -> str needs { Reach } fails { Refused } { asked<str>("home", "null")? }
+
+/// Names become folders and parts of addresses: words of lowercase letters and digits, with dashes in them and dots between, as "notes" or "acme.reading-list".
+/// Someone who shares plugins begins them with a name of their own. A few names mean something else in an address.
+pub fn is_plugin_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 40 || name == "roam" || name == "item" || name == "access" { return false }
+    for part in name.split(".") { for word in part.split("-") {
+        if word.is_empty() || word.byte(0) < 'a' { return false }
+        for b in std.bytes.of_str(word) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { return false } }
+    } }
+    true
+}

@@ -53,11 +53,9 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Part { name: "entry", slot: "chat.entry" },
         roam.Part { name: "style", slot: "over" },
         roam.Part { name: "detail", slot: "preferences", reads: ["chat/settings"] },
-        roam.Part { name: "preferences", slot: "view.preferences", title: "Preferences", icon: roam.icons.SETTINGS.clone(), settings: "none", order: 20 },
     ] } }
     match a.part {
         "style" => return roam.Answer { html: "<style>$STYLE</style>" }
-        "preferences" => return roam.Answer { html: roam.page("Preferences", roam.slot("preferences", "", "null")) }
         "detail" => return detail(a)
         "clock" => {
             let since = roam.from<Since>(a.given) ?? return roam.Answer {}
@@ -480,7 +478,7 @@ fn detail(a: roam.Asked) -> roam.Answer {
         options.push("<option value=\"$i\"${if s.detail == i { " selected" } else { "" }}>$name</option>")
         i += 1
     }
-    roam.Answer { html: "<h3>Chat</h3><ul class=\"rows\"><li><span class=\"who\">Detail level</span><small></small><select on-change=\"detail\" aria-label=\"Detail level\">$options</select></li><li><label for=\"line\" class=\"name\">Show model, branch and cost<small>On a phone, under the message</small></label><input id=\"line\" type=\"checkbox\" on-change=\"line\"${if s.line { " checked" } else { "" }}></li></ul>${if now.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(now.problem)}</p>" }}" }
+    roam.Answer { html: "<h3>Chat</h3><ul class=\"rows\"><li><span class=\"who\">Detail level</span><small></small><select on-change=\"detail\" aria-label=\"Detail level\">$options</select></li><li><label for=\"line\" class=\"grow\">Show model, branch and cost<small>On a phone, under the message</small></label><input id=\"line\" type=\"checkbox\" role=\"switch\" on-change=\"line\"${if s.line { " checked" } else { "" }}></li></ul>${if now.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">${roam.safe(now.problem)}</p>" }}" }
 }
 
 @export("part")

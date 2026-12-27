@@ -1,0 +1,7 @@
+{
+  "title": "Inbox",
+  "about": "Everything that waits for your answer, wherever it was asked.",
+  "needs": [
+    "chat"
+  ]
+}

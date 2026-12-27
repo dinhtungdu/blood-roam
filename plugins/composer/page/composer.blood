@@ -56,7 +56,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         .None => roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     }
     if a.what == "happened" { return happened(a.happened, s, start, d) }
-    let below = "<div class=\"below${if (roam.data<Settings>(a, "chat@1/settings") ?? Settings {}).line || start.is_some() { " wanted" } else { "" }}\">${roam.slot("composer.below", "", "null")}</div>"
+    let below = "<div class=\"below${if (roam.data<Settings>(a, "chat@1/settings") ?? Settings {}).line || start.is_some() { " wanted" } else { "" }}\">${roam.slot("composer.below", "", if start is .Some(at) { roam.json(at).encode() } else { "null" })}</div>"
     if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>$below" } }
     let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
     let empty = d.empty()

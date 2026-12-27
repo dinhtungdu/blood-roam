@@ -1,0 +1,62 @@
+/// What people set for a place and all below it, and what comes of it in one place: which tools agents have there, and what a new chat starts with.
+///
+/// Each is a thing: "control/tools" and "chats/defaults". One says only what is different in its place, so all that it doesn't say follows from further up.
+/// Their plugins change them. They are read here, because Roam needs them also while a plugin doesn't run.
+namespace host
+
+pub const TOOLS_KIND: str = "control/tools"
+pub const DEFAULTS_KIND: str = "chats/defaults"
+
+/// What is kept of the tools of a place. `tools` has the full name of a tool, or a plugin's name for all of its tools, and whether it is on.
+/// `most_tokens` is the longest output of a script, when the script names none. 0 leaves it as it is.
+@derive(std.Json, roam.Shape)
+pub struct Switches { pub tools: std.Map<str, bool> = std.Map.new(), pub most_tokens: u64 = 0 }
+
+/// What is kept of what new chats start with. `model` and `level` belong together, and so do `cwd` and `on`, the id of a computer. Empty says nothing.
+@derive(std.Json, roam.Shape)
+pub struct Defaults { pub model: str = "", pub level: str = "", pub cwd: str = "", pub on: str = "" }
+
+priv fn kept<T: std.Json>(root: str, t: roam.Thing, move start: T) -> T needs { std.sys.Fs } {
+    std.json.decode<T>(std.sys.Fs.read_text("$root/plugin-data/${roam.member(t.kind).plugin}/things/${t.id}.json") ?? "") ?? start
+}
+
+/// Those that count, from far to near, out of all that hold in a place. `root` is Roam's data folder.
+pub fn switches_in(root: str, all: [roam.Thing]) -> Vec<Switches> needs { std.sys.Fs } {
+    let out: Vec<Switches> = []
+    for t in all { if t.kind == TOOLS_KIND && t.used { out.push(kept(root, t, Switches {})) } }
+    out
+}
+
+/// Whether agents have a tool. The nearest place that says something of it, or of its whole plugin, decides, and its own name counts before the plugin's. Without any it is on.
+pub fn is_on(all: [Switches], tool: str, plugin: str) -> bool {
+    let out = true
+    for s in all { out = s.tools.lookup(tool) ?? ((if plugin.is_empty() { Option<bool>.None } else { s.tools.lookup(plugin) }) ?? out) }
+    out
+}
+
+/// What a new chat in a place starts with, as far as somebody said.
+pub fn defaults_in(root: str, all: [roam.Thing]) -> Defaults needs { std.sys.Fs } {
+    let out = Defaults {}
+    for t in all { if t.kind == DEFAULTS_KIND && t.used { out = out.under(kept(root, t, Defaults {})) } }
+    out
+}
+
+/// The same with what a nearer place says.
+pub fn Defaults.under(far: Defaults, near: Defaults) -> Defaults {
+    let model = if near.model.is_empty() { far.clone() } else { near.clone() }
+    let work = if near.cwd.is_empty() { far.clone() } else { near.clone() }
+    Defaults { model: model.model.clone(), level: model.level.clone(), cwd: work.cwd.clone(), on: work.on.clone() }
+}
+
+test "the nearest place that says something of a tool decides" {
+    let far = Switches {}
+    far.tools.insert("bash", false)
+    far.tools.insert("files", false)
+    let near = Switches {}
+    near.tools.insert("files__read", true)
+    let all = [far.clone(), near.clone()]
+    assert !is_on(all, "bash", "") && is_on(all, "edit", "") && is_on(all, "files__read", "files") && !is_on(all, "files__list", "files")
+    assert is_on([], "bash", "") && !is_on([near, far], "files__read", "files")
+    let d = Defaults { model: "a/b", level: "low", cwd: "/w", on: "7" }.under(Defaults { cwd: "/x" })
+    assert d.model == "a/b" && d.level == "low" && d.cwd == "/x" && d.on.is_empty()
+}

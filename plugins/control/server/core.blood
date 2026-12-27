@@ -1,0 +1,96 @@
+/// Roam's own code, which the command `roam` copies, builds, tries and puts live. Building takes minutes and ends with a restart of the server and so of this program.
+/// So the command runs in a program of its own that outlives both, and the job here only looks how far it is.
+namespace control.server
+
+@derive(std.Json, roam.Shape)
+struct CoreNow {
+    /// Where the copy is. Empty while there is none.
+    pub folder: str = ""
+    /// Whether a version of the person runs, and not the one that was shipped.
+    pub own: bool = false
+    /// The files of the copy that changed since it was applied last.
+    pub changed: Vec<str> = []
+    /// Why the last version gave way to the one before it.
+    pub problem: str = ""
+}
+
+/// What the job of an agent's tool also has: the call that waits for it.
+@derive(std.Json)
+struct ForAgent { pub what: str = "core", pub name: str = "", pub conversation: str = "", pub call: str = "" }
+
+fn core_now() -> CoreNow needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let folder = std.path.resolve("../../core/source") ?? ""
+    if folder.is_empty() || !(std.sys.Fs.exists(folder) ?? false) { return CoreNow {} }
+    let out = CoreNow { folder: folder.clone(), own: !(std.sys.Fs.read_text("../../core/live") ?? "").is_empty(), problem: std.sys.Fs.read_text("../../core/problem") ?? "" }
+    for line in run(["git", "-C", folder, "status", "--porcelain", "--no-renames"], 30)?.lines() { if line.len() > 3 && line[3..line.len()] != "build.log" { out.changed.push(line[3..line.len()].clone()) } }
+    out
+}
+
+/// What the command says is on its stderr, for people.
+fn of_core(what: str) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let cmd = std.sys.command("${host.home()?}/bin/roam")
+    std.sys.arg(mut cmd, what)
+    std.sys.timeout(mut cmd, 200_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { e => fail io(e) }
+    if out.status is std.sys.Exit.Code { code: 0 } { return out.stderr.trim().clone() }
+    fail no(out.stderr.trim())
+}
+
+const RUN: str = "\"$$1\" apply > core.out 2>&1; echo $$? > core.new; mv core.new core.code"
+
+/// Starts the command, or finds the one that an earlier program of this plugin started, and waits for it.
+fn run_core(j: host.Job) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    if j.state == "null" {
+        if core_now()?.folder.is_empty() { fail no("There is no copy of Roam's own code yet.") }
+        for f in ["core.code", "core.out"] { if std.sys.Fs.exists(f) ?? false { std.sys.Fs.remove(f) catch { e => fail io(e) } } }
+        let cmd = std.sys.command("bash")
+        for a in ["-c", RUN.clone(), "roam", "${host.home()?}/bin/roam"] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { e => fail io(e) }
+        match child.detach() {
+            .Ok(_) => ()
+            .Err(e) => {
+                let std.sys.IoDetachError { child, error } = move e
+                child.abort()
+                fail io(error)
+            }
+        }
+        host.progress(j.id, "true")?
+    }
+    let until = now() + LONGEST_MS
+    while now() < until {
+        let code = (std.sys.Fs.read_text("core.code") ?? "").trim().clone()
+        if !code.is_empty() {
+            let text = (std.sys.Fs.read_text("core.out") ?? "").trim().clone()
+            if code == "0" { return text }
+            fail no(text)
+        }
+        // New code of this plugin, or a restart, goes on looking.
+        if host.stopping(j.id) { fail no("stopped") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    fail no("It took longer than ${LONGEST_MS / 60_000} minutes.")
+}
+
+const LONGEST_MS: i64 = 45 * 60_000
+
+/// An agent's tool. It waits without a program, so the restart does it no harm.
+fn apply_core(c: host.Call) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    if c.wake == "signal" {
+        let l = std.json.decode<Last>(c.value) ?? fail no("Look with control__core whether it is live.")
+        if !l.ok { fail no(l.text) }
+        return std.json.encode(l.text)
+    }
+    if c.wake == "time" { fail no("It isn't done after ${LONGEST_MS / 60_000} minutes. Look with control__core how it is.") }
+    if c.wake.is_empty() {
+        if core_now()?.folder.is_empty() { fail no("There is no copy of Roam's own code yet. Make it with control__edit_core.") }
+        for j in host.jobs() { if j.name == "core" { fail no("It is being applied already.") } }
+        let _ = host.start("core", std.json.encode(ForAgent { conversation: c.conversation.clone(), call: c.call.clone() }), "core")?
+    }
+    host.wait(roam.Wait { text: "for the new Roam", until: now() + LONGEST_MS })
+}
+
+/// Tells the call that waits for it. Nobody does when a person started it, or once the chat was stopped.
+fn tell_core(args: str, ok: bool, text: str) needs { host.Reach } {
+    let f = std.json.decode<ForAgent>(args) ?? ForAgent {}
+    if !f.call.is_empty() { host.signal(f.conversation, f.call, std.json.encode(Last { what: "core", name: "", ok, text: text.clone(), at: now() })) ?? () }
+}

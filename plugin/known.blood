@@ -1,0 +1,271 @@
+/// What plugins there are, how each one is doing, which are turned off, and what of a plugin's source isn't built yet.
+///
+/// `ROOT/off/NAME` is there while a plugin is turned off. Its program then ends and pages drop it, and all it kept stays, also its things.
+/// A plugin says of itself what it is for in `plugin.json` of its folder, which is read without running any of its code.
+namespace plugin
+
+/// `plugin.json`. `needs` names the plugins that it can't work without at all, and not those that it only uses when they are there.
+/// `name` is for a plugin that others install from somewhere: it is called that everywhere.
+@derive(std.Json)
+pub struct Manifest { pub name: str = "", pub title: str = "", pub about: str = "", pub version: str = "", pub needs: Vec<str> = [] }
+
+/// What says what a plugin in this folder is. Without a file, or with one that can't be read, nothing is known of it.
+pub fn manifest_in(folder: str) -> Manifest needs { std.sys.Fs } { std.json.decode<Manifest>(std.sys.Fs.read_text("$folder/plugin.json") ?? "") ?? Manifest {} }
+
+/// Those that can't be turned off, and why. Without them nobody could write to an agent or turn anything on again.
+const FIXED: [(str, str); 6] = [
+    ("frame", "it draws the page that everything else is in")
+    ("home", "chats begin there")
+    ("chat", "it shows the chats")
+    ("composer", "it is where people write to an agent")
+    ("things", "it has the settings of every place, and who may do what there")
+    ("control", "it turns plugins on again")
+]
+
+/// Why a plugin can't be turned off, or nothing.
+pub fn fixed(name: str) -> str {
+    for one in FIXED { if one.0 == name { return one.1.clone() } }
+    ""
+}
+
+pub fn is_off(root: str, name: str) -> bool needs { std.sys.Fs } { fixed(name).is_empty() && (std.sys.Fs.exists("$root/off/$name") ?? false) }
+
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Also through a link, which `stat` alone doesn't follow.
+fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(std.path.resolve(path) ?? path)).ok().map({ move s => s.kind is std.sys.FileKind.Dir }) ?? false }
+
+/// The folder with a plugin's source: the person's own, or the one Roam came with.
+pub fn folder_of(root: str, home: str, name: str) -> str needs { std.sys.Fs } { if there("$root/plugins/$name") { "$root/plugins/$name" } else { "$home/plugins/$name" } }
+
+/// Every plugin, by its name.
+pub fn known(root: str, home: str) -> Vec<host.PluginNow> needs { std.sys.Fs } {
+    let out: Vec<host.PluginNow> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    for dir in ["$home/plugins", "$root/plugins"] { for d in std.sys.Fs.list(dir) ?? [] {
+        if seen.contains(d.name) || !is_name(d.name) || !is_folder("$dir/${d.name}") { continue }
+        seen.insert(d.name.clone(), true)
+        out.push(now_of(root, home, d.name))
+    } }
+    out.sort_by({ a, b => a.name.cmp(b.name) })
+    for i in 0..out.len() {
+        let needed: Vec<str> = []
+        for other in out { if other.needs.contains(out[i].name) { needed.push(other.name.clone()) } }
+        out[i].needed_by = needed
+    }
+    out
+}
+
+priv fn now_of(root: str, home: str, name: str) -> host.PluginNow needs { std.sys.Fs } {
+    let builds = "$root/builds/$name"
+    let own = there("$root/plugins/$name")
+    let built_in = there("$home/plugins/$name")
+    let live = std.sys.Fs.read_text("$builds/live") ?? ""
+    let folder = folder_of(root, home, name)
+    let m = manifest_in(folder)
+    // A copy that was made before there was such a file.
+    if m.title.is_empty() && built_in { m = manifest_in("$home/plugins/$name") }
+    let problem = std.sys.Fs.read_text("$builds/problem") ?? ""
+    let stopped = std.sys.Fs.read_text("$root/run/$name.failed") ?? ""
+    let runs = if live.is_empty() { there("$home/bin/side/$name") } else { there("$builds/$live.server") }
+    let state = if is_off(root, name) { "off" } else if live.is_empty() && !built_in { if problem.is_empty() { "new" } else { "failed" } } else if runs && !stopped.is_empty() { "failed" } else if runs && !there("$root/run/$name.sock") { "starting" } else { "live" }
+    host.PluginNow {
+        name: name.clone(), title: if m.title.is_empty() { roam.title_of(name) } else { m.title.clone() }, about: m.about.clone(), version: m.version.clone()
+        built_in, own, uses_own: !live.is_empty(), folder: std.path.resolve(folder) ?? folder.clone(), state: state.clone()
+        why: if state == "failed" && !stopped.is_empty() { stopped } else { problem }
+        libraries: if own { made_for("$root/plugins/$name") } else { roam.VERSION }
+        needs: m.needs.clone(), fixed: fixed(name), page: is_folder("$folder/page"), server: is_folder("$folder/server"), changed: own && is_changed(root, name)
+    }
+}
+
+// ---- On and off
+
+/// The plugins of `all` that need one of `names` and are on, also through others, without those in `names`.
+fn needing(all: [host.PluginNow], names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let more = true
+    while more {
+        more = false
+        for p in all {
+            if p.state == "off" || names.contains(p.name) || out.contains(p.name) { continue }
+            for n in p.needs { if (names.contains(n) || out.contains(n)) && !out.contains(p.name) {
+                out.push(p.name.clone())
+                more = true
+            } }
+        }
+    }
+    out
+}
+
+/// What `names` need and is off, also through others.
+fn lacking(all: [host.PluginNow], names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let look = names.clone()
+    let i: u64 = 0
+    while i < look.len() {
+        for p in all { if p.name == look[i] { for n in p.needs {
+            for q in all { if q.name == n && q.state == "off" && !look.contains(n) {
+                out.push(n.clone())
+                look.push(n.clone())
+            } }
+        } } }
+        i += 1
+    }
+    out
+}
+
+/// Turns plugins off or on. Refused as a whole when one can't be turned off, or when others that aren't named need one of them, or are needed. `leave` does it all the same.
+pub fn switch(root: str, home: str, names: Vec<str>, on: bool, leave: bool) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let all = known(root, home)
+    if names.is_empty() { fail Refused { message: "say which plugin" } }
+    for n in names {
+        let found = false
+        for p in all { if p.name == n { found = true } }
+        if !found { fail Refused { message: "there is no plugin named $n" } }
+        if !on && !fixed(n).is_empty() { fail Refused { message: "$n can't be turned off: ${fixed(n)}" } }
+    }
+    let others = if on { lacking(all, names) } else { needing(all, names) }
+    if !others.is_empty() && !leave {
+        let list = std.text.join(others, ", ")
+        fail Refused { message: if on { "${std.text.join(names, ", ")} can't work without $list, which is off. Name it too, or say that the others stay as they are" } else { "$list can't work without ${std.text.join(names, ", ")}. Name them too, or say that the others stay as they are" } }
+    }
+    std.sys.Fs.make_dir_all("$root/off")?
+    for n in names { if !on { std.sys.Fs.write_atomic("$root/off/$n", [])? } else if std.sys.Fs.exists("$root/off/$n")? {
+        // What it stopped with before is no news of the program that starts now.
+        if std.sys.Fs.exists("$root/run/$n.failed")? { std.sys.Fs.remove("$root/run/$n.failed")? }
+        std.sys.Fs.remove("$root/off/$n")?
+    } }
+}
+
+// ---- What isn't built yet
+
+/// What of a plugin's folder goes into a build. The rest, such as its README, is only read.
+const BUILT: [str; 3] = ["page", "server", "roam"]
+
+/// The files below a folder, or the file itself, by their path from `base`.
+priv fn files_in(base: str, path: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    if !is_folder("$base/$path") {
+        if there("$base/$path") { out.push(path.clone()) }
+        return
+    }
+    let all = std.sys.Fs.list("$base/$path") ?? []
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    for f in all { files_in(base, "$path/${f.name}", mut out) }
+}
+
+/// Keeps the source that a build was made of, next to it.
+fn keep_source(own: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in BUILT {
+        let all: Vec<str> = []
+        files_in(own, part, mut all)
+        for f in all {
+            std.sys.Fs.make_dir_all(std.path.parent("$to/$f") ?? to)?
+            let _ = std.sys.Fs.copy_file("$own/$f", "$to/$f")?
+        }
+    }
+}
+
+/// The files that differ from what is live. None is live yet when `old` is empty, and then all of them do.
+priv fn differing(root: str, name: str) -> (str, Vec<str>) needs { std.sys.Fs } {
+    let own = "$root/plugins/$name"
+    let live = std.sys.Fs.read_text("$root/builds/$name/live") ?? ""
+    let old = if live.is_empty() { "" } else { "$root/builds/$name/$live.source" }
+    let all: Vec<str> = []
+    // One that was built before this was kept. Nobody knows what changed since.
+    if !old.is_empty() && !there(old) { return (old, all) }
+    for part in BUILT { files_in(own, part, mut all) }
+    if !old.is_empty() {
+        let gone: Vec<str> = []
+        for part in BUILT { files_in(old, part, mut gone) }
+        for f in gone { if !all.contains(f) { all.push(f.clone()) } }
+    }
+    let out: Vec<str> = []
+    for f in all { if old.is_empty() || (std.sys.Fs.read("$own/$f") ?? []) != (std.sys.Fs.read("$old/$f") ?? []) || there("$own/$f") != there("$old/$f") { out.push(f.clone()) } }
+    (old, out)
+}
+
+priv fn is_changed(root: str, name: str) -> bool needs { std.sys.Fs } { !(std.sys.Fs.read_text("$root/builds/$name/live") ?? "").is_empty() && !differing(root, name).1.is_empty() }
+
+/// The longest diff that is worth looking at here.
+const MOST_DIFF: u64 = 60_000
+
+/// What `apply` would put live: the files that differ from what is live now, and how.
+pub fn changes(root: str, name: str) -> host.PluginChanges needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let own = "$root/plugins/$name"
+    if !is_name(name) || !std.sys.Fs.exists(own)? { fail Refused { message: "you have no plugin named $name" } }
+    let (old, files) = differing(root, name)
+    let out = host.PluginChanges { files: [] }
+    for f in files {
+        let was = !old.is_empty() && there("$old/$f")
+        let is = there("$own/$f")
+        let said = call("diff", own, ["-u", "-L", "$f before", "-L", "$f now", if was { "$old/$f" } else { "/dev/null" }, if is { "$own/$f" } else { "/dev/null" }], [], 20)?.stdout
+        let one = host.PluginChange { file: f.clone(), what: if !was { "new" } else if !is { "gone" } else { "changed" } }
+        for line in said.lines() { if line.starts_with("+") && !line.starts_with("+++ ") { one.added += 1 } else if line.starts_with("-") && !line.starts_with("--- ") { one.removed += 1 } }
+        out.files.push(one)
+        if out.diff.len() < MOST_DIFF { out.diff.push(said) }
+    }
+    if out.diff.len() > MOST_DIFF { out.diff = "${out.diff[0..out.diff.floor_char_boundary(MOST_DIFF)]}\n…" }
+    out
+}
+
+// ---- A plugin whose source is somewhere else
+
+/// Uses a folder elsewhere as the source of a plugin of the person.
+pub fn link(root: str, home: str, name: str, folder: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if !is_name(name) { fail Refused { message: "\"$name\" can't be a plugin's name" } }
+    if std.sys.Fs.exists("$home/plugins/$name")? { fail Refused { message: "Roam has a plugin named $name itself" } }
+    if (try std.sys.Fs.lstat("$root/plugins/$name")).is_ok() { fail Refused { message: "you have a plugin named $name already" } }
+    if !folder.starts_with("/") || !is_folder(folder) { fail Refused { message: "there is no folder $folder" } }
+    std.sys.Fs.make_dir_all("$root/plugins")?
+    std.sys.Fs.symlink(folder, "$root/plugins/$name")?
+}
+
+/// Stops using such a folder. What is in it stays as it is, and so does what the plugin kept.
+pub fn unlink(root: str, name: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    if !is_name(name) || (try std.sys.Fs.read_link("$root/plugins/$name")).is_err() { fail Refused { message: "$name isn't from somewhere else" } }
+    std.sys.Fs.remove("$root/plugins/$name")?
+    for file in ["$root/builds/$name/live", "$root/builds/$name/previous", "$root/builds/$name/problem", "$root/off/$name"] { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? } }
+}
+
+test "a plugin that others need isn't turned off alone, and some can't be at all" {
+    provide { std.sys.MemFs } {
+        for one in [("frame", ""), ("chats", ""), ("sidebar", "\"chats\""), ("clock", "\"sidebar\"")] {
+            std.sys.Fs.make_dir_all("/h/plugins/${one.0}/page")?
+            std.sys.write_text("/h/plugins/${one.0}/plugin.json", "{\"title\":\"T ${one.0}\",\"needs\":[${one.1}]}")?
+        }
+        assert known("/r", "/h")[3].needed_by == ["clock"] && known("/r", "/h")[2].title == "T frame" && known("/r", "/h")[2].state == "live"
+        let said: Vec<str> = []
+        for one in ["frame", "nope", "chats"] { said.push(try {
+            switch("/r", "/h", [one.clone()], false, false)?
+            "ok"
+        } catch { Refused { message } => message.clone(), std.sys.IoError { .. } => "io" }) }
+        assert said[0].contains("draws the page") && said[1].contains("no plugin named nope") && said[2].starts_with("sidebar, clock can't work without chats")
+        switch("/r", "/h", ["chats", "sidebar", "clock"], false, false)?
+        assert is_off("/r", "chats") && known("/r", "/h")[0].state == "off"
+        let alone: Option<()> = try switch("/r", "/h", ["clock"], true, false)
+        assert alone.is_none()
+        switch("/r", "/h", ["clock"], true, true)?
+        assert !is_off("/r", "clock") && is_off("/r", "sidebar")
+        // Nobody gets locked out by a file.
+        std.sys.write_text("/r/off/frame", "")?
+        assert !is_off("/r", "frame")
+    }
+}
+
+test "what isn't built yet is named, and only that" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/plugins/a/page")?
+        std.sys.write_text("/r/plugins/a/page/a.blood", "one")?
+        std.sys.write_text("/r/plugins/a/README.md", "words")?
+        assert differing("/r", "a").1 == ["page/a.blood"] && !is_changed("/r", "a")
+        std.sys.Fs.make_dir_all("/r/builds/a")?
+        std.sys.write_text("/r/builds/a/live", "7")?
+        keep_source("/r/plugins/a", "/r/builds/a/7.source")?
+        assert !is_changed("/r", "a")
+        std.sys.write_text("/r/plugins/a/README.md", "other words")?
+        assert !is_changed("/r", "a")
+        std.sys.write_text("/r/plugins/a/page/a.blood", "two")?
+        std.sys.write_text("/r/plugins/a/roam", "2")?
+        assert differing("/r", "a").1 == ["page/a.blood", "roam"] && is_changed("/r", "a")
+    }
+}

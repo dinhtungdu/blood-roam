@@ -12,11 +12,11 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
-| Pi's 44 plugins | 1 | 30 | 10 | 3 |
-| Their features, with the base | 176 | 52 | 151 | 7 |
+| Pi's 44 plugins | 2 | 29 | 10 | 3 |
+| Their features, with the base | 189 | 51 | 139 | 7 |
 | Studio's features | 30 | 9 | 1 | 0 |
 
-Of 44 design decisions, 26 are the same, 15 differ and 3 are missing here.
+Of 44 design decisions, 26 are the same, 16 differ and 2 are missing here.
 
 The marks, as in the lists below:
 
@@ -67,12 +67,12 @@ These get costlier with every plugin, because each plugin would build on what is
 - A plugin puts entries of its own in a chat with `host.add`: data, and words for the model if it wants. A part in `chat.entry.PLUGIN/NAME` draws them.
 - A tool's answer has its data next to its text, in the shape that the method says.
 
-**5. Tools: names, sets and code mode.** (B7, B8) Only the switches are left.
+**5. Tools: names, sets and code mode.** (B7, B8) Done.
 - A tool is a method with words, called `PLUGIN__METHOD`, and so no plugin can take the place of another's tool or of Roam's own. A plugin's name can be `acme.reading-list`, and then its tools begin with `acme__reading_list__`.
 - A tool says the shape of its answer, and gives it as data next to the text that the model reads. Roam's own do too. One without a shape answers its text.
 - `run_call` in `agent/plugin_tools.blood` is the one way to a tool, with hooks, rights and the plugin's own check. A script's call goes through it too.
 - The model gets one line for each plugin and looks up the rest. See "Code mode" below.
-- Left: a set of tools as a thing with switches, and one for all of code mode, after 1. A set is a plugin's tools, by `Tool.plugin`.
+- Each tool has a switch in each place, all tools of a plugin have one together, and so have scripts. `host/settings.blood` has how the places come together, and `plugins/control` changes them.
 
 **6. Addresses.** (D4) Done.
 - Pi's order: the place, then a thing or a message in it, then after `-/` the view with its own part. `#SESSION.2/m/14` is a message of a helper, `#SESSION/-/files/home/me/a.md` a file next to the chat, `#PROJECT` a project, `#-/people` a view of all of Roam.
@@ -129,7 +129,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | B5 | Helpers report back | same | keep |
 | B6 | Prompt sections | differs | follow, later |
 | B7 | Tool names and sets | differs | follow |
-| B8 | Code mode | same | keep, add the switch |
+| B8 | Code mode | same | keep |
 | B9 | Sending while it works, and Stop | same | keep |
 | B10 | Tools at the same time | same | keep |
 | B11 | Context: shorten, hand off, branch | differs | follow, later |
@@ -141,7 +141,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **B4.** Pi: a call sleeps for a time or a signal. We: the same, also for hooks. A new message wakes it too. Pi: `durable/src/{signals,timers}.ts`. We: `agent/waits.blood`. A wait can carry a question with answers to press. The server takes one only from a person, checks that the call asks it, and writes down who pressed. No agent can press it, so none approves its own work.
 - **B5.** Pi: the answer comes back as a message, also mid-turn. Stop in the main chat doesn't reach subagents. `plugins/subagents/tasks.ts`. We: the same. Each message says where its answer goes, to a conversation or to a call that waits, and the log says which messages an answer was for. `host/helpers.blood` (`Back`, `owed_in`).
 - **B6.** Pi: named sections, and only what changed is sent, so the provider's cache holds. `durable/src/harness/prompt.ts`. We: one text made anew each time. A plugin that changes its words costs the whole cache. `agent/main.blood`.
-- **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, all on. `agent/plugin_tools.blood`.
+- **B7.** Pi: full names, one namespace for each kind, and sets that a place switches off tool by tool. `plugins/harness/tool-switches.ts`. We: the same names, one namespace for each plugin, and a switch for each tool, for a whole plugin and for scripts. In Pi a place takes over a whole set from the one above it. Here a place says only what is different in it, so a switch further up still counts for all the rest. `agent/plugin_tools.blood`, `host/settings.blood`, `plugins/control/server/switches.blood`.
 - **B8.** Pi: most tools are called from a script the model writes, in a sandbox, and scripts outlive a restart. `plugins/harness/codemode.ts`, `durable/src/codemode`. We: the same. `codemode/`, `agent/script.blood`. See "Code mode" below.
 - **B9.** Pi: send now or after the run, take a queued message back, and Stop returns what was queued to its writer. `durable/src/harness/inbox.ts`, `plugins/sessions/stop.ts`. We: the same, as events in the log. An `asking` event says what the agent was given, and until then a message can be taken back. A stop gives people their messages back, drops those of other chats' agents, and keeps the rest, as in Pi. `host/queue.blood`, `agent/log.blood` (`claim`, `place_later`).
 - **B10.** Pi: the calls of one reply run together, unless a tool says no. `durable/src/types.ts` (`toolExecution`). We: the same, each in a program of its own when there are several. No tool can say no yet. Changes of one file wait for each other. `agent/main.blood` (`run_calls`), `agent/script.blood` (`Hands`).
@@ -161,7 +161,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | C7 | Contracts with a version | same | keep |
 | C8 | Kept data and its versions | same | keep |
 | C9 | Clean-up when something goes | same | keep |
-| C10 | On, off, needed, refused | missing | follow |
+| C10 | On, off, needed, refused | differs | keep |
 
 - **C1.** Pi: all server parts in one process, and one worker for each session. `src/{server,worker}.ts`. We: a program for each plugin and each agent, because one crash in Blood ends the whole program. Calls are JSON over a socket. `plugin/keep.blood`, `host/ask.blood`.
 - **C2.** Pi: `server.ts`, `web.tsx` and `worker.ts`. We: `server/` and `page/`. The agent asks the server side, so a plugin's tools run once for all chats. `host/host.blood`.
@@ -172,7 +172,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **C7.** Pi: typed contracts, and an older reader still works after a change. `chord/docs/design.md` section 27. We: the same with less to write. `about()` is the contract, and its shapes come from the structs. Whoever uses it names the version in the name, "notes@1/list". The provider keeps an old entry with `until` and answers it in its own `call`, so there is no table of mappings. `plugin apply` keeps a copy of each version and refuses a break. Only what no longer fits needs an entry. What Roam gives plugins is the contract of a plugin called roam, which the server answers on a socket: `host/core.blood`. The page's half is in `STEPS` in `server/web/app.js`. `roam/contract.blood` has the rules. A plugin's source is built with the libraries it was made with, which `plugin apply` keeps for each version of Roam's contract, so an update never breaks one that is only changed a little. `plugin/page.blood` (`libraries`).
 - **C8.** Pi: tables, documents and values with versions and steps between them. `docs/data.md`. We: JSON files whose new fields need a default, or a name with a version and a step from each to the next, SQLite with migrations, and a version for each kind of job. An older file stays, because the version before may come back. `roam.db` has migrations. `log.jsonl` has a version, and `session.json` none. `host/doc.blood`.
 - **C9.** Pi: when a thing, place, session or person goes, each plugin's step runs until it worked. `src/things/{lifecycle,workspace-changes}.ts`. We: the same for things, places and sessions, when they are archived, restored or deleted. A step is written down with the change and tried until its plugin did it. None for a person yet. `world/things.blood` (`do_steps`).
-- **C10.** Pi: a manifest with a title and what it needs, switches, and names nobody else may take. `src/{plugin-manifest,plugin-selection}.ts`. We: a folder. Only a person's own plugin can be taken out. `plugin/page.blood`.
+- **C10.** Pi: a manifest with a title and what it needs, switches, and names nobody else may take. `src/{plugin-manifest,plugin-selection}.ts`. We: `plugin.json` too, with less in it: title, what it is for, what it needs, and for one of others its name and version. A switch is a file in `off/`, so it counts also when nothing else works, and the safe page draws every built-in one all the same. What needs a plugin that is off goes along or is left on purpose, as in Pi. Six can't be off. A name that is taken is refused when a plugin of others is installed. `plugin/known.blood`, `plugins/control`.
 
 **D. The page**
 
@@ -190,7 +190,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **D2.** Pi: replace a part, which gets a *model* of what it draws and the finished pieces; add at a place; or say in place what shows elsewhere. `docs/ui-extension-points.md`. We: the first two, and a part that gives data to whoever draws the place, as rows for Home. A chat's menu has a place for more. The sidebar draws every row itself, so nobody can add to a row. `roam/part.blood` (`gives`), `plugins/sidebar`.
 - **D3.** Pi: the server sends each changed value to who holds it, and long lists by page. `chord/docs/design.md` sections 11 and 22. We: the page hears "something in this plugin changed" and asks for all of it again, on every open page. A chat's log is read from the start. `server/main.blood` (`Watch`), `server/web/app.js`.
 - **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: the same order after a `#`, without an app. Back closes a sheet first, too. `roam/address.blood`, `server/web/app.js` (`placeNow`).
-- **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: commands the same, but a plugin's code keeps no functions here, so a command presses the element that has its name in `runs`. Pi has pages in the menu, and we open what the button opens. For the rest a slot for rows on the page Preferences, and each plugin keeps its own by the person's id. `server/web/core.js`, `plugins/commands`, `plugins/chat/server`.
+- **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: commands the same, but a plugin's code keeps no functions here, so a command presses the element that has its name in `runs`. Pi has pages in the menu, and we open what the button opens. For the rest a slot for rows on the page Preferences, and each plugin keeps its own by the person's id. `server/web/core.js`, `plugins/commands`, `plugins/preferences`, `plugins/chat/server`.
 - **D6.** Pi: texts in catalogs. We: English in the code.
 - **D7.** Pi: every part draws with Elanor's names for colors, type and room. We: the same, with Studio's values and names, as far as Studio's CSS asks for them. `plugins/frame/page/style.blood`.
 
@@ -339,7 +339,7 @@ The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and
 - The conversation's log has each call with `of`, the call of its script. By that the page shows it, and a signal or a person's answer finds it.
 - When all that a script waits for waits itself, its program and the agent end. It starts again when one of them can go on, or when its time limit is over. A message of the person wakes each waiting call once.
 - `tools` in a plugin's `about()` is its line in each request, and `how` is what comes with `api()`. Without `tools` the line has the names of its tools, so an app that was just made is found.
-- `scripts_in` in `agent/script.blood` is the place for the switch and the length of output, which a kind with `sets`, `one` and `seed` would hold. Off, an agent has only its direct tools, as in Pi.
+- `scripts_in` in `agent/script.blood` has the switch and the length of output of a place. Off, an agent has only its direct tools, as in Pi.
 
 **Where it differs from Pi.**
 
@@ -362,8 +362,12 @@ A chat's agents are editors of that chat, and nothing elsewhere until a person g
 | A person can | The agent | How, or why not | In Pi |
 | --- | --- | --- | --- |
 | Use an app or any plugin | yes | `NAME__METHOD` | tools of the kind |
-| Make, change, apply and undo plugins | yes | the command `plugin` | `pi.control` |
-| Change the core and go back | yes | the command `roam` | edit and `restart` |
+| Make, change, apply and undo plugins, turn one off and on | yes, as every command here | `control__apply`, `control__switch` and others, or the command `plugin` | `pi.control` |
+| Install or update plugins of others | yes, once the owner said yes | `control__install`, `control__update_source`. What it is and needs is in the question, because a plugin runs as the owner and somebody else wrote it | `pi.control`, without asking |
+| Look for updates by itself or not | people only | It is the owner's choice what their computer asks others for | people only |
+| Switch the tools of agents, set what new chats start with | with a role: admin there | `control__switch_tool`, `chats__set_defaults` | `pi.harness`, `pi.sessions` |
+| Choose light or dark | yes, for the person who asks | `preferences__set` | their settings |
+| Change the core and go back | yes | `control__apply_core` and others, or the command `roam` | edit and `restart` |
 | Start a chat, see chats | with a role | `chats__make`, `chats__list` | `session.make`, `workspaces` |
 | Rename and archive a chat, a project or a thing | yes, its own chat; elsewhere with a role | `things__rename`, `things__archive`, `things__restore` | `session.configure`, things tools |
 | Move and delete one | with a role around it, and never delete its own chat | `things__move`, `things__delete` | things tools |
@@ -452,19 +456,19 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 
 - [x] A crash in one part leaves the rest of the page
 - [x] Your name, your browsers, a link for another one, sign out
-- [~] Light and dark. It follows the system. Missing: your own choice
+- [x] Light and dark: as the device has it, or your own choice
 - [x] One bar at the top, which plugins add to
 - [ ] A sign while the page is offline
 - [ ] Your settings, over any page
 - [x] Switch app, from every page
 - [ ] Bigger and smaller text
-- [ ] The page of plugins, and the one of an admin's rules
+- [~] The page of plugins. Missing: the one of an admin's rules
 - [ ] The app everyone starts in
 
 ### pi.coding · part
 
 - [x] New chat with a folder, a project and a computer
-- [~] Projects, also in each other. They have a name, chats, things and roles. Missing: a folder, a model, private from the start
+- [~] Projects, also in each other. They have a name, chats, things and roles, and a folder and a model for new chats. Missing: private from the start
 - [x] The sidebar: chats below their project by last activity, projects by name, and folds
 - [~] On a phone the list comes over the page. Missing: by a swipe
 - [~] Views beside the chat: one at a time, half the page. Missing: tabs, splits, more than one
@@ -496,19 +500,20 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [ ] Hand off: a fresh start with a note, in the same chat
 - [ ] Switches for the three
 
-### pi.control · part
+### pi.control · ported
 
 - [x] New code goes live in the server, the agents and open pages
 - [x] A build that fails leaves the old code
 - [x] A new plugin from a working starter
 - [x] Restart with a changed core, after a try
-- [~] The agent does all this with the `plugin` and `roam` commands. Missing: tools with answers as data
-- [ ] A page of plugins: state, version, what failed, README
-- [ ] Turn a plugin off and on
-- [ ] What a plugin needs, and what needs it
-- [ ] What an apply would change
-- [ ] Plugins from Git or a folder, with updates
+- [x] The agent does all this with the commands `plugin` and `roam`, and with tools that answer data
+- [x] A page of plugins: state, version, what failed, README. For the owner only
+- [x] Turn a plugin off and on. What can't be off says why
+- [x] What a plugin needs, and what needs it, before one is turned off or on
+- [x] What an apply would change, by file and line
+- [x] Plugins from Git or a folder. The owner sees what one is and needs before anything of it is built, and what an update changes. Roam looks once a day whether there is one
 - Left out: plugins from npm
+- Differs: an agent asks the owner before it installs or updates what others made. A plugin of others is built with the libraries it was made with. There is no command to install one, only the page and the tool
 - More here: a version that breaks gives way to the one before it, and `/safe` draws the page as it was shipped
 
 ### pi.debug · missing
@@ -574,14 +579,14 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A conversation that gets too long is shortened
 - [x] Who wrote a message, also when an agent or a plugin did
 - [x] The agent asks a person: answers to press, or words of their own, in the chat and the inbox, also only some people
-- [~] Code mode. Missing: its switch and length of output in a place. See "Code mode" in part 2
+- [x] Code mode, with its switch and the length of its output in a place. See "Code mode" in part 2
 - [x] Tools at the same time
 - [x] The output of a command while it runs
 - [~] The agent finds, renames, moves, archives and deletes chats. Missing: opens them for the person, and the same for things and places
 - [x] The agent gives roles, invites people and makes groups, where it is admin
 - [x] The agent asks to be admin for a while, and gives it back
 - [~] The agent asks a person to make something, such as a key. Missing: suggestions for the form besides the name, and a new key for a provider that has one there
-- [ ] A switch for each tool, in each place
+- [x] A switch for each tool, in each place
 
 ### pi.home · part
 
@@ -650,7 +655,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] It asks a classifier
 - [x] It makes pictures, which the chat shows, and their price is kept
 - [~] Pictures are saved with the chat. Missing: on the computer the chat works on
-- [ ] Switches
+- [x] Switches
 
 ### pi.onboarding · missing
 
@@ -666,7 +671,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 
 ### pi.preferences · part
 
-- [~] A person's own choices, kept on the server for every browser. The chat's two are. Missing: one way for every plugin to keep them
+- [~] A person's own choices, kept on the server for every browser: the theme, and the chat's two. Missing: one way for every plugin to keep them
 - [x] A plugin adds a choice or a page of them
 
 ### pi.prompt · part
@@ -740,7 +745,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] Make a chat
 - [x] The first message names it
 - [x] Several people write in one chat
-- [~] A new chat starts with the model that anyone chose last. Missing: choices for a place
+- [x] A new chat starts with the model, its thinking and the folder that are set for its place, or else with the model chosen last
 - [x] Rename
 - [x] Archive and restore. Its agents rest meanwhile, and go on after
 - [~] Delete, with its files, roles and terminals. Missing: what a plugin that was down keeps of it
@@ -798,7 +803,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] The list: Failed, Running, Done, Archived
 - [~] A tab with its chat and a message box. Missing: more than one at a time, which needs the tabs of `pi.layout`
 - [x] Open one from the command menu
-- [ ] A switch
+- [x] A switch
 - Differs: a tool that isn't there is refused by name, where Pi leaves it out without a word. On a phone the list is a sheet
 - More here: the bar says when one waits for the person
 
@@ -818,7 +823,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [ ] Start again in the same place
 - [ ] A sign for output you haven't seen
 - [ ] A computer's terminals in its settings
-- [ ] Commands, and switches for the tools
+- [~] Switches for the tools. Missing: commands
 
 ### pi.things · part
 
@@ -850,7 +855,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [~] `edit`: several changes at once. Missing: a match when only quotes, dashes or spaces at a line's end differ
 - [x] `bash` with a limit the agent sets, else 10 minutes. The chat shows its output while it runs
 - [~] A card for each: name, input and output. Missing: diffs, code and a link to the file
-- [ ] A switch for each, in each place
+- [x] A switch for each, in each place
 - [ ] How much output they give
 
 ### pi.transcript · part
@@ -905,7 +910,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] A core that doesn't come up gives way to the one before it
 - [x] A crash of a plugin's page code reaches the agent
 - [x] Other host names and other sites are refused
-- [ ] Commands: stop, status, sign in, plugins, settings
+- [~] Commands: plugins, and `roam` for the core. Missing: stop, status, sign in, settings
 - [ ] Several Roams on one computer, each with its folder
 - [ ] Settings in files, read while it runs
 - [ ] What an admin allows
@@ -1030,16 +1035,16 @@ These touch the same few files, so one worker does them one after another: `host
 2. Rename, move, archive, delete, and clean-up in plugins (A4, C9)
 3. What comes down from above, and the Settings of a place (A3)
 4. Move `prompt`, `computers` and the keys over. This shows whether it holds
-5. A switch for each tool and for code mode (B7, B8)
+5. A switch for each tool and for code mode (B7, B8). Done
 
 **3. Every day.**
 1. Subagents, and tools at the same time (B5, B10). Done
 2. Requests and the inbox (A10)
 3. Studio's Home, the sidebar and the foot of the phone
-4. Preferences and settings (D5)
+4. Preferences and settings (D5). The theme and what new chats start with are there
 5. Attach files, `@`, Copy, Quote, send later, Stop gives back. Done
 6. Search and the context tools
-7. The page of plugins, with on and off
+7. The page of plugins, with on and off. Done
 
 **4. More than coding.**
 1. Documents, first alone and then with several writing at once

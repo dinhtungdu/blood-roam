@@ -10,9 +10,9 @@ struct Make {
     /// The first message. It is all that the agent there knows, so say everything it needs.
     pub text: str
     pub title: str = ""
-    /// The folder to work in. Without one, the folder of this chat.
+    /// The folder to work in. Without one, what is set for the place it goes to, or the folder of this chat.
     pub cwd: str = ""
-    /// "provider/model". Without one, the model of this chat.
+    /// "provider/model". Without one, what is set for the place it goes to, or the model of this chat.
     pub model: str = ""
 }
 
@@ -41,6 +41,31 @@ struct Choose {
 
 @derive(std.Json, roam.Shape)
 struct Pin { pub at: str, pub on: bool }
+
+/// What a place says of the chats that start in it and below. Empty is nothing, so that what is set further up holds.
+@derive(std.Json, roam.Shape)
+struct SetDefaults {
+    /// "roam" for all of Roam, or a project's id.
+    pub at: str
+    /// "provider/model", as `modeltools__models` lists them for the type chat. Leave it out to keep what is there, and give an empty text to have what is set further up.
+    pub model: Option<str> = Option.None
+    /// How much it thinks.
+    pub level: Option<str> = Option.None
+    /// The folder to work in, as a full path. Leave it out to keep what is there, and give an empty text to have what is set further up.
+    pub cwd: Option<str> = Option.None
+    /// The id of the computer that the folder is on, as computers__list names it. Empty for the one Roam runs on.
+    pub on: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct At {
+    /// "roam" for all of Roam, or a project's id.
+    pub at: str
+}
+
+/// `own` is what the place says itself, and `now` what comes of it and of the places above.
+@derive(std.Json, roam.Shape)
+struct Starts { pub at: str, pub own: host.Defaults, pub now: host.Defaults, pub on_name: str = "", pub may: bool = false }
 
 /// `how` is new, working, waiting, done, failed or stopped, and `text` its last answer, or what went wrong.
 @derive(std.Json, roam.Shape)
@@ -72,22 +97,84 @@ fn make(c: host.Call, d: Make) -> str needs { host.Reach, std.sys.Env, std.sys.P
     if (try host.session(d.at)).is_ok() { fail no("A chat can't hold another one. `at` is \"roam\" or a project's id, as `chats__list` names them.") }
     if d.text.trim().is_empty() { fail no("The first message is empty.") }
     let from = host.session(c.session)?
-    let now = host.choice(c.conversation)?
+    let set = host.defaults_at(d.at)?
+    let now = if set.model.is_empty() { host.choice(c.conversation)? } else { host.Choice { model: set.model.clone(), level: set.level.clone() } }
     if !d.model.is_empty() {
         known(d.model, d.at)?
         now.model = d.model.clone()
     }
-    let cwd = if d.cwd.is_empty() { from.cwd.clone() } else { d.cwd.clone() }
-    if host.computer(c)? is .Some(one) {
+    let as_set = d.cwd.is_empty() && !set.cwd.is_empty()
+    let cwd = if as_set { set.cwd.clone() } else if d.cwd.is_empty() { from.cwd.clone() } else { d.cwd.clone() }
+    let on = if as_set { set.on.clone() } else { from.on.clone() }
+    if if as_set { if on.is_empty() { Option<host.Computer>.None } else { host.computer_with(d.at, on, true)? } } else { host.computer(c)? } is .Some(one) {
         let _ = host.computer_with(d.at, one.id, true)?
         let _ = host.run_there("../..", one, ["test", "-d", cwd.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder $cwd on ${one.name}, or it can't be reached.") }
     } else if !(std.sys.Fs.exists(cwd) ?? false) { fail no("There is no folder $cwd.") }
-    let made = host.begin_conversation(host.Begin { text: d.text.clone(), title: d.title.trim().clone(), cwd, model: now.model.clone(), level: now.level.clone(), at: d.at.clone(), on: from.on.clone(), from: myself(c)? })?
+    let made = host.begin_conversation(host.Begin { text: d.text.clone(), title: d.title.trim().clone(), cwd, model: now.model.clone(), level: now.level.clone(), at: d.at.clone(), on, from: myself(c)? })?
     host.session(made)?.id.clone()
+}
+
+// ---- What new chats start with
+
+/// The thing of a place that says it, or none.
+fn own_of(at: str) -> str needs { host.Reach } fails { host.Refused } {
+    for t in host.in_effect(at)? { if t.kind == host.DEFAULTS_KIND && t.at == at { return t.id.clone() } }
+    ""
+}
+
+fn starts(c: host.Call, at: str) -> Starts needs { host.Reach } fails { host.Refused } {
+    let id = own_of(at)?
+    let out = Starts { at: at.clone(), own: if id.is_empty() { host.Defaults {} } else { host.thing(id, host.Defaults {}) }, now: host.defaults_at(at)?, may: host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
+    if !out.now.on.is_empty() { out.on_name = (host.computer_with(at, out.now.on, false) ?? .None).map({ move one => one.name.clone() }) ?? "a computer that is gone" }
+    out
+}
+
+fn change_defaults(id: str, to: host.Defaults) needs { std.sys.Fs } fails { host.Refused } { host.change_thing(id, host.Defaults {}, { mut now => now = to.clone() })? }
+
+fn set_defaults(c: host.Call, d: SetDefaults) -> Starts needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    if (try host.session(d.at)).is_ok() { fail no("This is for the chats that start in a place, and no chat starts in a chat. `at` is \"roam\" or a project's id.") }
+    let id = own_of(d.at)?
+    let to = if id.is_empty() { host.Defaults {} } else { host.thing(id, host.Defaults {}) }
+    if d.model is .Some(model) {
+        if !model.is_empty() { known(model, d.at)? }
+        to.model = model.clone()
+        if model.is_empty() { to.level = "" }
+    }
+    if d.level is .Some(level) { to.level = level.clone() }
+    if !to.level.is_empty() && to.model.is_empty() { fail no("Name a model too.") }
+    if !to.model.is_empty() && to.level.is_empty() { to.level = "low" }
+    if d.cwd is .Some(cwd) {
+        let path = cwd.trim().clone()
+        if path.starts_with("~/") && d.on.is_empty() { path = "${std.sys.Env.var("HOME") ?? ""}/${path[2..path.len()]}" }
+        if !path.is_empty() {
+            if !path.starts_with("/") { fail no("A folder is a full path, as /Users/ann/work.") }
+            if !d.on.is_empty() {
+                let one = host.computer_with(d.at, d.on, false)? ?? fail no("There is no such computer there.")
+                let _ = host.run_there("../..", one, ["test", "-d", path.clone()], 20) catch { host.Refused { .. } => fail no("There is no folder $path on ${one.name}, or it can't be reached.") }
+            } else if !(std.sys.Fs.exists(path) ?? false) { fail no("There is no folder $path.") }
+        }
+        to.cwd = path.clone()
+        to.on = if path.is_empty() { "" } else { d.on.clone() }
+    }
+    if to.model.is_empty() && to.cwd.is_empty() { if !id.is_empty() { host.change(host.Call { method: "", by: host.myself() }, "delete", id, "")? } } else {
+        if id.is_empty() { id = host.make_thing("defaults", "What new chats start with", d.at, "null")? }
+        change_defaults(id, to)?
+    }
+    starts(c, d.at)?
+}
+
+/// The places where whoever asks can start a chat, each with what it starts with.
+fn all_starts(c: host.Call) -> Vec<Starts> needs { host.Reach } fails { host.Refused } {
+    let out: Vec<Starts> = []
+    for p in host.reached(c)?.places { if roam.may(p.role, "editor") { out.push(starts(c, p.at)?) } }
+    out
 }
 
 fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
     match c.method {
+        "defaults" => std.json.encode(starts(c, args<At>(c.input)?.at)?)
+        "set-defaults" => std.json.encode(set_defaults(c, args<SetDefaults>(c.input)?)?)
+        "starts" => std.json.encode(all_starts(c)?)
         "list" => std.json.encode(host.reached(c)?)
         "make" => std.json.encode(make(c, args<Make>(c.input)?)?)
         "send" => {
@@ -141,13 +228,16 @@ layer Chats(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Proces
 }
 
 fn about() -> roam.About {
-    roam.About { version: 1, tools: "Other chats and projects: make them, write to a chat's agent, read how it is doing, stop it, and choose the model of any chat, also this one.", kinds: [roam.Kind { name: "project", title: "Project", icon: roam.icons.FOLDER, place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
+    roam.About { version: 2, tools: "Other chats and projects: make them, write to a chat's agent, read how it is doing, stop it, choose the model of any chat, also this one, and set the model and folder that new chats start with.", kinds: [roam.Kind { name: "defaults", title: "What new chats start with", icon: roam.icons.CHAT_BUBBLE, sets: true, make: "nobody" }, roam.Kind { name: "project", title: "Project", icon: roam.icons.FOLDER, place: true, tool: "Make a project: a place for chats and things that belong together. It can be in another one." }], methods: [
         roam.Method { name: "list", answers: roam.shape<host.Reached>(), agents: "viewer", safe: true, tool: "The chats and projects that you have a role in, the newest first, and the chats in the archive." }
         roam.Method { name: "make", takes: roam.shape<Make>(), answers: roam.shape<str>(), agents: "editor", at: "input", tool: "Start a new chat with an agent of its own, and get its id. You need the role editor where it goes." }
         roam.Method { name: "send", takes: roam.shape<Send>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Write to the agent of another chat." }
         roam.Method { name: "read", takes: roam.shape<Which>(), answers: roam.shape<Now>(), agents: "viewer", at: "input", safe: true, tool: "How another chat is doing, and its last answer." }
         roam.Method { name: "stop", takes: roam.shape<Which>(), answers: roam.shape<str>(), agents: "participant", at: "input", tool: "Stop the agent of another chat." }
         roam.Method { name: "choose", takes: roam.shape<Choose>(), answers: roam.shape<str>(), agents: "editor", safe: true, tool: "Change the model of this chat or another one, and how much it thinks." }
+        roam.Method { name: "defaults", takes: roam.shape<At>(), answers: roam.shape<Starts>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "The model and the folder that a new chat in a place starts with. `own` is what the place itself says, and `now` what holds there." }
+        roam.Method { name: "set-defaults", takes: roam.shape<SetDefaults>(), answers: roam.shape<Starts>(), people: "editor", agents: "admin", at: "input", safe: true, tool: "Set the model and the folder that new chats in a place and below it start with. Chats that are there already stay as they are." }
+        roam.Method { name: "starts", answers: roam.shape<Vec<Starts>>(), people: "viewer", people_only: "it is chats__defaults for every place at once, for where a chat begins" }
         roam.Method { name: "pin", takes: roam.shape<Pin>(), people: "viewer", at: "input", safe: true, people_only: "each person's pins are their own" }
     ] }
 }

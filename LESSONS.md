@@ -56,6 +56,7 @@ Then on both, the last line in the clone of this repo:
 | A new package isn't found | Add it to `members`. `plugins/**` is all levels, `plugins/*` only one |
 
 - `Env.arg(0)` is the first argument, not the program's name.
+- `Fs.stat` and `Fs.exists` don't follow a link: `stat` says that it is one, and `exists` is true for one that leads nowhere. Put the path through `std.path.resolve` first.
 - `$name` in a text puts a value in. Write `$$` for a dollar sign, also in shell scripts inside Blood.
 - `write_out` adds no line break.
 - A `@deriver` of your own is short and works in a package of the workspace: `roam/shape.blood` makes JSON Schema from a struct, with the `///` of its fields.
@@ -116,6 +117,10 @@ Use what works on both, and don't ask which system it is.
 - **A message is taken back by the log.** The agent writes what it was given before it asks the model, under the same lock as whoever takes a message back. So both always agree on whether it was read, also after a crash.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
 - **What a chat asks is only in its log.** The inbox reads it from there and keeps how far it read. A second list would have to be kept the same as the log across every crash and Stop.
+- **A plugin of others is fetched, read and shown before it is built.** Building runs none of its code, but the first start does, to ask what it adds. So all that the owner sees before their yes comes from its files.
+- **Old libraries come with Roam.** A plugin from somewhere else can be made for any older version, and its source only builds with the functions of then. The folder `ROOT/libraries` has only what was built here.
+- **What a place says of its tools is only what is different in it.** A copy of all that holds above would go on saying what was so on the day it was made.
+- **Roam's own code is built by a program that outlives the server.** The server and every plugin restart when it is live, so the job only looks how far that program is.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
 - **One kind of plugin.** There was a second one, a program that printed a page for each request. The agent that built a counter with it couldn't press its button. Now the page and the agent call the same methods.
 - **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
@@ -148,6 +153,7 @@ Use what works on both, and don't ask which system it is.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
+- A headless Chrome follows the light or dark of the computer it runs on. A test about colors sets `prefers-color-scheme` itself.
 - A test whose calls depend on each other puts `THEN` between them, because those of one reply run together.
 - Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. The chat's `.inside` moved everything in a thing by 24 pixels. Look for a name in `plugins/*/page` before you take it.
 - What a parent draws can come as slots, so `.list > a` misses it. Use `.list a` where other plugins add rows.

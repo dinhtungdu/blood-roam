@@ -1,0 +1,511 @@
+/// Plugins that others made: from a Git repository, or from a folder on this computer. Never from npm.
+///
+/// A repository is cloned to `sources/ID` of this plugin's folder, and Roam uses the plugins in it where they are, as it does with a folder. So a change to one there is applied as any other.
+/// Nothing of it is built or run before the owner saw what it is: first it is fetched to `staged/TICKET`, and only its texts are read.
+/// Each is built with the libraries it was made for, which its file `roam` says.
+///
+/// A plugin is a folder with `page`, `server` or both, and a `plugin.json`. A repository has one at its top, or several in folders of it, of `plugins/` or of `packages/`.
+namespace control.server
+
+/// Where plugins come from. `address` is what Git clones, or empty for a folder. `newer` is the commit that is there now when it isn't the one in use.
+@derive(std.Json, roam.Shape)
+struct Source {
+    pub id: str
+    /// As people read it.
+    pub label: str
+    pub address: str = ""
+    /// The branch, tag or commit that it follows. Empty is the main branch.
+    pub ref: str = ""
+    pub commit: str = ""
+    pub folder: str = ""
+    /// The names of its plugins.
+    pub plugins: Vec<str> = []
+    pub newer: str = ""
+    pub checked: i64 = 0
+    /// What is wrong with it now.
+    pub problem: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct From {
+    /// An address that Git can clone, with # and a branch, tag or commit after it if it should be another than the main branch. Or a folder on this computer, as a full path.
+    pub source: str
+}
+
+/// A plugin that another needs: `state` is on, off or missing.
+@derive(std.Json, roam.Shape)
+struct Need { pub name: str, pub state: str }
+
+/// A plugin as its folder shows it. `server` says that a part of it runs on this computer, and one without only draws in the browser.
+/// `problem` says why it can't be installed.
+@derive(std.Json, roam.Shape)
+struct Offered { pub name: str, pub title: str, pub about: str = "", pub version: str = "", pub libraries: u64 = 0, pub needs: Vec<Need> = [], pub page: bool = false, pub server: bool = false, pub readme: str = "", pub folder: str = "", pub problem: str = "" }
+
+/// What the owner sees before anything is built. `ticket` is what `begin` takes to install it.
+@derive(std.Json, roam.Shape)
+struct Preview { pub ticket: str, pub label: str, pub address: str = "", pub ref: str = "", pub commit: str = "", pub author: str = "", pub at: i64 = 0, pub folder: str = "", pub plugins: Vec<Offered> = [] }
+
+/// What an update would bring. `edited` are files that were changed here since. They are put aside with `git stash`, so nothing is lost.
+@derive(std.Json, roam.Shape)
+struct Update { pub id: str, pub label: str, pub commit: str, pub news: Vec<str> = [], pub files: Vec<str> = [], pub diff: str = "", pub edited: Vec<str> = [] }
+
+@derive(std.Json)
+struct Manifest { pub name: str = "", pub title: str = "", pub about: str = "", pub version: str = "", pub needs: Vec<str> = [] }
+
+// ---- Running Git
+
+/// Runs a program and answers what it printed.
+fn run(words: [str], seconds: u64) -> str needs { std.sys.Process } fails { host.Refused } {
+    let cmd = std.sys.command(words[0])
+    for a in words[1..] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { e => fail io(e) }
+    if out.timed_out { fail no("It took longer than $seconds seconds.") }
+    if out.status is std.sys.Exit.Code { code: 0 } { return out.stdout.clone() }
+    fail no("${out.stderr.trim()}")
+}
+
+/// Git that asks nobody anything, runs no hook, and only goes where a source can be. A link in a repository becomes a plain file, so it can't show a file from elsewhere.
+fn git(dir: str, words: [str]) -> str needs { std.sys.Process } fails { host.Refused } {
+    let all: Vec<str> = ["env", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -oBatchMode=yes", "GIT_ALLOW_PROTOCOL=https:ssh:file", "LC_ALL=C", "git", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null", "-C", dir.clone()]
+    for w in words { all.push(w.clone()) }
+    run(all, 300)?.trim().clone()
+}
+
+// ---- Addresses
+
+/// What someone typed, as the address and what follows it. A folder has no address.
+struct Address { address: str = "", ref: str = "", folder: str = "", label: str = "" }
+
+fn is_ref(ref: str) -> bool {
+    if ref.is_empty() || ref.starts_with("-") || ref.len() > 200 { return false }
+    for b in std.bytes.of_str(ref) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '_' || b == '/' || b == '-') { return false } }
+    true
+}
+
+fn address(typed: str, home: str) -> Address fails { host.Refused } {
+    let text = typed.trim().clone()
+    if text.starts_with("npm:") { fail no("Plugins never come from npm. Give the address of a Git repository, or a folder.") }
+    if text.starts_with("~/") { text = "$home/${text[2..text.len()]}" }
+    if text.starts_with("/") {
+        while text.len() > 1 && text.ends_with("/") { text = text[0..text.len() - 1].clone() }
+        return Address { folder: text.clone(), label: text }
+    }
+    for b in std.bytes.of_str(text) { if b <= ' ' || b > '~' { fail no("That is no address of a Git repository.") } }
+    let out = Address {}
+    let cut = text.find("#") ?? text.len()
+    if cut < text.len() {
+        out.ref = text[cut + 1..text.len()].clone()
+        if !is_ref(out.ref) { fail no("After # comes a branch, a tag or a commit.") }
+        text = text[0..cut].clone()
+    }
+    if text.starts_with("git:") && !text.starts_with("git://") { text = "https://${text[4..text.len()]}" }
+    // As people write it, such as github.com/ann/clock.
+    if !text.contains(":") && text.split("/").len() > 1 && text.split("/")[0].contains(".") { text = "https://$text" }
+    let host_name = ""
+    if text.starts_with("https://") {
+        host_name = text[8..text.len()].clone().split("/")[0].clone()
+        if host_name.contains("@") { fail no("Leave the name and the password out of the address. Git gets them from its own settings, or use SSH.") }
+        out.label = text[8..text.len()].clone()
+    } else if text.starts_with("ssh://") { out.label = text[6..text.len()].clone() } else if text.starts_with("git@") && text.contains(":") { out.label = text[4..text.len()].clone().replace(":", "/") } else if text.starts_with("file:///") { out.label = text[7..text.len()].clone() } else {
+        fail no("Give the address of a Git repository, as https://github.com/ann/clock, or a folder on this computer as a full path.")
+    }
+    if out.label.ends_with(".git") { out.label = out.label[0..out.label.len() - 4].clone() }
+    out.address = text
+    out
+}
+
+/// A folder name for an address, the same each time.
+fn id_of(a: Address) -> str {
+    let last = std.text.lower(a.label.split("/")[a.label.split("/").len() - 1])
+    let name = ""
+    for b in std.bytes.of_str(last) { if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' { name.push(std.text.from_utf8_lossy([b])) } }
+    "$name-${std.hash.fnv1a32(std.bytes.of_str("${a.address}${a.folder}"))}"
+}
+
+// ---- What is there
+
+fn sources() -> Vec<Source> needs { std.sys.Fs } { std.json.decode<Vec<Source>>(std.sys.Fs.read_text("sources.json") ?? "") ?? [] }
+
+/// For whoever looks: with a folder that is gone.
+fn shown_sources() -> Vec<Source> needs { std.sys.Fs } {
+    let out = sources()
+    for s in mut out { if !is_dir(s.folder) { s.problem = "Its folder is gone: ${s.folder}" } }
+    out
+}
+
+fn source_of(plugin: str) -> Option<Source> needs { std.sys.Fs } {
+    for s in shown_sources() { if s.plugins.contains(plugin) { return .Some(s.clone()) } }
+    .None
+}
+
+fn source_with(id: str) -> Source needs { std.sys.Fs } fails { host.Refused } {
+    for s in sources() { if s.id == id { return s.clone() } }
+    fail no("There is no source $id.")
+}
+
+/// Changes the list, one at a time. Without `with` the source goes.
+fn keep(id: str, with: Option<Source>) needs { std.sys.Fs } fails { host.Refused } {
+    let out: Vec<Source> = []
+    let there = false
+    for s in sources() {
+        if s.id != id { out.push(s.clone()) } else if with is .Some(new) {
+            there = true
+            out.push(new.clone())
+        }
+    }
+    if !there { if with is .Some(new) { out.push(new.clone()) } }
+    host.save("sources", out)?
+}
+
+/// Also through a link.
+fn is_dir(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(std.path.resolve(path) ?? path)).ok().map({ move s => s.kind is std.sys.FileKind.Dir }) ?? false }
+
+fn is_plugin(folder: str) -> bool needs { std.sys.Fs } { is_dir("$folder/page") || is_dir("$folder/server") }
+
+/// A plugin's folder in that of its source. An empty path is the source itself.
+fn below(folder: str, path: str) -> str { if path.is_empty() { folder.clone() } else { "$folder/$path" } }
+
+/// The folders of the plugins below one, by their path in it.
+fn found_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    if is_plugin(folder) { return [""] }
+    let out: Vec<str> = []
+    for dir in ["", "plugins/", "packages/"] {
+        let all = std.sys.Fs.list("$folder/$dir") ?? []
+        all.sort_by({ a, b => a.name.cmp(b.name) })
+        for f in all { if !f.name.starts_with(".") && is_plugin("$folder/$dir${f.name}") && (std.sys.Fs.exists("$folder/$dir${f.name}/plugin.json") ?? false) { out.push("$dir${f.name}") } }
+    }
+    out
+}
+
+/// Reads what the plugins of a folder say of themselves, and why one can't be installed. `mine` are the names that this source has already.
+fn offered(folder: str, mine: Vec<str>) -> Vec<Offered> needs { host.Reach } fails { host.Refused } {
+    let known = host.plugins()?
+    let out: Vec<Offered> = []
+    let paths = found_in(folder)
+    for path in paths {
+        let dir = below(folder, path)
+        let m = std.json.decode<Manifest>(std.sys.Fs.read_text("$dir/plugin.json") ?? "") ?? Manifest {}
+        let name = if m.name.is_empty() { std.path.file_name(dir) ?? "" } else { m.name.clone() }
+        let o = Offered { name: name.clone(), title: if m.title.is_empty() { roam.title_of(name) } else { m.title.clone() }, about: m.about.clone(), version: m.version.clone(), page: is_dir("$dir/page"), server: is_dir("$dir/server"), readme: readme_in(dir), folder: path.clone() }
+        o.libraries = std.num.parse_u64((std.sys.Fs.read_text("$dir/roam") ?? "").trim()) ?? roam.VERSION
+        for n in m.needs {
+            let state = "missing"
+            for p in known { if p.name == n { state = if p.state == "off" { "off" } else { "on" } } }
+            o.needs.push(Need { name: n.clone(), state: state.clone() })
+        }
+        out.push(o)
+    }
+    let names: Vec<str> = []
+    for o in out { names.push(o.name.clone()) }
+    for o in mut out {
+        // One that comes along is as good as there.
+        for n in mut o.needs { if n.state == "missing" && names.contains(n.name) { n.state = "on" } }
+        let twice: u64 = 0
+        for n in names { if n == o.name { twice += 1 } }
+        if !host.is_plugin_name(o.name) || twice > 1 { o.problem = "Its `plugin.json` has to say a name of its own, as \"ann.clock\"." }
+        for p in known { if p.name == o.name && !mine.contains(o.name) { o.problem = if p.built_in { "Roam has a plugin named ${o.name} itself." } else { "You have a plugin named ${o.name} already." } } }
+        for n in o.needs.clone() { if n.state == "missing" { o.problem = "It needs the plugin ${n.name}, which isn't here." } }
+        if o.libraries > roam.VERSION { o.problem = "It was made for a newer Roam." }
+    }
+    out
+}
+
+// ---- Installing
+
+fn staged(ticket: str) -> str fails { host.Refused } {
+    if ticket.is_empty() || ticket.len() > 20 { fail no("There is nothing to install.") }
+    for b in std.bytes.of_str(ticket) { if b < '0' || b > '9' { fail no("There is nothing to install.") } }
+    "staged/$ticket"
+}
+
+fn drop_staged(ticket: str) needs { std.sys.Fs } {
+    let dir = staged(ticket) ?? return
+    for path in [dir.clone(), "$dir.json"] { if std.sys.Fs.exists(path) ?? false { if is_dir(path) { std.sys.Fs.remove_tree(path) ?? () } else { std.sys.Fs.remove(path) ?? () } } }
+}
+
+/// The commit that a source follows, out of what was fetched.
+fn followed(dir: str, ref: str) -> str needs { std.sys.Process } fails { host.Refused } {
+    let names: Vec<str> = if ref.is_empty() { ["origin/HEAD"].to_vec() } else { ["origin/$ref", "refs/tags/$ref", ref.clone()].to_vec() }
+    for one in names {
+        let found = git(dir, ["rev-parse", "--verify", "-q", "--end-of-options", "$one^{commit}"]) ?? ""
+        if !found.is_empty() { return found }
+    }
+    fail no("There is no branch, tag or commit $ref in it.")
+}
+
+/// Fetches a source and reads what is in it. Nothing of it runs.
+fn look_up(typed: str) -> Preview needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let a = address(typed, std.sys.Env.var("HOME") ?? "")?
+    for s in sources() { if s.id == id_of(a) { fail no("Its plugins are here already: ${std.text.join(s.plugins, ", ")}.") } }
+    std.sys.Fs.make_dir_all("staged") catch { e => fail io(e) }
+    // What nobody answered for a day.
+    for f in std.sys.Fs.list("staged") ?? [] { if now() - (std.num.parse_i64(f.name) ?? now()) > 86_400_000 { drop_staged(f.name) } }
+    let ticket = "${now()}"
+    let out = Preview { ticket: ticket.clone(), label: a.label.clone(), address: a.address.clone(), ref: a.ref.clone(), folder: a.folder.clone() }
+    if a.folder.is_empty() {
+        let dir = staged(ticket)?
+        try {
+            let _ = git(".", ["clone", "-q", "--no-checkout", "--", a.address.clone(), dir.clone()])?
+            out.commit = followed(dir, a.ref)?
+            let _ = git(dir, ["checkout", "-q", "--detach", out.commit.clone()])?
+            let last = git(dir, ["log", "-1", "--format=%ct %an"])?
+            out.at = (std.num.parse_i64(last.split(" ")[0]) ?? 0) * 1000
+            out.author = last[last.split(" ")[0].len()..last.len()].trim().clone()
+            out.plugins = offered(dir, [])?
+        } catch { host.Refused { message } => {
+            drop_staged(ticket)
+            fail no("${a.label} can't be fetched: $message")
+        } }
+        // One plugin at the top without a name has that of the repository.
+        if out.plugins.len() == 1 && out.plugins[0].name == ticket { out.plugins[0].problem = "Its `plugin.json` has to say a name, as \"ann.clock\"." }
+    } else {
+        if !is_dir(a.folder) { fail no("There is no folder ${a.folder}.") }
+        out.plugins = offered(a.folder, [])?
+    }
+    if out.plugins.is_empty() {
+        drop_staged(ticket)
+        fail no("There is no plugin in ${a.label}. One is a folder with `page`, `server` or both, and a `plugin.json`.")
+    }
+    std.sys.Fs.write_atomic("staged/$ticket.json", std.bytes.of_str(std.json.encode(out))) catch { e => fail io(e) }
+    out
+}
+
+/// In an order in which each comes after those it needs.
+fn in_order(all: [Offered]) -> Vec<str> {
+    let out: Vec<str> = []
+    for _round in all { for o in all {
+        let ready = !out.contains(o.name)
+        for n in o.needs { for other in all { if other.name == n.name && !out.contains(n.name) { ready = false } } }
+        if ready { out.push(o.name.clone()) }
+    } }
+    // Those that need each other.
+    for o in all { if !out.contains(o.name) { out.push(o.name.clone()) } }
+    out
+}
+
+/// Turns on what they need, and applies them one after the other.
+fn apply_all(c: host.Call, all: [Offered]) needs { host.Reach } fails { host.Refused } {
+    let off: Vec<str> = []
+    for o in all { for n in o.needs { if n.state == "off" && !off.contains(n.name) { off.push(n.name.clone()) } } }
+    if !off.is_empty() { let _ = act(c, "on", off, "", true)? }
+    for name in in_order(all) { let _ = act(c, "apply", [name.clone()], "", false) catch { host.Refused { message } => fail no("$name: $message") } }
+}
+
+fn unlink_all(c: host.Call, names: [str]) needs { host.Reach } { for name in names { let _ = act(c, "unlink", [name.clone()], "", false) ?? "" } }
+
+/// Builds what the owner said yes to. When one of its plugins doesn't work, none of them stays.
+fn install(c: host.Call, ticket: str) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let dir = staged(ticket)?
+    let p = std.json.decode<Preview>(std.sys.Fs.read_text("$dir.json") ?? "") ?? fail no("That was looked up too long ago. Look it up again.")
+    for o in p.plugins { if !o.problem.is_empty() { fail no("${o.title} can't be installed. ${o.problem}") } }
+    let id = id_of(Address { address: p.address.clone(), folder: p.folder.clone(), label: p.label.clone() })
+    let folder = p.folder.clone()
+    if folder.is_empty() {
+        std.sys.Fs.make_dir_all("sources") catch { e => fail io(e) }
+        if is_dir("sources/$id") { std.sys.Fs.remove_tree("sources/$id") catch { e => fail io(e) } }
+        std.sys.Fs.rename(dir, "sources/$id") catch { e => fail io(e) }
+        folder = std.path.resolve("sources/$id") catch { _ => fail no("sources/$id is gone") }
+    }
+    let names: Vec<str> = []
+    try {
+        for o in p.plugins {
+            let _ = act(c, "link", [o.name.clone()], below(folder, o.folder), false)?
+            names.push(o.name.clone())
+        }
+        apply_all(c, p.plugins)?
+        keep(id, .Some(Source { id: id.clone(), label: p.label.clone(), address: p.address.clone(), ref: p.ref.clone(), commit: p.commit.clone(), folder, plugins: names.clone(), checked: now() }))?
+    } catch { host.Refused { message } => {
+        unlink_all(c, names)
+        if p.folder.is_empty() { std.sys.Fs.remove_tree("sources/$id") ?? () }
+        drop_staged(ticket)
+        fail no("Nothing was installed, because it doesn't work here. $message")
+    } }
+    drop_staged(ticket)
+    "${std.text.join(in_order(p.plugins), ", ")} ${if names.len() == 1 { "is" } else { "are" }} live"
+}
+
+fn remove(c: host.Call, id: str) -> str needs { host.Reach } fails { host.Refused } {
+    let s = source_with(id)?
+    for p in host.plugins()? { if s.plugins.contains(p.name) { for other in p.needed_by { if !s.plugins.contains(other) { fail no("$other can't work without ${p.name}. Turn it off or take it away first.") } } } }
+    unlink_all(c, s.plugins)
+    if !s.address.is_empty() { std.sys.Fs.remove_tree("sources/$id") ?? () }
+    keep(id, .None)?
+    "${std.text.join(s.plugins, ", ")} ${if s.plugins.len() == 1 { "is" } else { "are" }} gone. What ${if s.plugins.len() == 1 { "it" } else { "they" }} kept stays"
+}
+
+// ---- Updates
+
+/// Whether a source names one commit, which never has anything newer.
+fn is_pinned(ref: str) -> bool {
+    if ref.len() != 40 && ref.len() != 64 { return false }
+    for b in std.bytes.of_str(ref) { if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false } }
+    true
+}
+
+/// The commit that a source has now, from what `git ls-remote` prints. A tag with a text of its own has the commit in a second line.
+fn remote_commit(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let two = std.text.split_whitespace(line)
+        if two.len() == 2 && (out.is_empty() || two[1].ends_with("^{}")) { out = two[0].clone() }
+    }
+    out
+}
+
+/// Asks each source what it has now.
+fn check() -> Vec<Source> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    for s in sources() {
+        if s.address.is_empty() || is_pinned(s.ref) { continue }
+        let one = s.clone()
+        one.problem = ""
+        let words: Vec<str> = ["ls-remote", "--", s.address.clone(), if s.ref.is_empty() { "HEAD" } else { s.ref.clone() }]
+        if !s.ref.is_empty() { words.push("${s.ref}^{}") }
+        match (try git(".", words)) {
+            .Ok(text) => {
+                let found = remote_commit(text)
+                one.newer = if found == s.commit { "" } else { found.clone() }
+                if found.is_empty() { one.problem = "There is no ${if s.ref.is_empty() { "main branch" } else { s.ref.clone() }} in it any more." }
+            }
+            .Err(host.Refused { message }) => one.problem = "It can't be reached: $message"
+        }
+        one.checked = now()
+        // It can have been taken away or updated meanwhile.
+        if (try source_with(s.id)) is .Ok(still) { if still.commit == s.commit { keep(s.id, .Some(one))? } }
+    }
+    let set = settings()
+    set.checked = now()
+    host.save("settings", set)?
+    shown_sources()
+}
+
+const MOST_DIFF: u64 = 60_000
+
+/// Fetches what is new, and says what it is. Nothing of it is in use yet.
+fn look_at_update(id: str) -> Update needs { std.sys.Fs, std.sys.Process } fails { host.Refused } {
+    let s = source_with(id)?
+    if s.address.is_empty() { fail no("A folder has no updates. What changed in it is applied as with any plugin of your own.") }
+    let _ = git(s.folder, ["fetch", "-q", "--tags", "--force", "origin"])?
+    let to = followed(s.folder, s.ref)?
+    let out = Update { id: id.clone(), label: s.label.clone(), commit: to.clone() }
+    if to == s.commit { return out }
+    for line in git(s.folder, ["log", "-20", "--format=%s", "${s.commit}..$to"])?.lines() { out.news.push(line.clone()) }
+    for line in git(s.folder, ["diff", "--name-only", s.commit.clone(), to.clone()])?.lines() { out.files.push(line.clone()) }
+    let diff = git(s.folder, ["diff", "--no-color", "--no-ext-diff", s.commit.clone(), to.clone()])?
+    out.diff = if diff.len() > MOST_DIFF { "${diff[0..diff.floor_char_boundary(MOST_DIFF)]}\n…" } else { diff }
+    for line in git(s.folder, ["diff", "--name-only", "HEAD"])?.lines() { out.edited.push(line.clone()) }
+    out
+}
+
+/// Puts what was fetched live. When a plugin doesn't work with it, all of them go back to what they were.
+fn update(c: host.Call, id: str, seen: str) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let u = look_at_update(id)?
+    let s = source_with(id)?
+    if u.commit == s.commit { return "${s.label} has nothing newer" }
+    // Something else can have come since the owner said yes.
+    if u.commit != seen { fail no("${s.label} has changed again since you saw what is new. Look at the update once more.") }
+    if !u.edited.is_empty() { let _ = git(s.folder, ["-c", "user.name=Roam", "-c", "user.email=roam@localhost", "stash", "push", "-q", "-m", "Before the update to ${u.commit}"])? }
+    let _ = git(s.folder, ["checkout", "-q", "--force", "--detach", u.commit.clone()])?
+    let new = s.clone()
+    let added: Vec<str> = []
+    try {
+        let all = offered(s.folder, s.plugins)?
+        if all.is_empty() { fail no("There is no plugin in it any more.") }
+        for o in all { if !o.problem.is_empty() { fail no("${o.title}: ${o.problem}") } }
+        new.plugins = []
+        for o in all {
+            new.plugins.push(o.name.clone())
+            if s.plugins.contains(o.name) { continue }
+            let _ = act(c, "link", [o.name.clone()], below(s.folder, o.folder), false)?
+            added.push(o.name.clone())
+        }
+        apply_all(c, all)?
+    } catch { host.Refused { message } => {
+        unlink_all(c, added)
+        let _ = git(s.folder, ["checkout", "-q", "--force", "--detach", s.commit.clone()]) ?? ""
+        // Those that were live with the new code already.
+        for p in host.plugins() ?? [] { if s.plugins.contains(p.name) && p.changed { let _ = act(c, "apply", [p.name.clone()], "", false) ?? "" } }
+        fail no("It stays as it was, because what is new doesn't work here. $message")
+    } }
+    for name in s.plugins { if !new.plugins.contains(name) { unlink_all(c, [name.clone()]) } }
+    new.commit = u.commit.clone()
+    new.newer = ""
+    new.problem = ""
+    keep(id, .Some(new.clone()))?
+    "${s.label} is up to date, and ${std.text.join(new.plugins, ", ")} ${if new.plugins.len() == 1 { "is" } else { "are" }} live${if u.edited.is_empty() { "" } else { ". What was changed here is put aside in ${s.folder}, where `git stash pop` brings it back" }}"
+}
+
+// ---- For agents, which ask the owner first
+
+const WROTE: str = "They wrote a message instead of an answer. It comes next. Nothing was changed."
+
+fn ask_owner(question: str, about: str, yes: str, ticket: str) -> str needs { std.sys.Clock } {
+    host.wait(roam.Wait { text: "for a yes of the owner", until: now() + host.WEEK_MS, person: true, state: roam.json(ticket), ask: .Some(roam.Question { question: question.clone(), about: about.clone(), at: "roam", least: "admin", to: [OWNER.clone()], decline: true, answers: [roam.Reply { label: yes.clone(), value: std.json.Value.Bool { value: true } }] }) })
+}
+
+/// What the owner reads of a plugin before it is there.
+fn told(o: Offered) -> str {
+    let out = "${o.title}${if o.version.is_empty() { "" } else { " ${o.version}" }}: ${if o.about.is_empty() { "it doesn't say what it is for." } else { o.about.clone() }}"
+    let on: Vec<str> = []
+    for n in o.needs { if n.state == "off" { on.push(n.name.clone()) } }
+    if !on.is_empty() { out.push(" It turns on ${std.text.join(on, ", ")}.") }
+    out
+}
+
+fn risk(all: [Offered]) -> str {
+    for o in all { if o.server { return "It runs on this computer as you, so it can read, change and send whatever you can." } }
+    "It only draws in the browser. It can't reach files, but it can do in Roam what you can."
+}
+
+fn ask_install(c: host.Call) -> str needs { host.Reach, std.sys.Env, std.sys.Process } fails { host.Refused } {
+    let ticket = std.json.decode<str>(c.state) ?? ""
+    if c.wake == "signal" {
+        if c.value == "null" {
+            drop_staged(ticket)
+            return std.json.encode("They said no.")
+        }
+        return std.json.encode(install(c, ticket)?)
+    }
+    if !c.wake.is_empty() {
+        drop_staged(ticket)
+        return std.json.encode(if c.wake == "time" { "Nobody answered within a week." } else { WROTE })
+    }
+    let p = look_up(args<From>(c.input)?.source)?
+    let lines: Vec<str> = []
+    for o in p.plugins {
+        if !o.problem.is_empty() {
+            drop_staged(p.ticket)
+            fail no("${o.title} can't be installed. ${o.problem}")
+        }
+        lines.push(told(o))
+    }
+    lines.push(risk(p.plugins))
+    ask_owner("Install ${if p.plugins.len() == 1 { p.plugins[0].title.clone() } else { "${p.plugins.len()} plugins" }} from ${p.label}?", std.text.join(lines, "\n"), "Install", p.ticket)
+}
+
+fn ask_update(c: host.Call) -> str needs { host.Reach, std.sys.Process } fails { host.Refused } {
+    let id = args<Named>(c.input)?.name.clone()
+    if c.wake == "signal" { return std.json.encode(if c.value == "null" { "They said no." } else { update(c, id, std.json.decode<str>(c.state) ?? "")? }) }
+    if !c.wake.is_empty() { return std.json.encode(if c.wake == "time" { "Nobody answered within a week." } else { WROTE }) }
+    let u = look_at_update(id)?
+    if u.news.is_empty() && u.files.is_empty() { return std.json.encode("${u.label} has nothing newer.") }
+    let some = u.news.slice(0, std.num.min(u.news.len(), 5))
+    ask_owner("Update ${std.text.join(source_with(id)?.plugins, ", ")} from ${u.label}?", "${std.text.join(some, "\n")}${if u.news.len() > 5 { "\nand more" } else { "" }}\n${u.files.len()} files change.${if u.edited.is_empty() { "" } else { " What you changed there yourself is put aside." }}", "Update", u.commit)
+}
+
+test "an address is one that Git can use, and never has a password" {
+    let said: Vec<str> = []
+    for one in ["github.com/ann/clock", "git:github.com/ann/clock", "https://github.com/ann/clock.git#v1.2", "git@github.com:ann/clock.git", "~/work/clock/", "npm:clock", "https://ann:secret@github.com/ann/clock", "ext::sh -c id", "http://a.b/c", "https://a.b/c#--upload-pack=x", "clock"] {
+        said.push(match (try address(one, "/h")) { .Ok(a) => "${a.address}${a.folder} ${a.ref} ${a.label}", .Err(host.Refused { message }) => message[0..std.num.min(message.len(), 13)].clone() })
+    }
+    assert said[0] == "https://github.com/ann/clock  github.com/ann/clock" && said[1] == said[0] && said[2] == "https://github.com/ann/clock.git v1.2 github.com/ann/clock"
+    assert said[3] == "git@github.com:ann/clock.git  github.com/ann/clock" && said[4] == "/h/work/clock  /h/work/clock"
+    assert said[5] == "Plugins never" && said[6] == "Leave the nam" && said[7].starts_with("That is no ad") && said[8].starts_with("Give the addr") && said[9].starts_with("After # comes") && said[10].starts_with("Give the addr")
+}
+
+test "what a source has now, and which comes first" {
+    assert remote_commit("aa\trefs/tags/v1\nbb\trefs/tags/v1^{}") == "bb" && remote_commit("cc\tHEAD") == "cc" && remote_commit("").is_empty()
+    assert is_pinned("0123456789abcdef0123456789abcdef01234567") && !is_pinned("main")
+    let all = [Offered { name: "b", title: "", needs: [Need { name: "a", state: "on" }] }, Offered { name: "a", title: "" }]
+    assert in_order(all) == ["a", "b"]
+}

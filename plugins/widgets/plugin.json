@@ -1,0 +1,5 @@
+{
+  "title": "Widgets",
+  "about": "Small pages that an agent makes for you: a chart, a form, a checklist, a game or a tool.",
+  "needs": ["things"]
+}

@@ -1,0 +1,7 @@
+{
+  "title": "Sidebar",
+  "about": "The list of chats, below their projects.",
+  "needs": [
+    "chats"
+  ]
+}

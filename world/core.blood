@@ -15,6 +15,14 @@ fn where_of(by: roam.Who) -> Vec<host.At> needs { World } fails { No } {
     })?
 }
 
+/// What holds in a place for everyone there, and not only what someone can see.
+fn all_held(at: str) -> Vec<roam.Thing> needs { World } fails { No } { look({ t => held_for(t, host.OneThing { by: roam.Who { kind: "roam" }, thing: at.clone() }) ?? [] })? }
+
+fn switches_at(root: str, at: str) -> Vec<host.Switches> needs { World, std.sys.Fs } fails { No } { host.switches_in(root, all_held(at)?) }
+
+/// What new chats in a place start with, as far as somebody said.
+pub fn defaults_at(root: str, at: str) -> host.Defaults needs { World, std.sys.Fs } fails { No } { host.defaults_in(root, all_held(at)?) }
+
 /// Answers for one entry of `host.core()`. Plugins may ask all of it.
 fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } fails { No, host.Refused, std.sys.IoError } {
     match c.method {
@@ -22,6 +30,10 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
             let k = given<host.Check>(c)?
             let about = host.about_of("$root/run", k.plugin)
             let said = look({ t => try t.let_through(k.plugin, about, k.call) })?
+            // Also when it asks with a command and not with the tool.
+            if k.call.by.kind == "agent" && !about.hooks.contains(k.call.method) && !host.is_on(switches_at(root, k.call.from())?, roam.tool_name(k.plugin, k.call.method), k.plugin) {
+                return std.json.encode(host.No { code: "role", message: "${k.call.method} of ${k.plugin} is switched off for agents here." })
+            }
             std.json.encode(match said { .Ok(_) => host.No {}, .Err(e) => host.No { code: if e.code.is_empty() { "fit" } else { e.code.clone() }, message: e.message.clone() } })
         }
         "role" => {
@@ -129,7 +141,10 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
             host.adjust_in(root, a)?
             "null"
         }
-        "tool-sets" => std.json.encode(host.tool_sets_in(root, where_of(roam.Who { kind: "agent", id: given<str>(c)? })?)?)
+        "tool-sets" => {
+            let id = given<str>(c)?
+            std.json.encode(host.tool_sets_in(root, where_of(roam.Who { kind: "agent", id: id.clone() })?, switches_at(root, id)?)?)
+        }
         "say" => {
             let s = given<host.Say>(c)?
             let said = s.said.clone()
@@ -161,20 +176,16 @@ fn answer_core(root: str, c: host.Call) -> str needs { World, host.Reach, host.P
     }
 }
 
-/// `root` is the data folder.
-pub layer Core(root: str): host.Plugin needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
-    fn call(c: host.Call) -> str fails { host.Refused } {
-        try { answer_core(root, c)? } catch {
-            No { message, .. } => fail host.Refused { message }
-            host.Refused { message } => fail host.Refused { message }
-            std.sys.IoError { kind, path } => fail host.Refused { message: "$kind: $path" }
-        }
+/// Answers a plugin's call. `root` is the data folder.
+pub fn answer_plugin_call(root: str, c: host.Call) -> str needs { World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } fails { host.Refused } {
+    try { answer_core(root, c)? } catch {
+        No { message, .. } => fail host.Refused { message }
+        host.Refused { message } => fail host.Refused { message }
+        std.sys.IoError { kind, path } => fail host.Refused { message: "$kind: $path" }
     }
-
-    fn work() -> Option<i64> { .None }
 }
 
-/// Listens for plugins until `ended`. The server calls this inside `provide { world.Core(data) }`.
+/// Listens for plugins until `ended`. The server calls this inside a layer that answers them.
 pub fn serve_core(root: str, ended: () -> ()) needs { host.Plugin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let socket = "$root/run/roam.sock"
     if std.sys.Fs.exists(socket)? { std.sys.Fs.remove(socket)? }

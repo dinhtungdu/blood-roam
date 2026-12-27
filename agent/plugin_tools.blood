@@ -31,7 +31,7 @@ priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> 
     if got.ok { got.text.clone() } else { fail ToolFailed { message: got.text.clone() } }
 }
 
-/// The tools the agent has, Roam's own first. A plugin's are called PLUGIN__METHOD. A conversation that was given only some has no others.
+/// The tools the agent has, Roam's own first. A plugin's are called PLUGIN__METHOD. Those that are switched off in its place aren't there, and a conversation that was given only some has no others.
 /// Without `words` nobody is asked for the instructions.
 priv fn from_plugins(s: Settings, words: bool) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
     let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
@@ -55,6 +55,7 @@ priv fn from_plugins(s: Settings, words: bool) -> Added needs { std.sys.Clock, s
         if about.hooks.contains("before_shorten") { out.shorten.push(name.clone()) }
         if about.hooks.contains("after_tool") { out.after.push(name.clone()) }
     }
+    out.tools.retain { t => host.is_on(s.switches, t.name, t.plugin) }
     if s.kept.tools is .Some(given) { out.tools.retain { t => given.contains(t.name) || !t.plugin.is_empty() && given.contains(t.plugin) } }
     // One without any tool has no scripts either, so what it reads can only come out through its answer.
     if scripts_in(s).on && !out.tools.is_empty() {

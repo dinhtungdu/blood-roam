@@ -5,10 +5,27 @@ namespace models.page
 struct Picker { pub open: bool = false, pub find: str = "" }
 
 @derive(std.Json)
-struct Choice { pub conversation: str, pub model: str, pub level: str }
+struct Choice { pub conversation: str, pub model: str, pub level: str, pub at: str = "" }
 
 @derive(std.Json)
-struct Next { pub model: str = "", pub level: str = "" }
+struct Next { pub model: str = "", pub level: str = "", pub at: str = "" }
+
+/// Where a chat begins, as the message box says it.
+@derive(std.Json)
+struct Start { pub at: str = "roam" }
+
+/// What is set for a place, as `chats` answers it.
+@derive(std.Json)
+struct Starts { pub at: str, pub now: Next }
+
+/// The model that a chat in a place begins with: the one picked for it, or what is set for the place, or the one used last. `at` is the place when that has one of its own.
+fn next(a: roam.Asked) -> Next {
+    let at = (roam.from<Start>(a.given) ?? Start {}).at
+    let out = roam.data<Next>(a, "choice") ?? Next {}
+    for s in roam.data<Vec<Starts>>(a, "chats@2/starts") ?? [] { if s.at == at && !s.now.model.is_empty() { out = Next { at: at.clone(), ..s.now.clone() } } }
+    if roam.data<Next>(a, "picked") is .Some(p) { if p.at == at && !out.at.is_empty() { return p.clone() } }
+    out
+}
 
 /// The highest role someone has in all of Roam or a project, which is what lets them begin a chat.
 fn best(me: roam.Me) -> str {
@@ -18,13 +35,13 @@ fn best(me: roam.Me) -> str {
 }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "choice", "providers", "me"] }], commands: [roam.Command { name: "model", title: "Change model…", icon: roam.icons.NEUROLOGY, terms: ["Thinking"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "choice", "picked", "chats@2/starts", "providers", "me"] }], commands: [roam.Command { name: "model", title: "Change model…", icon: roam.icons.NEUROLOGY, terms: ["Thinking"] }] } }
     // Where a chat begins there is none yet. Then it is what the next one starts with.
-    let next = roam.data<Next>(a, "choice") ?? Next {}
+    let next = next(a)
     let s = roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "", model: next.model.clone(), level: next.level.clone(), role: best(roam.data<roam.Me>(a, "me") ?? return roam.Answer {}) }
     let all = roam.data<Vec<roam.Provider>>(a, "providers") ?? []
     let p = roam.from<Picker>(a.state) ?? Picker {}
-    if a.what == "happened" { return happened(a.happened, s, all, p) }
+    if a.what == "happened" { return happened(a.happened, s, all, p, next.at) }
     if s.model.is_empty() { return roam.Answer {} }
     let name = if found(all, s.model) is .Some(m) { m.name.clone() } else { s.model.clone() }
     let level = if s.level == "off" { "" } else { " · ${s.level}" }
@@ -37,25 +54,25 @@ fn found(all: [roam.Provider], full: str) -> Option<roam.Model> {
     .None
 }
 
-fn happened(h: roam.Happened, s: roam.Session, all: [roam.Provider], p: Picker) -> roam.Answer {
+fn happened(h: roam.Happened, s: roam.Session, all: [roam.Provider], p: Picker, at: str) -> roam.Answer {
     if h.name == "open" {
         let out = roam.state(Picker { open: true })
         out.calls = [roam.Call { to: "roam/providers" }]
         return out
     }
     if h.name == "find" { return roam.state(Picker { open: true, find: h.value.clone() }) }
-    if h.name == "level" { return choose(s.conversation, s.model, h.value) }
+    if h.name == "level" { return choose(s.conversation, s.model, h.value, at) }
     if h.name == "pick" {
         let levels = if found(all, h.value) is .Some(m) { m.levels.clone() } else { [] }
         // The level stays when the new model has it too.
         let level = if levels.contains(s.level) { s.level.clone() } else if levels.contains("low") { "low" } else { levels.get_cloned(0) ?? "off" }
-        return choose(s.conversation, h.value, level)
+        return choose(s.conversation, h.value, level, at)
     }
     roam.state(Picker {})
 }
 
-fn choose(conversation: str, model: str, level: str) -> roam.Answer {
-    roam.Answer { calls: [roam.Call { to: "roam/choose", args: roam.json(Choice { conversation: conversation.clone(), model: model.clone(), level: level.clone() }) }] }
+fn choose(conversation: str, model: str, level: str, at: str) -> roam.Answer {
+    roam.Answer { calls: [roam.Call { to: "roam/choose", args: roam.json(Choice { conversation: conversation.clone(), model: model.clone(), level: level.clone(), at: if conversation.is_empty() { at.clone() } else { "" } }) }] }
 }
 
 /// 5 instead of 5.0.

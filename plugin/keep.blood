@@ -42,14 +42,14 @@ priv fn start(root: str, w: Wanted, now: i64) -> Running needs { std.sys.Fs, std
     Running { name: w.name.clone(), version: w.version.clone(), child: std.sys.spawn_io(cmd, how)?, started: now, up: false, ending: 0 }
 }
 
-/// Every server side in use: the person's own, and the built-in ones they didn't replace.
+/// Every server side in use: the person's own, and the built-in ones they didn't replace or turn off.
 pub fn wanted(root: str, home: str) -> Vec<Wanted> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<Wanted> = []
     let own: std.Map<str, bool> = std.Map.new()
     if std.sys.Fs.exists("$root/builds")? {
         for d in std.sys.Fs.list("$root/builds")? {
             let version = std.sys.Fs.read_text("$root/builds/${d.name}/live") ?? ""
-            if version.is_empty() { continue }
+            if version.is_empty() || is_off(root, d.name) { continue }
             own.insert(d.name.clone(), true)
             let program = "$root/builds/${d.name}/$version.server"
             if std.sys.Fs.exists(program)? { out.push(Wanted { name: d.name.clone(), version, program }) }
@@ -58,7 +58,7 @@ pub fn wanted(root: str, home: str) -> Vec<Wanted> needs { std.sys.Fs } fails { 
     if std.sys.Fs.exists("$home/bin/side")? {
         for f in std.sys.Fs.list("$home/bin/side")? {
             // Next to each program is what it says of itself, `NAME.about`.
-            if f.name.ends_with(".about") || !is_name(f.name) || own.contains(f.name) { continue }
+            if f.name.ends_with(".about") || !is_name(f.name) || own.contains(f.name) || is_off(root, f.name) { continue }
             let program = "$home/bin/side/${f.name}"
             out.push(Wanted { name: f.name.clone(), version: "b${std.sys.Fs.stat(program)?.modified.ns}", program })
         }

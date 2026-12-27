@@ -1,0 +1,7 @@
+{
+  "title": "Frame",
+  "about": "The page around everything: the bar, the menus and the look.",
+  "needs": [
+    "things"
+  ]
+}

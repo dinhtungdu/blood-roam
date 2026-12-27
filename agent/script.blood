@@ -7,11 +7,14 @@
 /// waits for waits itself, its program and the agent end, and it starts again when one of them can go on.
 namespace agent
 
-/// How scripts are in the place of a conversation. The switch for them belongs here: a kind with `sets`, `one` and `seed`, as Pi has it. Without scripts an agent has
-/// only its direct tools.
-struct Scripts { on: bool = true, most_tokens: u64 = codemode.MOST_TOKENS }
+/// How scripts are in the place of a conversation. They have a switch as any tool has, and without them an agent has only its direct tools.
+struct Scripts { on: bool, most_tokens: u64 }
 
-priv fn scripts_in(_s: Settings) -> Scripts { Scripts {} }
+priv fn scripts_in(s: Settings) -> Scripts {
+    let out = Scripts { on: host.is_on(s.switches, codemode.NAME, ""), most_tokens: codemode.MOST_TOKENS }
+    for w in s.switches { if w.most_tokens > 0 { out.most_tokens = w.most_tokens } }
+    out
+}
 
 /// The longest output that a script can ask for.
 const MOST_ASKED: u64 = 200_000

@@ -7,38 +7,12 @@ plugin edit NAME   copy a built-in plugin, to change it
 plugin apply NAME  build it and put it live
 plugin undo NAME   stop using your version
 plugin update NAME build it with today's libraries, when it was made for older ones
+plugin list        every plugin, how it is doing and what it is for
+plugin changes NAME   what apply would change
+plugin off NAME... turn plugins off. What they kept stays
+plugin on NAME...  turn them on again
 plugin ask NAME METHOD [JSON]   ask its server side, as the owner or, in the shell of an agent, as that agent
 """
-
-/// Waits until the new server side is up, and stayed up for a moment. Answers why it didn't, or nothing.
-fn starts(root: str, name: str, version: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
-    let since: i64 = 0
-    let tries: i64 = 0
-    // The old program may take 5 seconds to finish its calls.
-    while tries < 400 {
-        let why = std.sys.Fs.read_text("$root/builds/$name/problem") ?? ""
-        if !why.is_empty() { fail Refused { message: "it built, but its server side stopped right after it started. A version before it is back if there was one: $why" } }
-        if since == 0 && (std.sys.Fs.read_text("$root/run/$name.up") ?? "") == version { since = tries }
-        if since > 0 && tries - since > 20 { return }
-        std.sys.Clock.sleep(std.time.millis(25))
-        tries += 1
-    }
-    fail Refused { message: "it built, but its server side did not start within 10 seconds. Roam's server starts it, so look whether that runs" }
-}
-
-/// An open page tries the new code at once. This waits for what it says: how the parts look, or what broke.
-fn on_page(builds: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
-    let tries: u64 = 0
-    while tries < 30 {
-        std.sys.Clock.sleep(std.time.millis(100))
-        let why = std.sys.Fs.read_text("$builds/problem") ?? ""
-        if !why.is_empty() { fail Refused { message: "it built, but it broke on the open page, so the version before it is back: $why" } }
-        let drawn = std.sys.Fs.read_text("$builds/drawn") ?? ""
-        if !drawn.is_empty() { return ". The open page draws its parts like this:\n${drawn.trim()}" }
-        tries += 1
-    }
-    ". No page is open, so nobody has seen it yet"
-}
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
@@ -61,6 +35,8 @@ pub fn main() -> u8 {
         if args.len() == 3 && args[0] == "contract" {
             let about = if args[2] == "roam" { host.core() } else { std.json.decode<roam.About>(std.sys.Fs.read_text(args[2]) ?? "") ?? roam.About {} }
             try {
+                // Whatever was made for an older version is built with the libraries of then.
+                if args[2] == "roam" { for v in 1..roam.VERSION { if !std.sys.Fs.exists("libraries/$v.tgz")? { fail Refused { message: "the libraries of version $v are missing. Keep them with: tools/keep_libraries.sh $v COMMIT, with the last commit that had that version" } } } }
                 check_contract(args[1], about)?
                 keep_contract(args[1], about)?
             } catch {
@@ -76,25 +52,18 @@ pub fn main() -> u8 {
             return 0
         }
         let done = try {
-            if args.len() != 2 { fail Refused { message: USAGE.trim() } }
-            let name = args[1].clone()
-            let now = std.sys.Clock.wall().ns / 1_000_000
-            match args[0] {
-                "new" => "made ${create(root, home, name)?}. It works as it is. Change it, then run: plugin apply $name"
-                "edit" => "your copy of $name is in ${edit(root, home, name)?}. Change it, then run: plugin apply $name"
-                "undo" => {
-                    undo(root, name)?
-                    "your $name is no longer in use. Its source is still in $root/plugins/$name"
-                }
-                "update" => update(root, name)?
-                "apply" => {
-                    apply(root, home, name, now)?
-                    if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, "$now")? }
-                    let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$root/builds/$name/$now.about") ?? "") ?? roam.About {}
-                    "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}${note_methods(name, about)}${note_older(root, name)}${note_page(root, name)}"
-                }
-                _ => fail Refused { message: USAGE.trim() }
+            if args.is_empty() { fail Refused { message: USAGE.trim() } }
+            let names = args[1..].to_vec()
+            if args[0] == "list" && names.is_empty() {
+                for p in known(root, home) { std.sys.Stdio.write_out("${p.name}  ${p.state}${if p.changed { ", changed since" } else { "" }}  ${p.about}\n")? }
+                return 0
             }
+            if args[0] == "changes" && names.len() == 1 {
+                std.sys.Stdio.write_out(changes(root, names[0])?.diff)?
+                return 0
+            }
+            if !WORDS.split(" ").contains(args[0]) || names.is_empty() { fail Refused { message: USAGE.trim() } }
+            act(root, home, host.PluginAct { what: args[0].clone(), names })?
         } catch {
             Refused { message } => {
                 std.sys.Stdio.eprintln(message)

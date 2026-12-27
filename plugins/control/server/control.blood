@@ -1,0 +1,264 @@
+/// The plugins of this Roam: which there are and how each is doing, on and off, a copy to change, and what others made, from Git or a folder.
+/// Roam's server does it, as the command `plugin` does. This is the way there for the owner's page and for the agent's tools, with the sources it keeps itself.
+///
+/// A plugin runs as the owner of this computer. So among people only the owner gets any of it, as in Pi. An agent that may change its own chat can run every command
+/// here anyway, so it gets the same tools. But code that someone else wrote is only built after the owner saw what it is and said yes.
+namespace control.server
+
+/// What the page and the agent get of all plugins. `doing` is what the page started and isn't done, and `last` how the one before ended.
+@derive(std.Json, roam.Shape)
+struct All {
+    pub plugins: Vec<host.PluginNow>
+    /// Where plugins of others come from.
+    pub sources: Vec<Source> = []
+    /// Whether Roam looks for updates of them once a day, and when it did last.
+    pub automatic: bool = true
+    pub checked: i64 = 0
+    pub doing: Vec<Doing> = []
+    pub last: Option<Last> = Option.None
+    /// The version of Roam's libraries that a new plugin is built with.
+    pub libraries: u64 = roam.VERSION
+}
+
+/// `what` is apply, install, update, remove or core, and `name` the plugin or the source.
+@derive(std.Json, roam.Shape)
+struct Doing { pub what: str, pub name: str }
+
+@derive(std.Json, roam.Shape)
+struct Last { pub what: str, pub name: str, pub ok: bool, pub text: str, pub at: i64 }
+
+@derive(std.Json, roam.Shape)
+struct One {
+    pub plugin: host.PluginNow
+    pub source: Option<Source> = Option.None
+    pub readme: str = ""
+    /// What applying it would put live. Empty for one that Roam came with.
+    pub changes: host.PluginChanges
+}
+
+@derive(std.Json, roam.Shape)
+struct Named { pub name: str }
+
+@derive(std.Json, roam.Shape)
+struct Switch {
+    pub names: Vec<str>
+    pub on: bool
+    /// Do it although others can't work without them, or they without others that are off. Those stay as they are.
+    pub leave: bool = false
+}
+
+/// What the page starts. It goes on when the page is closed.
+@derive(std.Json, roam.Shape)
+struct Begin { @roam.Shape(one_of: "apply,install,update,remove,core") pub what: str
+    /// The plugin, the source, or the ticket of what is installed.
+    pub name: str = ""
+    /// For an update, the commit that the owner saw.
+    pub commit: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct Settings { pub automatic: bool = true, pub checked: i64 = 0 }
+
+fn no(message: str) -> host.Refused { host.Refused { message: message.clone() } }
+
+fn io(e: std.sys.IoError) -> host.Refused { no("${e.kind}: ${e.path}") }
+
+fn args<T: std.Json>(text: str) -> T fails { host.Refused } { std.json.decode<T>(text) catch { std.json.Bad { .. } => fail no("that does not fit") } }
+
+fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+const OWNER: str = "1"
+
+/// Another person than the owner gets nothing here.
+fn need_owner(c: host.Call) fails { host.Refused } { if c.by.kind == "person" && c.by.id != OWNER { fail no("Only the owner of this computer can do that, because a plugin runs as them.") } }
+
+fn settings() -> Settings needs { std.sys.Fs } { std.json.decode<Settings>(std.sys.Fs.read_text("settings.json") ?? "") ?? Settings {} }
+
+fn all() -> All needs { host.Reach } fails { host.Refused } {
+    let s = settings()
+    let out = All { plugins: host.plugins()?, sources: shown_sources(), automatic: s.automatic, checked: s.checked, last: (try std.json.decode<Last>(std.sys.Fs.read_text("last.json") ?? "")).ok() }
+    for j in host.jobs() {
+        if j.phase != "waiting" && j.phase != "running" { continue }
+        let b = std.json.decode<Begin>(j.args.encode()) ?? continue
+        out.doing.push(Doing { what: b.what.clone(), name: b.name.clone() })
+    }
+    out
+}
+
+fn plugin_named(name: str) -> host.PluginNow needs { host.Reach } fails { host.Refused } {
+    for p in host.plugins()? { if p.name == name { return p.clone() } }
+    fail no("There is no plugin named $name.")
+}
+
+/// The file without its first heading, because the page has the name already.
+fn readme_in(folder: str) -> str needs { std.sys.Fs } {
+    let text = (std.sys.Fs.read_text("$folder/README.md") ?? "").trim().clone()
+    if !text.starts_with("# ") { return text }
+    let end = text.find("\n") ?? return ""
+    text[end..text.len()].trim().clone()
+}
+
+fn one(name: str) -> One needs { host.Reach } fails { host.Refused } {
+    let p = plugin_named(name)?
+    let readme = readme_in(p.folder)
+    One { source: source_of(name), readme, changes: if p.own { host.plugin_changes(name)? } else { host.PluginChanges { files: [] } }, plugin: p }
+}
+
+fn act(c: host.Call, what: str, names: Vec<str>, folder: str, leave: bool) -> str needs { host.Reach } fails { host.Refused } {
+    let said = host.change_plugins(c, host.PluginAct { what: what.clone(), names: names.clone(), folder: folder.clone(), leave })?
+    host.tell()
+    said
+}
+
+/// Does what the page started. The jobs and the tools of agents both come here.
+fn begun(c: host.Call, b: Begin) -> str needs { host.Reach, std.sys.Process, std.sys.Env } fails { host.Refused } {
+    match b.what {
+        "apply" => act(c, "apply", [b.name.clone()], "", false)?
+        "install" => install(c, b.name)?
+        "update" => update(c, b.name, b.commit)?
+        _ => remove(c, b.name)?
+    }
+}
+
+fn answer(c: host.Call) -> str needs { host.Reach, std.sys.Process, std.sys.Env } fails { host.Refused } {
+    if c.method == "tools" { return std.json.encode(tools_at(c, args<Where>(c.input)?.at)?) }
+    if c.method == "switch-tool" { return std.json.encode(switch_tool(c, args<ToSwitch>(c.input)?)?) }
+    if c.method == "set-output" { return std.json.encode(set_output(c, args<ToSet>(c.input)?)?) }
+    need_owner(c)?
+    match c.method {
+        "list" => std.json.encode(all()?)
+        "look" => std.json.encode(one(args<Named>(c.input)?.name)?)
+        "new" | "edit" | "apply" | "undo" => std.json.encode(act(c, c.method, [args<Named>(c.input)?.name.clone()], "", false)?)
+        "update-libraries" => {
+            let name = args<Named>(c.input)?.name.clone()
+            let _ = act(c, "update", [name.clone()], "", false)?
+            std.json.encode(act(c, "apply", [name], "", false)?)
+        }
+        "switch" => {
+            let d = args<Switch>(c.input)?
+            std.json.encode(act(c, if d.on { "on" } else { "off" }, d.names, "", d.leave)?)
+        }
+        "look-up" => std.json.encode(look_up(args<From>(c.input)?.source)?)
+        "forget" => {
+            drop_staged(args<Named>(c.input)?.name)
+            "null"
+        }
+        "install" => ask_install(c)?
+        "look-at-update" => std.json.encode(look_at_update(args<Named>(c.input)?.name)?)
+        "update-source" => ask_update(c)?
+        "remove" => std.json.encode(remove(c, args<Named>(c.input)?.name)?)
+        "check" => std.json.encode(check()?)
+        "automatic" => {
+            let s = settings()
+            s.automatic = args<bool>(c.input)?
+            host.save("settings", s)?
+            "null"
+        }
+        "begin" => {
+            let b = args<Begin>(c.input)?
+            std.json.encode(host.start(if b.what == "core" { "core" } else { "work" }, std.json.encode(b), "${b.what} ${b.name}")?)
+        }
+        "core" => std.json.encode(core_now()?)
+        "edit-core" | "undo-core" => std.json.encode(of_core(if c.method == "edit-core" { "edit" } else { "undo" })?)
+        "apply-core" => apply_core(c)?
+        _ => fail no("there is no ${c.method}")
+    }
+}
+
+/// Changes when a plugin comes, goes, starts, stops, is switched or has another source. The page can't hear of that by itself, as when a command did it.
+fn mark() -> str needs { std.sys.Fs } {
+    let out = ""
+    let paths: Vec<str> = ["../../run", "../../off", "../../plugins"]
+    for d in std.sys.Fs.list("../../builds") ?? [] { paths.push("../../builds/${d.name}") }
+    for d in std.sys.Fs.list("../../plugins") ?? [] { for part in ["page", "server"] {
+        let dir = "../../plugins/${d.name}/$part"
+        for f in std.sys.Fs.list(dir) ?? [] { paths.push("$dir/${f.name}") }
+    } }
+    for path in paths { if (try std.sys.Fs.stat(path)).ok() is .Some(s) { out.push("$path ${s.modified.ns}\n") } }
+    out
+}
+
+fn no_mark() -> std.sync.Mutex<str> { std.sync.Mutex.new("") }
+
+/// Several calls can run at once, and each gets a copy of the environment, because that can't be shared.
+layer Control(env: std.sys.EnvMap): host.Plugin needs { host.Reach, std.sys.Process } {
+    let seen: std.sync.Mutex<str> = no_mark()
+
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        try { provide { std.sys.Env.Fixed(env.clone()) } { answer(c)? } } catch { host.Refused { message } => fail no(message) }
+    }
+
+    /// Has pages ask again when something changed, and looks for updates once a day, which only reads what the sources have now.
+    fn work() -> Option<i64> {
+        let s = settings()
+        if s.automatic && now() - s.checked > 86_400_000 && !sources().is_empty() { let _ = check() ?? [] }
+        let new = mark()
+        let changed = seen.with { mut old =>
+            let other = old != new
+            old = new.clone()
+            other
+        }
+        if changed { host.tell() }
+        .Some(1_000)
+    }
+
+    fn run(j: host.Job) -> str fails { host.Refused } {
+        if j.name == "core" { return run_core(j)? }
+        let owner = host.Call { method: "", by: roam.Who { kind: "person", id: OWNER } }
+        try { provide { std.sys.Env.Fixed(env.clone()) } { begun(owner, args<Begin>(j.args)?)? } } catch { host.Refused { message } => fail no(message) }
+    }
+
+    fn finish(e: host.Ended) fails { host.Refused } {
+        let b = args<Begin>(e.args)?
+        let ok = e.why.is_empty()
+        let text = e.text.clone()
+        // Its own new code ends this program in the middle, and is live then.
+        if e.why == "cut off" && b.what == "apply" { if (try plugin_named(b.name)).ok() is .Some(p) { if p.uses_own && !p.changed {
+            ok = true
+            text = "${b.name} is live"
+        } } }
+        host.save("last", Last { what: b.what.clone(), name: if b.what == "install" { "" } else { b.name.clone() }, ok, text: text.clone(), at: now() })?
+        if e.name == "core" { tell_core(e.args, ok, text) }
+    }
+}
+
+const ON_PAGE: str = "agents have tools for it that answer once it is done"
+
+fn about() -> roam.About {
+    let text = roam.shape<str>()
+    let name = roam.shape<Named>()
+    // What changes plugins is for who can change this chat, as every command on this computer is.
+    let does = "editor"
+    roam.About { version: 1, tools: "Roam's plugins and its core: which there are, how each is doing and what it is for; make, change, apply and undo one, turn it off or on, install and update plugins of others. Also which tools agents have in a place.", how: "They do the same as the commands `plugin` and `roam`. To write a plugin, first read PLUGINS.md.", kinds: [
+        roam.Kind { name: "tools", title: "Tools of agents", icon: roam.icons.BUILD, sets: true, make: "nobody" }
+    ], jobs: [roam.Job { name: "work", most: 1 }, roam.Job { name: "core", safe: true, most: 1 }], methods: [
+        roam.Method { name: "list", answers: roam.shape<All>(), people: "viewer", agents: "viewer", safe: true, tool: "Every plugin with its state, what it is for, what it needs and what needs it, and the sources that plugins of others come from." }
+        roam.Method { name: "look", takes: name.clone(), answers: roam.shape<One>(), people: "viewer", agents: "viewer", safe: true, tool: "One plugin with its README, and what applying it would change." }
+        roam.Method { name: "new", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), tool: "Make a plugin of the person's own that works from the start. The answer says where its source is. It is there once you applied it." }
+        roam.Method { name: "edit", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Copy a plugin that Roam came with to the person's folder, to change it there. The answer says where. It counts once you applied it." }
+        roam.Method { name: "apply", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Build a plugin of the person's own and put it live. When it fails the version before it stays live, and the error says why. The answer has the tools it gives you." }
+        roam.Method { name: "undo", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Stop using the person's version of a plugin. One that Roam came with is back then. The source stays." }
+        roam.Method { name: "update-libraries", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Build a plugin that was made for an older Roam with today's libraries from now on, and put it live. Only when it needs something new from them." }
+        roam.Method { name: "switch", takes: roam.shape<Switch>(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Turn plugins off or on. What they kept stays. It is refused when others need them, and says which. Only when a person asked for it." }
+        roam.Method { name: "look-up", takes: roam.shape<From>(), answers: roam.shape<Preview>(), people: "viewer", people_only: "control__install does it, and asks the owner with what it found" }
+        roam.Method { name: "forget", takes: name.clone(), people: "viewer", people_only: "it is what closing the page's question does" }
+        roam.Method { name: "install", takes: roam.shape<From>(), answers: text.clone(), agents: does.clone(), tool: "Install the plugins of a Git repository or of a folder on this computer. The owner is asked first, with what they are and need, because a plugin runs as them. It waits until they answered. Never from npm." }
+        roam.Method { name: "look-at-update", takes: name.clone(), answers: roam.shape<Update>(), people: "viewer", people_only: "control__update_source does it, and asks the owner with what is new" }
+        roam.Method { name: "update-source", takes: name.clone(), answers: text.clone(), agents: does.clone(), tool: "Update the plugins of a source, by the `id` that control__list has for it, to what is there now. The owner is asked first, with what is new." }
+        roam.Method { name: "remove", takes: name.clone(), answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Take away a source of plugins, by its `id`, with its plugins and what was changed in their code here. What they kept stays, and so does a folder of the person. Only when a person asked for it." }
+        roam.Method { name: "check", answers: roam.shape<Vec<Source>>(), people: "viewer", agents: "viewer", safe: true, tool: "Look whether the sources of plugins have something newer. It changes nothing. `newer` of a source says so." }
+        roam.Method { name: "automatic", takes: roam.shape<bool>(), people: "viewer", people_only: "it is the owner's own choice whether Roam looks for updates by itself" }
+        roam.Method { name: "begin", takes: roam.shape<Begin>(), answers: text.clone(), people: "viewer", people_only: ON_PAGE }
+        roam.Method { name: "core", answers: roam.shape<CoreNow>(), people: "viewer", agents: "viewer", safe: true, tool: "Whether Roam's own code was copied to change it, whether that copy is live, and which of its files aren't yet." }
+        roam.Method { name: "edit-core", answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Copy Roam's own code, to change what no plugin can. The answer says where. It counts once you called apply_core." }
+        roam.Method { name: "apply-core", answers: text.clone(), agents: does.clone(), tool: "Build the copy of Roam's own code, try it, and put it live. It takes minutes, and Roam restarts. You go on after that. One that doesn't work changes nothing, and the error says why." }
+        roam.Method { name: "undo-core", answers: text.clone(), people: "viewer", agents: does.clone(), safe: true, tool: "Go back to Roam's core as it was shipped. The copy stays." }
+        roam.Method { name: "tools", takes: roam.shape<Where>(), answers: roam.shape<ToolsNow>(), people: "viewer", agents: "viewer", at: "input", safe: true, tool: "Every tool that agents can have, and whether it is on in a place." }
+        roam.Method { name: "switch-tool", takes: roam.shape<ToSwitch>(), answers: roam.shape<ToolsNow>(), people: "editor", agents: "admin", at: "input", safe: true, tool: "Switch a tool off or on for the agents in a place and below it, also for those that work now. Only when a person asked for it." }
+        roam.Method { name: "set-output", takes: roam.shape<ToSet>(), answers: roam.shape<ToolsNow>(), people: "editor", agents: "admin", at: "input", safe: true, tool: "Set how much a script answers at most in a place and below it, when the script itself says nothing." }
+    ] }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Control(std.sys.Env.snapshot()) } { host.serve()? } }? }
+}

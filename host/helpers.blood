@@ -179,16 +179,16 @@ pub struct ToolSet { pub name: str, pub tools: Vec<str> }
 
 const OWN_TOOLS: [str; 5] = ["read", "write", "edit", "bash", "wait"]
 
-/// What the agents of a session have, without the tools that only the main one gets. `places` are where they are, with their role in each.
-pub fn tool_sets_in(root: str, places: [At]) -> Vec<ToolSet> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// What the agents of a session have, without the tools that only the main one gets and those that are switched off. `places` are where they are, with their role in each.
+pub fn tool_sets_in(root: str, places: [At], off: [Switches]) -> Vec<ToolSet> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<ToolSet> = []
-    for name in OWN_TOOLS { out.push(ToolSet { name: name.clone(), tools: [name.clone()] }) }
+    for name in OWN_TOOLS { if is_on(off, name, "") { out.push(ToolSet { name: name.clone(), tools: [name.clone()] }) } }
     let sets: Vec<ToolSet> = []
     for f in std.sys.Fs.list("$root/run")? {
         if !f.name.ends_with(".sock") || f.name == "roam.sock" { continue }
         let name = f.name[0..f.name.len() - ".sock".len()].clone()
         let tools: Vec<str> = []
-        for m in about_of("$root/run", name).methods { if !m.main && may_use(m, places) { tools.push(roam.tool_name(name, m.name)) } }
+        for m in about_of("$root/run", name).methods { if !m.main && may_use(m, places) && is_on(off, roam.tool_name(name, m.name), name) { tools.push(roam.tool_name(name, m.name)) } }
         if !tools.is_empty() { sets.push(ToolSet { name, tools }) }
     }
     sets.sort_by({ a, b => a.name.cmp(b.name) })

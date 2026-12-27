@@ -3,16 +3,8 @@ namespace plugin
 
 pub struct Refused { message: str }
 
-/// Names become folders and parts of addresses: words of lowercase letters and digits, with dashes in them and dots between, as "notes" or "acme.reading-list".
-/// Someone who shares plugins begins them with a name of their own. A few names mean something else in an address.
-pub fn is_name(name: str) -> bool {
-    if name.is_empty() || name.len() > 40 || name == "roam" || name == "item" || name == "access" { return false }
-    for part in name.split(".") { for word in part.split("-") {
-        if word.is_empty() || word.byte(0) < 'a' { return false }
-        for b in std.bytes.of_str(word) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { return false } }
-    } }
-    true
-}
+/// Whether something can be a plugin's name.
+pub fn is_name(name: str) -> bool { host.is_plugin_name(name) }
 
 /// The same name in Blood's code, which has no dashes: "acme.reading-list" has the namespaces `acme.reading_list.page` and `acme.reading_list.server`.
 pub fn code_name(name: str) -> str { name.replace("-", "_") }

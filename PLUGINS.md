@@ -14,7 +14,12 @@ The built-in plugins are in `plugins/`, and their source is the best example of 
 | `plugin apply NAME` | builds it and puts it live, and shows the tools that your scripts have now, with what they take and answer. If that fails, the version before it stays and the output says why. It warns of what a person can do in it and you can't |
 | `plugin undo NAME` | stops using the person's version, so a built-in one with that name comes back |
 | `plugin update NAME` | has a plugin that was made for an older Roam built with today's libraries. Only when it needs something new from them |
+| `plugin list` | every plugin: how it is doing and what it is for |
+| `plugin changes NAME` | the lines that `plugin apply` would put live |
+| `plugin off NAME`, `plugin on NAME` | turns plugins off and on again. What they kept stays |
 | `plugin ask NAME METHOD JSON` | asks the running server side and prints the answer. From your shell it asks as you, with the role of this chat's agents, and from a person's as the owner. JSON can be left out |
+
+Your scripts have the same as `control__list`, `control__look`, `control__apply` and so on, with answers as data. `control__install` takes plugins of others from a Git repository or a folder, once the owner said yes.
 
 Before you say that it works, try it with its tools: do what the person would do, then read back what the page would show. `plugin ask` does the same for a method you have no tool for. That also goes for what
 should happen by itself after something in another plugin. Undo what you only did to try it.
@@ -51,11 +56,19 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 
 ## A plugin's folder
 
+    NAME/plugin.json   its title, what it is for in a sentence, and what it can't work without: {"title": "Costs", "about": "What was spent, and on what.", "needs": []}
+    NAME/README.md     what it does and how to use it, for people and for agents. The page of plugins shows it
     NAME/page/     draws parts of the page. It runs in the browser as WebAssembly and can't reach files or the network
     NAME/server/   keeps running on this computer. Leave it out when nothing needs it, and leave out `page` when it only adds tools
 
 Both use the library `roam`, and the server side also uses `host`. Read `roam/part.blood` for its functions and `roam/data.blood` for the data.
 Never copy a whole built-in plugin to change one part of it: `replaces` does that.
+
+`needs` in `plugin.json` names only plugins without which nothing of yours works, such as the one whose place all of it is drawn in. Turning one of them off then asks about yours too. What you only use when it is there doesn't belong in it.
+Any plugin can be off, so what you read of another can be missing.
+
+**To share a plugin**, put its folder in a Git repository, at the top or several in `plugins/`, with a `name` in its `plugin.json` that begins with yours, such as `ann.clock`, and a `version` if you like. Keep the file `roam`, which `plugin apply` writes: it says for which version of Roam's libraries it was made, and every Roam builds it with those.
+Others install it by the repository's address, see its texts first, and get what you change there as an update. A folder on this computer can be used in the same way, where it is.
 
 Blood in short: a list in a struct or one you `push` to is a `Vec<T>`, and `[T]` is only for a parameter that is read. An empty one needs its type:
 `let out: Vec<Line> = []`. Compare `u64` with `u64`, as in `let i: u64 = 0`. A struct in a state or in data needs `@derive(std.Json)`, and `pub` fields. Variables are `let x = 1` and can change without `mut`. `${...}` in a text puts a value in, and `$$` is a dollar sign.
@@ -164,7 +177,7 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `home` | Home, at the empty address | `home/home` |
 | `home.rows` | rows for Home, given and not drawn | |
 | `start` | where a chat begins, on Home, at `#-/new`, and at a project's address | `home/start` |
-| `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys` and `computers/view` are settings |
+| `view.NAME` | the page of an app, when `place.view` is NAME in all of Roam, at the address `#-/NAME`. What follows is in `place.what` | yours. `people/view`, `keys/keys`, `computers/view`, `control/view` and `preferences/view` are settings |
 | `side.place` | the settings of the place, next to a chat and at `#PROJECT/-/place` | `things/beside` |
 | `thing.PLUGIN/KIND` | what is in a thing, at its address `#PLACE/t/THING`, under its name, which stays while the rest goes by. `a.given` is the `roam.Thing`, with the person's `role` on it. Read what you keep of it with `slot_from` | yours |
 | `make.PLUGIN/KIND` | the form for a new thing, for a kind that needs more than a name. `a.given` is the place as a `roam.Thing` | yours |
@@ -187,7 +200,8 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `chat.result` | under the steps: what a call made for everybody to see, such as pictures | `chat/result` |
 | `chat.ask` | a call that asks a person something, or did | `chat/ask` |
 | `chat.working`, `chat.clock`, `chat.only` | the pieces of a line of steps: what goes on now, for how long, and what the only step holds | `chat/working`, … |
-| `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `chat/detail` (100), `commands/way` (200) |
+| `preferences` | what a person sets for themself, as `<h3>` and `<ul class="rows">` on the page Preferences | `preferences/theme` (50), `chat/detail` (100), `commands/way` (200) |
+| `place.sets` | what is set for a place and holds below it, as `<h3>` and `<ul class="rows">` in its settings. `a.given` is the place as a `roam.Thing` | `chats/defaults` (100), `control/tools` (200) |
 | `menu.places` | places for the command menu, given and not drawn | `subagents/places` |
 | `keys` | changes to the keys of commands, given and not drawn, as `roam.KeyChange` | `commands/given` |
 | `chat.reply.foot` | under a finished reply. `a.given` is its `roam.Item` | |
@@ -240,7 +254,7 @@ Chats, projects and apps are in the menu too. To add places of your own, make a 
 - **Colors, corners and sizes** are CSS variables. The ones you need most: `--studio-ink`, `--semantic-color-text-secondary` (second ink), `--studio-hair` (a hairline), `--semantic-color-background-surface` (a quiet card), `--studio-raised` with `--studio-lift` (a raised one),
   `--studio-failed`, `--studio-needs`, `--studio-corner` (a control or row), `--studio-pane-radius` (a card), and `--studio-small`, `--studio-text` and `--studio-work` (12, 13 and 15 pixels on a desk, 12, 14 and 16 on a phone). They follow light and dark, so never write a color of your own.
 - **Buttons**: `<button>` is a quiet fill. `primary` is the one main button of a screen, `danger` deletes, and `quiet` has no ground. `quiet sign` is for only an icon and needs an `aria-label`. A link looks like a button with the class `button`.
-- **Rows**: in `<div class="list">`, a link or button is a row to press, as in the sidebar: an icon or creature, then `<span class="name">`, then `<span class="time">`. `<ul class="rows">` is one card of settings with a hairline between two, with a `<small>` for what is said about one and a button or select at its end.
+- **Rows**: in `<div class="list">`, a link or button is a row to press, as in the sidebar: an icon or creature, then `<span class="name">`, then `<span class="time">`. `<ul class="rows">` is one card of settings with a hairline between two, with a `<small>` for what is said about one and a button, a select or a field at its end. `<span class="grow">` or `<label class="grow">` holds the words before it, and `<input type="checkbox" role="switch">` is a switch.
 - **More classes**: `row` (buttons side by side), `line` (a field with its button), `check` (a checkbox with its words), `group` (words under a heading, on the rows' edge), `note`, `error`, `needs` (what waits on the person, in amber), `item` (one piece of a chat), `fades` (around what scrolls, so that it fades out at both ends), `filebar` (a line at the foot of a pane, or with `head` at its top). `<dialog>` is a sheet on a phone.
 - **Icons**: `roam.icon(roam.icons.FOLDER)`. `roam/icons.blood` lists them. No emoji and no arrows in the text.
 - **Creatures** stand for sessions and nothing else: `roam.creature(s.id, roam.mood(s), 16)`, or 24 in a list with two lines. The same id gives the same creature everywhere, and it walks while its session works.
@@ -269,7 +283,7 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
-`archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `commands` (`Vec<KnownCommand>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `doing/SESSION` (`str`, one line of what its agent is at),
+`archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `commands` (`Vec<KnownCommand>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `picked` (the same for the next chat in the place `at`, when that has a model of its own), `doing/SESSION` (`str`, one line of what its agent is at),
 `requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`), `now` (`Now`, once a second) and `visit` (`str`, a name for this visit of the page that no other one has).
 
 A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
@@ -292,10 +306,10 @@ With `again: true` the page makes it again and again while the server or the plu
 | `roam/take` | `conversation`, `message` (an item's `id`): takes back a message that the agent hasn't read, which only who wrote it can. With `edit` it goes back into the box |
 | `roam/stop` | `conversation` |
 | `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. For what a plugin asks on its own `conversation` is empty and `call` the request's `id`. The usual card does this |
-| `roam/new` | `text` (the first message, with `files` and `mentions` as in `roam/say`), `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
+| `roam/new` | `text` (the first message, with `files` and `mentions` as in `roam/say`), `model` and `level`, `cwd`, `at` (the place it goes to, "roam" or a project), `on` (a computer's id): makes a session and opens it. The answer has its `id` |
 | `roam/done` | `said`, and `undo`: another call, as `{ to, args }`. Says for seven seconds in the bar what a press did, with Undo |
 | `roam/people` | `what` and what it needs: see `plugins/people` |
-| `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with |
+| `roam/choose` | `conversation`, `model` ("provider/model"), `level`. With an empty conversation it is what the next chat starts with, and with `at` too only the next one in that place |
 | `roam/part` | `part`, `name`, `value`: tells another part on the page something, as if it happened there. `composer/composer` takes `put` with a new text for the box, `name` with a `roam.Mention` for the word at the cursor, `back` with a message as `{text, files, mentions}`, and `chats/menu` takes `open` with a session's id and shows what can be done with it |
 | `roam/go` | `to`: an address from `roam.link` |
 | `roam/save` | `frame` and `yes`: the person's answer to a file that something in a frame wants to save |
@@ -611,6 +625,7 @@ A conversation's id is "SESSION.NUMBER". The session's id alone means its first 
   - `cwd` and `on` give it a folder and a computer of its own, and `tools` the only tools it gets: their full names, or a plugin's name for all of its tools. `host.tool_sets(session)?` lists them. `fork: true` lets it begin with all that was said in the parent before the turn that is under way.
   - `host.adjust(host.Adjust { conversation, what })?` puts it away or takes it out again, stops it, and changes its folder and its tools. `what` is `archive`, `restore`, `stop`, `place` or `tools`.
 - `from` and `by` with the kind `conversation` pass on what another agent of the session wrote. Otherwise it is your plugin's own.
+- `host.defaults_at(place)?` has the model and the folder that people set for new chats in a place. Use them for one that you begin without a `parent`.
 - Stop in the chat doesn't stop the ones it started. `host.stop_conversation(id)?` does.
 - `host.say(id, text)?` sends it a message, under your plugin's name. `host.add(id, host.Said { text, key })?` does the same once for each `key`, however often it is called. `host.conversation_now(id)?` says how it does, with its last reply.
   `host.session(id)?` has the session's title and folder, `host.change(host.Change { session, what, value })?` renames, archives, moves or deletes one, `host.conversations(session)?` lists all of them, and `host.conversation(id)?` says who started one.
@@ -626,6 +641,8 @@ A helper has the same tools, so it could start helpers too. To forbid that, give
 On the page, `roam.chat(id)` in a part shows the chat of another conversation of the session with a message box of its own, next to the main one.
 
 `host.add` can also send files that are in the session's folder `files` already, and `later: true` has an agent at work read it when it is done.
+
+People can switch each tool off in a place, or all tools of a plugin, and then no agent there has it. It says so when one calls it all the same.
 
 New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
 
@@ -662,8 +679,12 @@ roam.About { version: 3, methods: [
 
 Whoever can't be answered any more gets a refusal that names the plugin, the method and both versions, and never a wrong value. It works again by itself once a version that fits is live.
 What Roam itself gives plugins, such as `roam.Session`, follows the same rules since version 1, which is kept in `roam/contract/1.json`, so plugins that were built with an older Roam go on working.
-Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
+Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those. Roam comes with those of every older version, in `libraries/`. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
 Only the shapes are looked at. When a field keeps its shape but means something else, give it another name.
+
+### The plugins themselves
+
+`host.plugins()?` lists every plugin with how it is doing, `host.plugin_changes(name)?` says what applying one would change, and `host.change_plugins(c, host.PluginAct { what, names })?` does what the command `plugin` does, in the name of whoever made this call. Of people only the owner may do that. `host.home()?` is the folder of the Roam that runs. `plugins/control/server` uses all of them.
 
 ### A place for other plugins
 
@@ -707,9 +728,11 @@ What isn't a plugin is the core: `server/` (sessions, addresses, sign-in), `serv
 | `roam apply` | builds the copy, starts it once with an empty data folder to try it, and then puts it live. It takes about a minute |
 | `roam undo` | goes back to Roam as it was shipped. The copy stays |
 
+Your scripts have the same as `control__core`, `control__edit_core`, `control__apply_core` and `control__undo_core`. Applying waits until the new Roam runs, also through its restart.
+
 The page is gone for less than a second and then loads itself again. You keep working through it, but this answer still runs on the old code: your own changes to `agent/` count from the next message.
 A version that doesn't come up gives way to the one before it. Change the core only when a plugin can't do it, because the copy no longer gets Roam's updates.
-The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need.
+The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need. The libraries of the version before go into `libraries/` with `tools/keep_libraries.sh`.
 To give the person's plugins something new from these libraries, apply them again.
 
 If a change makes the page unusable without crashing, open Roam at `/safe`. That page is drawn by Roam as it was shipped, so the person can still ask you to fix it.

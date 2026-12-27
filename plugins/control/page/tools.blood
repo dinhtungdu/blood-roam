@@ -1,0 +1,69 @@
+/// The switches for the tools of agents, in the settings of a place and on the page of the thing that keeps them.
+namespace control.page
+
+@derive(std.Json)
+struct ToolNow { pub name: str, pub title: str, pub about: str = "", pub on: bool = true, pub here: bool = false }
+
+@derive(std.Json)
+struct SetNow { pub plugin: str, pub title: str, pub tools: Vec<ToolNow> }
+
+@derive(std.Json)
+struct ToolsNow { pub at: str, pub sets: Vec<SetNow>, pub most_tokens: u64, pub output_here: bool = false, pub may: bool = false }
+
+@derive(std.Json)
+struct Where { pub at: str }
+
+@derive(std.Json)
+struct ToSwitch { pub at: str, pub tool: str, pub on: bool }
+
+@derive(std.Json)
+struct ToSet { pub at: str, pub most_tokens: u64 }
+
+@derive(std.Json)
+struct Problem { pub problem: str = "" }
+
+/// `tools` and `thing` only know the place. `set` gets what is on there.
+fn tools(a: roam.Asked) -> roam.Answer {
+    if a.part != "set" {
+        let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+        let at = if a.part == "thing" { t.at.clone() } else { t.id.clone() }
+        return roam.Answer { html: "${if a.part == "thing" { "" } else { "<h3>Tools of agents</h3>" }}${roam.slot_with("control.set", at, "control/tools", roam.json(Where { at: at.clone() }))}" }
+    }
+    let now = roam.from<ToolsNow>(a.given) ?? return roam.Answer {}
+    if a.what == "happened" {
+        let h = a.happened
+        // The value is "TOOL on" or "TOOL off", as it is now.
+        let two = h.value.split(" ")
+        return match h.name {
+            "tool" => roam.Answer { calls: [roam.Call { to: "control/switch-tool", args: roam.json(ToSwitch { at: now.at.clone(), tool: two[0].clone(), on: two[two.len() - 1] == "off" }), then: "done" }] }
+            "output" => roam.Answer { calls: [roam.Call { to: "control/set-output", args: roam.json(ToSet { at: now.at.clone(), most_tokens: std.num.parse_u64(h.value.trim()) ?? 0 }), then: "done" }] }
+            _ => roam.state(Problem { problem: if h.ok { "" } else { h.value.clone() } })
+        }
+    }
+    roam.Answer { html: sets(now, (roam.from<Problem>(a.state) ?? Problem {}).problem) }
+}
+
+fn tool_switch(name: str, words: str, on: bool, may: bool) -> str { "<input type=\"checkbox\" role=\"switch\" aria-label=\"${roam.safe(words)}\" on-change=\"tool\" data-value=\"${roam.safe(name)} ${if on { "on" } else { "off" }}\"${if on { " checked" } else { "" }}${if may { "" } else { " disabled" }}>" }
+
+fn sets(now: ToolsNow, problem: str) -> str {
+    let out = ""
+    let all_off = false
+    for s in now.sets { for t in s.tools { if t.name == "codemode" && !t.on { all_off = true } } }
+    for s in now.sets {
+        let on: u64 = 0
+        let rows = ""
+        for t in s.tools {
+            if t.on { on += 1 }
+            rows.push("<li key=\"${roam.safe(t.name)}\"><span class=\"grow\">${roam.safe(t.title)}${if t.about.is_empty() { "" } else { "<small>${roam.safe(t.about)}</small>" }}</span>${tool_switch(t.name, t.title, t.on, now.may)}</li>")
+        }
+        if s.plugin.is_empty() {
+            out.push("<ul class=\"rows\">$rows<li><label class=\"grow\" for=\"most\">Longest answer of a script<small>In tokens, when the script says nothing</small></label><input id=\"most\" class=\"number\" inputmode=\"numeric\" value=\"${now.most_tokens}\" on-change=\"output\"${if now.may { "" } else { " disabled" }}></li></ul>")
+            continue
+        }
+        let count = if all_off { "off with scripts" } else if on == s.tools.len() { "" } else if on == 0 { "off" } else { "$on of ${s.tools.len()}" }
+        out.push("<li key=\"set${roam.safe(s.plugin)}\"><details class=\"set grow\"><summary><span class=\"name\">${roam.safe(s.title)}</span><small>$count</small></summary><ul class=\"rows\">$rows</ul></details>${tool_switch(s.plugin, "All tools of ${s.title}", on > 0, now.may)}</li>")
+    }
+    // The first is Roam's own card, and those of plugins make a second one.
+    let cut = out.find("<li key=\"set") ?? out.len()
+    "<div class=\"tools-here\">${out[0..cut]}<ul class=\"rows\">${out[cut..out.len()]}</ul><p class=\"error group\" role=\"alert\">${roam.safe(problem)}</p></div>"
+}

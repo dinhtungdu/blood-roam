@@ -1,0 +1,179 @@
+/// Which tools agents have in a place. Each tool has a switch there, and a set of them, which is all of a plugin's, has one too.
+/// A place says only what is different in it, so what someone switches further up later still counts here. `host/settings.blood` has how that comes together.
+namespace control.server
+
+@derive(std.Json, roam.Shape)
+struct Where {
+    /// "roam" for all of Roam, or the id of a project or a chat. Without it, where this is asked.
+    pub at: str = ""
+}
+
+@derive(std.Json, roam.Shape)
+struct ToSwitch {
+    /// "roam" for all of Roam, or the id of a project or a chat.
+    pub at: str
+    /// The full name of a tool, as control__tools has it, or a plugin's name for all of its tools.
+    pub tool: str
+    pub on: bool
+}
+
+@derive(std.Json, roam.Shape)
+struct ToSet {
+    /// "roam" for all of Roam, or the id of a project or a chat.
+    pub at: str
+    /// In tokens, of about four letters each. 0 goes back to what holds further up.
+    pub most_tokens: u64
+}
+
+/// `here` says that this place decided it, and not one further up.
+@derive(std.Json, roam.Shape)
+struct ToolNow { pub name: str, pub title: str, pub about: str = "", pub on: bool = true, pub here: bool = false }
+
+/// All tools of a plugin, or with an empty name Roam's own.
+@derive(std.Json, roam.Shape)
+struct SetNow { pub plugin: str, pub title: str, pub tools: Vec<ToolNow> }
+
+@derive(std.Json, roam.Shape)
+struct ToolsNow {
+    pub at: str
+    pub sets: Vec<SetNow>
+    /// The longest output of a script that names none itself, and whether this place says so.
+    pub most_tokens: u64
+    pub output_here: bool = false
+    /// Whether whoever asks can change it here.
+    pub may: bool = false
+}
+
+/// Roam's own, as people call them. Without scripts agents have no tools of plugins at all.
+const OWN: [(str, str, str); 6] = [
+    ("read", "Read files", "")
+    ("write", "Write files", "")
+    ("edit", "Change files", "")
+    ("bash", "Run commands", "")
+    ("wait", "Wait", "Go on later, or again and again")
+    ("codemode", "Scripts", "Off, agents have only the tools above and none of plugins")
+]
+/// As `codemode.MOST_TOKENS` has it.
+const USUAL_TOKENS: u64 = 10_000
+const MOST_TOKENS: u64 = 200_000
+
+/// Every tool there is, with nothing said of it yet.
+fn every_tool() -> Vec<SetNow> needs { host.Reach } fails { host.Refused } {
+    let own = SetNow { plugin: "", title: "Roam", tools: [] }
+    for o in OWN { own.tools.push(ToolNow { name: o.0.clone(), title: o.1.clone(), about: o.2.clone() }) }
+    let out: Vec<SetNow> = [own]
+    for p in host.plugins()? {
+        let set = SetNow { plugin: p.name.clone(), title: p.title.clone(), tools: [] }
+        if p.state != "off" { for m in host.about_of("../../run", p.name).methods { if !m.agents.is_empty() && !m.tool.is_empty() && m.until == 0 {
+            set.tools.push(ToolNow { name: roam.tool_name(p.name, m.name), title: roam.title_of(m.name), about: first_sentence(m.tool) })
+        } } }
+        if !set.tools.is_empty() { out.push(set) }
+    }
+    out
+}
+
+fn first_sentence(text: str) -> str { "${text[0..text.find(". ") ?? text.len()]}".replace("\n", " ") }
+
+/// What the places above say, and the thing of this place with what it says, or an empty id.
+struct Said { above: Vec<host.Switches>, id: str, own: host.Switches }
+
+fn said_at(at: str) -> Said needs { host.Reach } fails { host.Refused } {
+    let out = Said { above: [], id: "", own: host.Switches {} }
+    for t in host.in_effect(at)? {
+        if t.kind != host.TOOLS_KIND { continue }
+        let s = host.thing(t.id, host.Switches {})
+        if t.at == host.session_of(at) {
+            out.id = t.id.clone()
+            out.own = s
+        } else { out.above.push(s) }
+    }
+    out
+}
+
+fn tools_at(c: host.Call, given: str) -> ToolsNow needs { host.Reach } fails { host.Refused } {
+    let at = if given.is_empty() { c.from() } else { given.clone() }
+    let said = said_at(at)?
+    let all = said.above.clone()
+    all.push(said.own.clone())
+    let out = ToolsNow { at: at.clone(), sets: every_tool()?, most_tokens: USUAL_TOKENS, output_here: said.own.most_tokens > 0, may: host.may(c, at, if c.by.kind == "agent" { "admin" } else { "editor" }) }
+    for s in all { if s.most_tokens > 0 { out.most_tokens = s.most_tokens } }
+    for set in mut out.sets { for t in mut set.tools {
+        t.on = host.is_on(all, t.name, set.plugin)
+        t.here = said.own.tools.contains(t.name) || !set.plugin.is_empty() && said.own.tools.contains(set.plugin)
+    } }
+    out
+}
+
+/// What a place says once `tool`, one of `plugin`, or all of `tools` when that is empty, is switched. What would be so anyway isn't said, and so follows from above.
+fn switched(above: [host.Switches], own: host.Switches, tool: str, plugin: str, tools: [str], on: bool) -> host.Switches {
+    let out = own.clone()
+    let key = if tool.is_empty() { plugin.clone() } else { tool.clone() }
+    let _ = out.tools.remove(key)
+    if tool.is_empty() { for t in tools { let _ = out.tools.remove(t) } }
+    let all = above.to_vec()
+    all.push(out.clone())
+    let same = true
+    if tool.is_empty() { for t in tools { if host.is_on(all, t, plugin) != on { same = false } } } else { same = host.is_on(all, tool, plugin) == on }
+    if !same { out.tools.insert(key, on) }
+    out
+}
+
+fn is_silent(s: host.Switches) -> bool { s.tools.len() == 0 && s.most_tokens == 0 }
+
+/// The thing of a place, which is made when the place says something for the first time.
+fn thing_at(at: str, said: Said) -> str needs { host.Reach } fails { host.Refused } { if said.id.is_empty() { host.make_thing("tools", "Tools of agents", at, "null")? } else { said.id.clone() } }
+
+/// One that says nothing any more is taken away again.
+fn tidy(id: str) needs { host.Reach } fails { host.Refused } { if is_silent(host.thing(id, host.Switches {})) { host.change(host.Call { method: "", by: host.myself() }, "delete", id, "")? } }
+
+fn switch_tool(c: host.Call, d: ToSwitch) -> ToolsNow needs { host.Reach } fails { host.Refused } {
+    let tool = ""
+    let plugin = ""
+    let names: Vec<str> = []
+    let found = false
+    for set in every_tool()? {
+        if set.plugin == d.tool && !d.tool.is_empty() {
+            found = true
+            plugin = d.tool.clone()
+            for t in set.tools { names.push(t.name.clone()) }
+        }
+        for t in set.tools { if t.name == d.tool {
+            found = true
+            tool = d.tool.clone()
+            plugin = set.plugin.clone()
+        } }
+    }
+    if !found { fail no("There is no tool or plugin named ${d.tool}. control__tools has their names.") }
+    let said = said_at(d.at)?
+    // Nothing is made to say what holds anyway.
+    if said.id.is_empty() && is_silent(switched(said.above, said.own, tool, plugin, names, d.on)) { return tools_at(c, d.at)? }
+    let id = thing_at(d.at, said)?
+    host.change_thing(id, host.Switches {}, { mut now => now = switched(said.above, now, tool, plugin, names, d.on) })?
+    tidy(id)?
+    tools_at(c, d.at)?
+}
+
+fn set_output(c: host.Call, d: ToSet) -> ToolsNow needs { host.Reach } fails { host.Refused } {
+    if d.most_tokens > MOST_TOKENS || d.most_tokens > 0 && d.most_tokens < 100 { fail no("Say a number from 100 to $MOST_TOKENS, or 0 for what holds further up.") }
+    let said = said_at(d.at)?
+    if said.id.is_empty() && d.most_tokens == 0 { return tools_at(c, d.at)? }
+    let id = thing_at(d.at, said)?
+    host.change_thing(id, host.Switches {}, { mut now => now.most_tokens = d.most_tokens })?
+    tidy(id)?
+    tools_at(c, d.at)?
+}
+
+test "a place says only what is different in it" {
+    let off = host.Switches {}
+    off.tools.insert("files", false)
+    let names = ["files__read", "files__list"]
+    // One tool back on, and then the rest too.
+    let one = switched([off.clone()], host.Switches {}, "files__read", "files", names, true)
+    assert one.tools.len() == 1 && one.tools.lookup("files__read") == .Some(true)
+    let all = switched([off.clone()], one, "", "files", names, true)
+    assert all.tools.len() == 1 && all.tools.lookup("files") == .Some(true)
+    // As it is above again, so nothing is left to say.
+    assert is_silent(switched([off.clone()], all, "", "files", names, false)) && is_silent(switched([], host.Switches {}, "bash", "", [], true))
+    let two = switched([], switched([], host.Switches {}, "", "files", names, false), "files__list", "files", names, true)
+    assert two.tools.len() == 2 && host.is_on([two.clone()], "files__list", "files") && !host.is_on([two], "files__read", "files")
+}

@@ -4,7 +4,7 @@
 namespace agent
 
 /// `dir` is the folder of the conversation, and `files` the one of its session, where the pictures are. `kept` is what is said of the conversation, as its tools.
-struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str = "", home: str, dir: str, files: str, cwd: str, on: str = "", kept: host.Conversation = host.Conversation { id: "" }, keys: Vec<str> = [] }
+struct Settings { models: std.Map<str, Vec<ai.Model>>, system: str = "", home: str, dir: str, files: str, cwd: str, on: str = "", kept: host.Conversation = host.Conversation { id: "" }, keys: Vec<str> = [], switches: Vec<host.Switches> = [] }
 
 fn Settings.session(s: Settings) -> str { std.path.file_name(s.files) ?? "" }
 
@@ -24,7 +24,9 @@ fn Settings.look(mut s: Settings) needs { host.Reach, std.sys.Env } {
     let far = if s.on.is_empty() { "" } else { "that can't be used now" }
     if !s.on.is_empty() { if (try host.computer_of("$root/run", s.conversation())) is .Ok(.Some(c)) { far = c.name.clone() } }
     // Without Roam's server there are only those of the environment.
-    s.keys = host.keys_of("$root/run", s.conversation()) ?? []
+    let held = host.held_at("$root/run", s.conversation()) ?? []
+    s.keys = host.keys_in(held)
+    s.switches = host.switches_in(root, held)
     s.system = system_prompt(s.home, s.cwd, far)
 }
 

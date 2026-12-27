@@ -5,7 +5,7 @@ namespace server
 struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped: str }
 
 @derive(std.Json)
-struct NewSession { cwd: str = "", at: str = "roam", on: str = "", text: str = "", mentions: Vec<roam.Mention> = [], files: Vec<str> = [] }
+struct NewSession { cwd: str = "", at: str = "roam", on: str = "", model: str = "", level: str = "", text: str = "", mentions: Vec<roam.Mention> = [], files: Vec<str> = [] }
 
 /// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
 @derive(std.Json)
@@ -272,6 +272,12 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
         need(a, asked.at, "editor")?
+        // What the person says comes first, then what is set for the place, and then what was used last.
+        let set = world.defaults_at(setup.data, asked.at)?
+        if asked.cwd.is_empty() && asked.on.is_empty() {
+            asked.cwd = set.cwd.clone()
+            asked.on = set.on.clone()
+        }
         let on = world.computer(setup.data, asked.on, asked.at)?
         let cwd = asked.cwd.clone()
         if on is .Some(c) {
@@ -282,7 +288,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
             if cwd.is_empty() { cwd = std.sys.Env.var("HOME") ?? "/" }
             if !(std.sys.Fs.exists(cwd)?) { return http.Response.text(400, "that folder does not exist") }
         }
-        let last = last_choice(setup.data)
+        let last = if !asked.model.is_empty() { Choice { model: asked.model.clone(), level: asked.level.clone() } } else if !set.model.is_empty() { Choice { model: set.model.clone(), level: set.level.clone() } } else { last_choice(setup.data) }
         let made = world.begin(setup.data, host.Begin { text: asked.text.clone(), cwd, model: last.model.clone(), level: last.level.clone(), at: asked.at.clone(), by: a.who.id.clone(), on: asked.on.clone(), from: a.who.clone(), mentions: asked.mentions.clone(), files: asked.files.clone() }, a.who)?
         return http.Response.json(201, world.session(setup.data, made.id)?)
     }
@@ -395,10 +401,36 @@ priv fn do_steps(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.Wor
     }
 }
 
+/// What Roam answers plugins about plugins. The rest is up to the table. A plugin runs as the owner of this computer, so no other person changes which there are.
+priv fn about_plugins(setup: Setup, c: host.Call) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { plugin.Refused, std.sys.IoError } {
+    match c.method {
+        "home" => std.json.encode(setup.home)
+        "plugins" => std.json.encode(plugin.known(setup.data, setup.home))
+        "plugin-changes" => std.json.encode(plugin.changes(setup.data, std.json.decode<str>(c.input) ?? "")?)
+        _ => {
+            let act = std.json.decode<host.PluginAct>(c.input) catch { std.json.Bad { .. } => fail plugin.Refused { message: "that does not fit" } }
+            if act.by.kind == "person" && act.by.id != world.OWNER { fail plugin.Refused { message: "Only the owner of this computer can do that, because a plugin runs as them." } }
+            std.json.encode(plugin.act(setup.data, setup.home, act)?)
+        }
+    }
+}
+
+layer Core(setup: Setup, env: std.sys.EnvMap): host.Plugin needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.method != "home" && !c.method.starts_with("plugin") { return world.answer_plugin_call(setup.data, c)? }
+        try { provide { std.sys.Env.Fixed(env.clone()) } { about_plugins(setup, c)? } } catch {
+            plugin.Refused { message } => fail host.Refused { message }
+            std.sys.IoError { kind, path } => fail host.Refused { message: "$kind: $path" }
+        }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
 /// Answers what plugins ask of Roam itself.
-priv fn let_plugins_ask(data: str, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Random, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
-    provide { world.Core(data) } {
-        world.serve_core(data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
+priv fn let_plugins_ask(setup: Setup, env: std.sys.EnvMap, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Random, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
+    provide { Core(setup, env) } {
+        world.serve_core(setup.data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
     }
 }
 
@@ -646,6 +678,7 @@ pub fn main() -> u8 {
                 let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let ended_all: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
                 let kinds = ""
+                let env = std.sys.Env.snapshot()
                 learn_kinds(setup, mut kinds)
                 let problem = scope {
                     let workers = fork { pool.run() }
@@ -653,7 +686,7 @@ pub fn main() -> u8 {
                     let roam = fork { if kept { listen_for_end(handle) } }
                     let agents = fork { keep_agents(setup, closing) }
                     let steps = fork { do_steps(setup, closing) }
-                    let core = fork { let_plugins_ask(data, ended_all) }
+                    let core = fork { let_plugins_ask(setup, env, ended_all) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
                         provide { Roam(setup), Watch(data, home), http.PipeLane.None } {

@@ -1,0 +1,7 @@
+{
+  "title": "Instructions",
+  "about": "What agents are told: your instructions, `AGENTS.md` files, skills and saved prompts.",
+  "needs": [
+    "things"
+  ]
+}

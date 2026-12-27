@@ -33,7 +33,12 @@ struct Done { pub said: str, pub undo: Option<roam.Call> = Option.None }
 struct Go { pub to: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "menu", slot: "over", reads: ["sessions", "archived", "me", "place", "narrow"] }], commands: [
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "menu", slot: "over", reads: ["sessions", "archived", "me", "place", "narrow"] },
+        roam.Part { name: "defaults", slot: "place.sets" },
+        roam.Part { name: "set", slot: "chats.set", reads: ["providers", "computers@1/list"] },
+        roam.Part { name: "thing", slot: "thing.chats/defaults" },
+    ], commands: [
         roam.Command { name: "new", title: "New chat", icon: roam.icons.ADD, first: 1, terms: ["New session"] },
         roam.Command { name: "archive", title: "Archive chat", icon: roam.icons.ARCHIVE, terms: ["Put away"] },
         roam.Command { name: "rename", title: "Rename chat", icon: roam.icons.EDIT },
@@ -41,6 +46,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         roam.Command { name: "move", title: "Move chat…", icon: roam.icons.MOVE_UP },
         roam.Command { name: "share", title: "Share chat…", icon: roam.icons.PERSON_ADD, terms: ["Invite", "Access"] },
     ] } }
+    if a.part != "menu" { return defaults(a) }
     let m = roam.from<Menu>(a.state) ?? Menu {}
     let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
     let narrow = roam.data<bool>(a, "narrow") ?? false

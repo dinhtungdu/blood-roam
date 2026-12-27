@@ -76,8 +76,9 @@ pub struct AskPeople { pub ask: roam.Question, pub key: str = "", pub lasts: i64
 pub struct Lend { pub by: roam.Who, pub at: str, pub session: str, pub ms: i64 = 0 }
 
 /// The model a conversation uses, as "provider/model", and how much it thinks. Both are empty when none was chosen.
+/// The page's "picked" is one for the next chat in the place `at`.
 @derive(std.Json, roam.Shape)
-pub struct Choice { pub model: str = "", pub level: str = "" }
+pub struct Choice { pub model: str = "", pub level: str = "", pub at: str = "" }
 
 /// What the page's part of the contract takes, by name: `roam/say` and so on.
 @derive(std.Json, roam.Shape)
@@ -87,11 +88,12 @@ struct ToStop { pub conversation: str }
 @derive(std.Json, roam.Shape)
 struct ToAnswer { pub conversation: str, pub call: str, pub value: std.json.Value }
 
+/// Without a conversation it is for the next chat, and with `at` only for one that begins in that place, on this page.
 @derive(std.Json, roam.Shape)
-pub struct ToChoose { pub conversation: str, pub model: str, pub level: str }
+pub struct ToChoose { pub conversation: str, pub model: str, pub level: str, pub at: str = "" }
 
 @derive(std.Json, roam.Shape)
-struct ToMake { pub cwd: str = "", pub at: str = "roam", pub on: str = "", pub text: str = "", pub files: Vec<str> = [], pub mentions: Vec<roam.Mention> = [] }
+struct ToMake { pub model: str = "", pub level: str = "", pub cwd: str = "", pub at: str = "roam", pub on: str = "", pub text: str = "", pub files: Vec<str> = [], pub mentions: Vec<roam.Mention> = [] }
 
 /// `undo` is the call that takes back what was done.
 @derive(std.Json, roam.Shape)
@@ -151,6 +153,10 @@ pub fn core() -> roam.About {
         asks("signal", roam.shape<Signal>(), none.clone())
         asks("stop", text.clone(), none.clone())
         asks("computer", roam.shape<ComputerOf>(), roam.shape<Option<Computer>>())
+        asks("home", none.clone(), text.clone())
+        asks("plugins", none.clone(), roam.shape<Vec<PluginNow>>())
+        asks("plugin-changes", text.clone(), roam.shape<PluginChanges>())
+        asks("plugin", roam.shape<PluginAct>(), text.clone())
         asks("page/place", none.clone(), roam.shape<roam.Place>())
         asks("page/sessions", none.clone(), roam.shape<Vec<roam.Session>>())
         asks("page/session", none.clone(), roam.shape<roam.Session>())
@@ -163,6 +169,7 @@ pub fn core() -> roam.About {
         asks("page/commands", none.clone(), roam.shape<Vec<roam.KnownCommand>>())
         asks("page/narrow", none.clone(), roam.shape<bool>())
         asks("page/choice", none.clone(), roam.shape<Choice>())
+        asks("page/picked", none.clone(), roam.shape<Choice>())
         asks("page/visit", none.clone(), text.clone())
         asks("page/offset", none.clone(), roam.shape<i64>())
         asks("page/minute", none.clone(), roam.shape<i64>())
@@ -235,12 +242,13 @@ pub fn computer_of(run: str, conversation: str) -> Option<Computer> needs { Reac
     std.json.decode<Option<Computer>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
 }
 
-/// The ids of the saved keys that hold where a conversation is, the nearest first, for `ai.access`.
-pub fn keys_of(run: str, conversation: str) -> Vec<str> needs { Reach } fails { Refused } {
+/// The things that hold where a conversation is, from far to near: its keys, and what is set for its tools.
+pub fn held_at(run: str, conversation: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } {
     let text = of_roam_at(run, "held", std.json.encode(OneThing { by: roam.Who { kind: "roam" }, thing: conversation.clone() }))?
-    keys_in(std.json.decode<Vec<roam.Thing>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } })
+    std.json.decode<Vec<roam.Thing>>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
 }
 
+/// The ids of the saved keys among them, the nearest first, for `ai.access`.
 pub fn keys_in(all: [roam.Thing]) -> Vec<str> {
     let out: Vec<str> = []
     for t in all { if t.kind == "keys/key" && t.used { out.push(t.id.clone()) } }
@@ -314,8 +322,11 @@ pub fn in_effect(at: str) -> Vec<roam.Thing> needs { Reach } fails { Refused } {
     out
 }
 
-/// The same as `keys_of` for a plugin that asks a model itself. `at` is a place or a conversation.
+/// The saved keys that hold in a place, for a plugin that asks a model itself. `at` is a place or a conversation.
 pub fn keys_at(at: str) -> Vec<str> needs { Reach } fails { Refused } { keys_in(asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: myself(), thing: at.clone() }))?) }
+
+/// What a new chat in a place starts with, as far as somebody set it there or further up.
+pub fn defaults_at(at: str) -> Defaults needs { Reach } fails { Refused } { defaults_in("../..", asked<Vec<roam.Thing>>("held", std.json.encode(OneThing { by: myself(), thing: at.clone() }))?) }
 
 /// All things of this plugin, wherever they are.
 pub fn own_things() -> Vec<roam.Thing> needs { Reach } fails { Refused } { asked<Vec<roam.Thing>>("own", "null")? }

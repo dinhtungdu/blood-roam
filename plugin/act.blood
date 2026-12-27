@@ -1,0 +1,70 @@
+/// What is done with plugins, for the command `plugin` and for Roam's server, which does it for the page and for the agent's tools.
+namespace plugin
+
+/// What the command passes on to `act`.
+const WORDS: str = "new edit apply undo update off on"
+
+/// Waits until the new server side is up, and stayed up for a moment. Answers why it didn't, or nothing.
+fn starts(root: str, name: str, version: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let since: i64 = 0
+    let tries: i64 = 0
+    // The old program may take 5 seconds to finish its calls.
+    while tries < 400 {
+        let why = std.sys.Fs.read_text("$root/builds/$name/problem") ?? ""
+        if !why.is_empty() { fail Refused { message: "it built, but its server side stopped right after it started. A version before it is back if there was one: $why" } }
+        if since == 0 && (std.sys.Fs.read_text("$root/run/$name.up") ?? "") == version { since = tries }
+        if since > 0 && tries - since > 20 { return }
+        std.sys.Clock.sleep(std.time.millis(25))
+        tries += 1
+    }
+    fail Refused { message: "it built, but its server side did not start within 10 seconds. Roam's server starts it, so look whether that runs" }
+}
+
+/// An open page tries the new code at once. This waits for what it says: how the parts look, or what broke.
+fn on_page(builds: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let tries: u64 = 0
+    while tries < 30 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let why = std.sys.Fs.read_text("$builds/problem") ?? ""
+        if !why.is_empty() { fail Refused { message: "it built, but it broke on the open page, so the version before it is back: $why" } }
+        let drawn = std.sys.Fs.read_text("$builds/drawn") ?? ""
+        if !drawn.is_empty() { return ". The open page draws its parts like this:\n${drawn.trim()}" }
+        tries += 1
+    }
+    ". No page is open, so nobody has seen it yet"
+}
+
+/// Does it, and says in words what came of it.
+pub fn act(root: str, home: str, a: host.PluginAct) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if a.what == "on" || a.what == "off" {
+        switch(root, home, a.names, a.what == "on", a.leave)?
+        return "${std.text.join(a.names, ", ")} ${if a.names.len() == 1 { "is" } else { "are" }} ${a.what}${if a.what == "off" { ". What was kept stays" } else { "" }}"
+    }
+    if a.names.len() != 1 { fail Refused { message: "say which plugin, and only one" } }
+    let name = a.names[0].clone()
+    match a.what {
+        "new" => "made ${create(root, home, name)?}. It works as it is. Change it, then run: plugin apply $name"
+        "edit" => "your copy of $name is in ${edit(root, home, name)?}. Change it, then run: plugin apply $name"
+        "undo" => {
+            undo(root, name)?
+            "your $name is no longer in use. Its source is still in $root/plugins/$name"
+        }
+        "update" => update(root, name)?
+        "link" => {
+            link(root, home, name, a.folder)?
+            "$name is made of ${a.folder} now. Run: plugin apply $name"
+        }
+        "unlink" => {
+            unlink(root, name)?
+            "$name is gone. What it kept stays"
+        }
+        "apply" => {
+            let now = apply(root, home, name)?
+            if is_off(root, name) { return "$name is built. It is turned off, and runs once you run: plugin on $name" }
+            if std.sys.Fs.exists("$root/plugins/$name/server")? { starts(root, name, now)? }
+            let about = std.json.decode<roam.About>(std.sys.Fs.read_text("$root/builds/$name/$now.about") ?? "") ?? roam.About {}
+            "$name is live${if std.sys.Fs.exists("$root/plugins/$name/page")? { on_page("$root/builds/$name")? } else { "" }}${note_methods(name, about)}${note_older(root, name)}${note_page(root, name)}"
+        }
+        _ => fail Refused { message: "there is no ${a.what}" }
+    }
+}

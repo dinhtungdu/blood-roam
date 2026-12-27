@@ -4,7 +4,7 @@
 /// Built-in ones ship in `HOME/plugins`, and the person's own are in `ROOT/plugins`.
 /// An own plugin with a built-in's name is used instead of it, so any part of the page can be changed.
 ///
-/// `ROOT/builds/NAME` holds the builds, `VERSION.wasm` and `VERSION.server`, with what the server side adds to Roam in `VERSION.about`. `live` names the version in use and `previous` the one before it.
+/// `ROOT/builds/NAME` holds the builds, `VERSION.wasm` and `VERSION.server`, with what the server side adds to Roam in `VERSION.about` and the source it was made of in `VERSION.source`. `live` names the version in use and `previous` the one before it.
 /// `problem` says what broke on the page, and `drawn` what the page made of the version in use.
 /// `ROOT/plugin-data/NAME` is the folder the server program runs in. The page hears when a file in it changes. `keep.blood` keeps the program running.
 /// Built-in plugins are built ahead, to `HOME/bin/page/NAME.wasm` and `HOME/bin/side/NAME`.
@@ -50,12 +50,21 @@ fn made_for(own: str) -> u64 needs { std.sys.Fs } { std.num.parse_u64((std.sys.F
 
 /// Where the libraries for a plugin are. `ROOT/libraries/VERSION` has a copy of each version that something was built with here. So a plugin that was made
 /// before a change of them still builds, and what it was built with still works, because Roam answers older versions as they were.
-fn libraries(root: str, home: str, own: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Roam comes with those of each older version, in `libraries/VERSION.tgz`, for a plugin that was made elsewhere.
+fn libraries(root: str, home: str, own: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
     let kept = "$root/libraries/${roam.VERSION}"
     if std.sys.Fs.exists(kept)? { std.sys.Fs.remove_tree(kept)? }
     for part in LIBRARIES { copy_tree("$home/$part", "$kept/$part", "starter")? }
-    let old = "$root/libraries/${made_for(own)}"
-    if made_for(own) < roam.VERSION && std.sys.Fs.exists(old)? { return old }
+    let version = made_for(own)
+    if version > roam.VERSION { fail Refused { message: "it was made for version $version of Roam's libraries, and this Roam has version ${roam.VERSION}. Update Roam first" } }
+    let old = "$root/libraries/$version"
+    if version < roam.VERSION && !std.sys.Fs.exists(old)? && std.sys.Fs.exists("$home/libraries/$version.tgz")? {
+        std.sys.Fs.make_dir_all("$old.new")?
+        let out = call("tar", "$old.new", ["-xzf", "$home/libraries/$version.tgz"], [], 60)?
+        if !(out.status is std.sys.Exit.Code { code: 0 }) { fail Refused { message: "the libraries of version $version can't be unpacked: ${out.stderr.trim()}" } }
+        std.sys.Fs.rename("$old.new", old)?
+    }
+    if version < roam.VERSION && std.sys.Fs.exists(old)? { return old }
     if !std.sys.Fs.exists("$own/roam")? { std.sys.write_text("$own/roam", "${roam.VERSION}\n")? }
     home.clone()
 }
@@ -86,6 +95,7 @@ pub fn edit(root: str, home: str, name: str) -> str needs { std.sys.Fs } fails {
 /// Why a plugin has nothing that can be asked, or no text when it has a server side that Roam keeps running.
 pub fn why_not(root: str, home: str, name: str) -> str needs { std.sys.Fs } {
     if !is_name(name) { return "there is no plugin named $name" }
+    if is_off(root, name) { return "$name is turned off. To turn it on, run: plugin on $name" }
     for w in wanted(root, home) ?? [] { if w.name == name { return "" } }
     let own = "$root/plugins/$name"
     let builds = "$root/builds/$name"
@@ -206,10 +216,17 @@ pub fn keep_contract(dir: str, about: roam.About) needs { std.sys.Fs } fails { s
 
 /// Builds an own plugin. An error leaves the version in use as it is.
 /// The build happens in a workspace of its own, so one broken plugin can't stop another from building.
-pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+/// Two builds of one plugin wait for each other. Answers which version is live.
+pub fn apply(root: str, home: str, name: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
     let own = "$root/plugins/$name"
     if !is_name(name) || !std.sys.Fs.exists(own)? { fail Refused { message: "you have no plugin named $name. To make one, run: plugin new $name" } }
     if !std.sys.Fs.exists("$own/page")? && !std.sys.Fs.exists("$own/server")? { fail Refused { message: "$own has no page and no server folder, so there is nothing to build. Move it away and run `plugin new $name` to see what goes in them" } }
+    std.sys.Fs.make_dir_all("$root/builds/$name")?
+    std.sys.Fs.with_lock("$root/builds/$name/lock", .Exclusive) { build_live(root, home, name, "${std.sys.Clock.wall().ns / 1_000_000}")? }?
+}
+
+priv fn build_live(root: str, home: str, name: str, now: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let own = "$root/plugins/$name"
     let builds = "$root/builds/$name"
     let work = "$builds/work"
     let members = "\"ai\", \"host\", \"roam\""
@@ -245,16 +262,19 @@ pub fn apply(root: str, home: str, name: str, now: i64) needs { std.sys.Env, std
         }
         std.sys.write_text("$builds/$now.about", said.stdout)?
     }
+    keep_source(own, "$builds/$now.source")?
     let old = std.sys.Fs.read_text("$builds/live") ?? ""
     for note in ["problem", "drawn"] { if std.sys.Fs.exists("$builds/$note")? { std.sys.Fs.remove("$builds/$note")? } }
     if !old.is_empty() { std.sys.Fs.write_atomic("$builds/previous", std.bytes.of_str(old))? }
-    std.sys.Fs.write_atomic("$builds/live", std.bytes.of_str("$now"))?
+    std.sys.Fs.write_atomic("$builds/live", std.bytes.of_str(now))?
     if (try std.json.decode<roam.About>(std.sys.Fs.read_text("$builds/$now.about") ?? "")).ok() is .Some(a) { keep_contract("$root/plugins/$name/contract", a)? }
     // The last build stays too, for pages and programs that are using it right now.
     for f in std.sys.Fs.list(builds)? {
-        let version = f.name.replace(".wasm", "").replace(".server", "").replace(".about", "")
-        if version != f.name && version != "$now" && version != old { std.sys.Fs.remove("$builds/${f.name}")? }
+        let version = f.name.replace(".wasm", "").replace(".server", "").replace(".about", "").replace(".source", "")
+        if version == f.name || version == now || version == old { continue }
+        if f.name.ends_with(".source") { std.sys.Fs.remove_tree("$builds/${f.name}")? } else { std.sys.Fs.remove("$builds/${f.name}")? }
     }
+    now.clone()
 }
 
 priv fn build(work: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
@@ -303,7 +323,7 @@ pub fn page_plugins(root: str, home: str, own: bool) -> Vec<PagePlugin> needs { 
     if own && std.sys.Fs.exists("$root/builds")? {
         for d in std.sys.Fs.list("$root/builds")? {
             let version = std.sys.Fs.read_text("$root/builds/${d.name}/live") ?? ""
-            if std.sys.Fs.exists("$root/builds/${d.name}/$version.wasm")? { out.push(PagePlugin { name: d.name.clone(), version, own: true }) }
+            if !is_off(root, d.name) && std.sys.Fs.exists("$root/builds/${d.name}/$version.wasm")? { out.push(PagePlugin { name: d.name.clone(), version, own: true }) }
         }
     }
     if std.sys.Fs.exists("$home/bin/page")? {
@@ -311,7 +331,8 @@ pub fn page_plugins(root: str, home: str, own: bool) -> Vec<PagePlugin> needs { 
             let name = f.name.replace(".wasm", "")
             let has_own = false
             for p in out { if p.name == name { has_own = true } }
-            if !has_own { out.push(PagePlugin { name, version: "b${std.sys.Fs.stat("$home/bin/page/${f.name}")?.modified.ns}", own: false }) }
+            // One that is off still draws the safe page, which is the way back from any mistake.
+            if !has_own && !(own && is_off(root, name)) { out.push(PagePlugin { name, version: "b${std.sys.Fs.stat("$home/bin/page/${f.name}")?.modified.ns}", own: false }) }
         }
     }
     out.sort_by({ a, b => a.name.cmp(b.name) })

@@ -1,0 +1,99 @@
+/// What new chats in a place start with, in the settings of that place: the model, how much it thinks, and the folder.
+namespace chats.page
+
+@derive(std.Json)
+struct Defaults { pub model: str = "", pub level: str = "", pub cwd: str = "", pub on: str = "" }
+
+/// As the server side answers it: what the place says itself, and what comes of it and of the places above.
+@derive(std.Json)
+struct Starts { pub at: str, pub own: Defaults, pub now: Defaults, pub on_name: str = "", pub may: bool = false }
+
+@derive(std.Json)
+struct Computer { pub id: str, pub name: str }
+
+@derive(std.Json)
+struct Computers { pub computers: Vec<Computer> = [] }
+
+@derive(std.Json)
+struct At { pub at: str }
+
+@derive(std.Json)
+struct Model { pub at: str, pub model: str, pub level: str }
+
+@derive(std.Json)
+struct Folder { pub at: str, pub cwd: str, pub on: str }
+
+@derive(std.Json)
+struct Problem { pub problem: str = "" }
+
+fn defaults(a: roam.Asked) -> roam.Answer {
+    if a.part != "set" {
+        let t = roam.from<roam.Thing>(a.given) ?? return roam.Answer {}
+        // No chat starts in a chat.
+        if t.kind == "roam/session" { return roam.Answer {} }
+        let at = if a.part == "thing" { t.at.clone() } else { t.id.clone() }
+        return roam.Answer { html: "${if a.part == "thing" { "" } else { "<h3>New chats start with</h3>" }}${roam.slot_with("chats.set", at, "chats/defaults", roam.json(At { at: at.clone() }))}" }
+    }
+    let s = roam.from<Starts>(a.given) ?? return roam.Answer {}
+    let all = roam.data<Vec<roam.Provider>>(a, "providers") ?? []
+    if a.what == "happened" {
+        let h = a.happened
+        let args = match h.name {
+            "model" => {
+                // How much it thinks stays when the new model has it too.
+                let levels = levels_of(all, h.value)
+                roam.json(Model { at: s.at.clone(), model: h.value.clone(), level: if h.value.is_empty() { "" } else if levels.contains(s.now.level) { s.now.level.clone() } else if levels.contains("low") { "low" } else { levels.get_cloned(0) ?? "off" } })
+            }
+            "level" => roam.json(Model { at: s.at.clone(), model: s.now.model.clone(), level: h.value.clone() })
+            "folder" => roam.json(Folder { at: s.at.clone(), cwd: h.value.trim().clone(), on: s.own.on.clone() })
+            "computer" => roam.json(Folder { at: s.at.clone(), cwd: s.own.cwd.clone(), on: h.value.clone() })
+            _ => return roam.state(Problem { problem: if h.ok { "" } else { h.value.clone() } })
+        }
+        return roam.Answer { calls: [roam.Call { to: "chats/set-defaults", args, then: "done" }] }
+    }
+    let computers = (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers
+    roam.Answer { html: form(s, all, computers, (roam.from<Problem>(a.state) ?? Problem {}).problem) }
+}
+
+fn levels_of(all: [roam.Provider], model: str) -> Vec<str> {
+    for p in all { for m in p.models { if "${p.id}/${m.id}" == model { return m.levels.clone() } } }
+    []
+}
+
+fn option(value: str, words: str, now: bool) -> str { "<option value=\"${roam.safe(value)}\"${if now { " selected" } else { "" }}>${roam.safe(words)}</option>" }
+
+fn form(s: Starts, all: [roam.Provider], computers: [Computer], problem: str) -> str {
+    let off = if s.may { "" } else { " disabled" }
+    let models = ""
+    let known = s.own.model.is_empty()
+    for p in all {
+        models.push("<optgroup label=\"${roam.safe(p.id)}\">")
+        for m in p.models {
+            let full = "${p.id}/${m.id}"
+            if full == s.own.model { known = true }
+            models.push(option(full, m.name, full == s.own.model))
+        }
+        models.push("</optgroup>")
+    }
+    // One whose key is gone is still what is set.
+    if !known { models.push(option(s.own.model, s.own.model, true)) }
+    let above = if s.now.model.is_empty() { "The one used last" } else { s.now.model.clone() }
+    for p in all { for m in p.models { if "${p.id}/${m.id}" == s.now.model { above = m.name.clone() } } }
+    if s.at != "roam" && !s.now.model.is_empty() { above.push(", from above") }
+    let rows = "<li><label class=\"grow\" for=\"default-model\">Model</label><select id=\"default-model\" on-change=\"model\"$off>${option("", if s.own.model.is_empty() { above } else if s.at == "roam" { "The one used last" } else { "As further up" }, s.own.model.is_empty())}$models</select></li>"
+    if !s.own.model.is_empty() {
+        let levels = ""
+        let has = levels_of(all, s.own.model)
+        if !has.contains(s.own.level) { has.push(s.own.level.clone()) }
+        for l in has { levels.push(option(l, l, l == s.own.level)) }
+        rows.push("<li><label class=\"grow\" for=\"default-level\">Thinking</label><select id=\"default-level\" on-change=\"level\"$off>$levels</select></li>")
+    }
+    let hint = if s.now.cwd.is_empty() { "Your home folder" } else { "${s.now.cwd}${if s.on_name.is_empty() { "" } else { " at ${s.on_name}" }}" }
+    rows.push("<li><label class=\"grow\" for=\"default-folder\">Folder</label><input id=\"default-folder\" on-change=\"folder\" value=\"${roam.safe(s.own.cwd)}\" placeholder=\"${roam.safe(hint)}\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"$off></li>")
+    if !computers.is_empty() && !s.own.cwd.is_empty() {
+        let far = option("", "This computer", s.own.on.is_empty())
+        for c in computers { far.push(option(c.id, c.name, c.id == s.own.on)) }
+        rows.push("<li><label class=\"grow\" for=\"default-computer\">Computer</label><select id=\"default-computer\" on-change=\"computer\"$off>$far</select></li>")
+    }
+    "<ul class=\"rows\">$rows</ul>${if problem.is_empty() { "" } else { "<p class=\"error group\" role=\"alert\">${roam.safe(problem)}</p>" }}"
+}

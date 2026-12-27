@@ -1,0 +1,414 @@
+/// The page of plugins, for the owner: which there are, how each one is doing, on and off, and what others made. A plugin has a page of its own at `#-/plugins/NAME`.
+/// `tools.blood` has the switches for the tools of agents, which stand in the settings of a place.
+namespace control.page
+
+/// These are as in the server side and `host/plugins.blood`.
+@derive(std.Json)
+struct Plugin { pub name: str, pub title: str, pub about: str = "", pub version: str = "", pub built_in: bool = false, pub own: bool = false, pub uses_own: bool = false, pub folder: str = "", pub state: str, pub why: str = "", pub libraries: u64 = 0, pub needs: Vec<str> = [], pub needed_by: Vec<str> = [], pub fixed: str = "", pub page: bool = false, pub server: bool = false, pub changed: bool = false }
+
+@derive(std.Json)
+struct Source { pub id: str, pub label: str, pub address: str = "", pub ref: str = "", pub commit: str = "", pub folder: str = "", pub plugins: Vec<str> = [], pub newer: str = "", pub checked: i64 = 0, pub problem: str = "" }
+
+@derive(std.Json)
+struct Doing { pub what: str, pub name: str }
+
+@derive(std.Json)
+struct Last { pub what: str, pub name: str, pub ok: bool, pub text: str, pub at: i64 }
+
+@derive(std.Json)
+struct All { pub plugins: Vec<Plugin>, pub sources: Vec<Source> = [], pub automatic: bool = true, pub checked: i64 = 0, pub doing: Vec<Doing> = [], pub last: Option<Last> = Option.None, pub libraries: u64 = 0 }
+
+@derive(std.Json)
+struct Change { pub file: str, pub what: str, pub added: u64 = 0, pub removed: u64 = 0 }
+
+@derive(std.Json)
+struct Changes { pub files: Vec<Change> = [], pub diff: str = "" }
+
+@derive(std.Json)
+struct One { pub plugin: Plugin, pub source: Option<Source> = Option.None, pub readme: str = "", pub changes: Changes }
+
+@derive(std.Json)
+struct Need { pub name: str, pub state: str }
+
+@derive(std.Json)
+struct Offered { pub name: str, pub title: str, pub about: str = "", pub version: str = "", pub libraries: u64 = 0, pub needs: Vec<Need> = [], pub page: bool = false, pub server: bool = false, pub readme: str = "", pub problem: str = "" }
+
+@derive(std.Json)
+struct Preview { pub ticket: str, pub label: str, pub commit: str = "", pub author: str = "", pub at: i64 = 0, pub plugins: Vec<Offered> = [] }
+
+@derive(std.Json)
+struct Update { pub id: str, pub label: str, pub commit: str, pub news: Vec<str> = [], pub files: Vec<str> = [], pub diff: str = "", pub edited: Vec<str> = [] }
+
+@derive(std.Json)
+struct Core { pub folder: str = "", pub own: bool = false, pub changed: Vec<str> = [], pub problem: str = "" }
+
+/// `step` is the dialog that is open: add, others, update or remove. `name` is the plugin or source it is about, and `on` the way a switch goes.
+/// `busy` says that the page waits for an answer.
+@derive(std.Json)
+struct Look { pub step: str = "", pub name: str = "", pub on: bool = false, pub others: Vec<str> = [], pub busy: str = "", pub problem: str = "", pub typed: str = "", pub found: Option<Preview> = Option.None, pub update: Option<Update> = Option.None }
+
+@derive(std.Json)
+struct Named { pub name: str }
+
+@derive(std.Json)
+struct From { pub source: str }
+
+@derive(std.Json)
+struct Switch { pub names: Vec<str>, pub on: bool, pub leave: bool = false }
+
+@derive(std.Json)
+struct Begin { pub what: str, pub name: str = "", pub commit: str = "" }
+
+@derive(std.Json)
+struct Done { pub said: str }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "view", slot: "view.plugins", title: "Plugins", icon: roam.icons.PLUG_CONNECT, settings: "admin", order: 40, reads: ["me", "place", "control/list"] },
+        roam.Part { name: "plugin", slot: "control.plugin", reads: ["control/list"] },
+        roam.Part { name: "core", slot: "control.core", reads: ["control/core", "control/list"] },
+        roam.Part { name: "tools", slot: "place.sets", order: 200 },
+        roam.Part { name: "set", slot: "control.set" },
+        roam.Part { name: "thing", slot: "thing.control/tools" },
+        roam.Part { name: "style", slot: "over" },
+    ] } }
+    match a.part {
+        "style" => return roam.Answer { html: "<style>$STYLE</style>" }
+        "tools" | "thing" | "set" => return tools(a)
+        "core" => return core(a)
+        _ => ()
+    }
+    let look = roam.from<Look>(a.state) ?? Look {}
+    let all = roam.data<All>(a, "control/list") ?? All { plugins: [] }
+    if a.part == "plugin" {
+        let one = roam.from<One>(a.given) ?? return roam.Answer { html: if a.given.is_null() { "" } else { roam.page("Plugins", "${up()}<p class=\"note\">There is no plugin with that name.</p>") } }
+        if a.what == "happened" { return happened(a.happened, look, all) }
+        return roam.Answer { html: page(one, all, look) }
+    }
+    if a.what == "happened" { return happened(a.happened, look, all) }
+    let me = roam.data<roam.Me>(a, "me") ?? return roam.Answer {}
+    if !me.owner { return roam.Answer { html: roam.page("Plugins", "<p class=\"note\">Plugins run as the owner of this computer, so only they see them.</p>") } }
+    let what = (roam.data<roam.Place>(a, "place") ?? roam.Place {}).what
+    if !what.is_empty() { return roam.Answer { html: roam.slot_with("control.plugin", what, "control/look", roam.json(Named { name: what.clone() })) } }
+    if all.plugins.is_empty() { return roam.Answer {} }
+    roam.Answer { html: list(all, look) }
+}
+
+fn call(to: str, move args: std.json.Value, then: str) -> roam.Call { roam.Call { to: "control/$to", args, then: then.clone() } }
+
+fn with(move now: Look, move one: roam.Call) -> roam.Answer {
+    let out = roam.state(now)
+    out.calls = [one]
+    out
+}
+
+/// What the page starts goes on by itself, and `doing` and `last` say how it is.
+fn begin(what: str, name: str) -> roam.Answer { with(Look { busy: what.clone() }, call("begin", roam.json(Begin { what: what.clone(), name: name.clone() }), "began")) }
+
+fn find(all: [Plugin], name: str) -> Option<Plugin> {
+    for p in all { if p.name == name { return .Some(p.clone()) } }
+    .None
+}
+
+/// The plugins that can't be without those in `names`, or with `on` those they can't be without. Roam checks the same.
+fn others(all: [Plugin], name: str, on: bool) -> Vec<str> {
+    let out: Vec<str> = [name.clone()]
+    let i: u64 = 0
+    while i < out.len() {
+        let p = find(all, out[i]) ?? break
+        for n in if on { p.needs.clone() } else { p.needed_by.clone() } { if find(all, n) is .Some(q) { if (q.state == "off") == on && !out.contains(n) { out.push(n.clone()) } } }
+        i += 1
+    }
+    out[1..].to_vec()
+}
+
+fn switch(move names: Vec<str>, on: bool, leave: bool) -> roam.Answer { with(Look { busy: "switch" }, call("switch", roam.json(Switch { names, on, leave }), "done")) }
+
+fn happened(h: roam.Happened, look: Look, all: All) -> roam.Answer {
+    match h.name {
+        "add" => roam.state(Look { step: "add" })
+        "look-up" => {
+            let typed = (h.fields.lookup("source") ?? "").trim().clone()
+            if typed.is_empty() { return roam.Answer {} }
+            with(Look { step: "add", typed: typed.clone(), busy: "look-up" }, call("look-up", roam.json(From { source: typed }), "found"))
+        }
+        "found" => {
+            // Closed meanwhile, so nobody will answer.
+            if look.step != "add" { return if h.ok { roam.Answer { calls: [call("forget", roam.json(Named { name: (roam.from<Preview>(h.answer) ?? return roam.Answer {}).ticket.clone() }), "")] } } else { roam.Answer {} } }
+            if h.ok { roam.state(Look { step: "add", typed: look.typed.clone(), found: roam.from<Preview>(h.answer) }) } else { roam.state(Look { step: "add", typed: look.typed.clone(), problem: h.value.clone() }) }
+        }
+        "install" => begin("install", h.value)
+        "switch" => {
+            // The value is "NAME on" or "NAME off", as it is now.
+            let two = h.value.split(" ")
+            let on = two[two.len() - 1] == "off"
+            let also = others(all.plugins, two[0], on)
+            if also.is_empty() { return switch([two[0].clone()], on, false) }
+            roam.state(Look { step: "others", name: two[0].clone(), on, others: also })
+        }
+        "all" => {
+            let names = look.others.clone()
+            names.push(look.name.clone())
+            switch(names, look.on, false)
+        }
+        "alone" => switch([look.name.clone()], look.on, true)
+        "edit" | "undo" => with(Look { busy: h.name.clone() }, call(h.name, roam.json(Named { name: h.value.clone() }), "said"))
+        "today" => with(Look { busy: "apply" }, call("update-libraries", roam.json(Named { name: h.value.clone() }), "said"))
+        "apply" => begin("apply", h.value)
+        "check" => with(Look { busy: "check" }, call("check", std.json.Value.Null, "done"))
+        "automatic" => roam.Answer { calls: [call("automatic", roam.json(!all.automatic), "done")] }
+        "see-update" => with(Look { step: "update", name: h.value.clone(), busy: "update" }, call("look-at-update", roam.json(Named { name: h.value.clone() }), "seen"))
+        "seen" => if look.step != "update" { roam.Answer {} } else if h.ok { roam.state(Look { step: "update", name: look.name.clone(), update: roam.from<Update>(h.answer) }) } else { roam.state(Look { step: "update", name: look.name.clone(), problem: h.value.clone() }) }
+        "update" => with(Look { busy: "update" }, call("begin", roam.json(Begin { what: "update", name: look.name.clone(), commit: (look.update.clone() ?? return roam.Answer {}).commit.clone() }), "began"))
+        "remove" => roam.state(Look { step: "remove", name: h.value.clone() })
+        "removed" => {
+            let out = with(Look { busy: "remove" }, call("remove", roam.json(Named { name: h.value.clone() }), "gone"))
+            out
+        }
+        "gone" => if h.ok { with(Look {}, roam.Call { to: "roam/go", args: std.json.Value.parse("{\"to\":\"#-/plugins\"}") ?? .Null }) } else { roam.state(Look { problem: h.value.clone() }) }
+        // What came of it is on the page by itself. What went wrong is said where it was pressed.
+        "said" => if h.ok { with(Look {}, roam.Call { to: "roam/done", args: roam.json(Done { said: match look.busy { "edit" => "Copied", "undo" => "Undone", _ => "Live" } }) }) } else { roam.state(Look { problem: h.value.clone() }) }
+        "done" | "began" => roam.state(Look { problem: if h.ok { "" } else { h.value.clone() } })
+        _ => {
+            let out = roam.state(Look {})
+            if look.found.clone() is .Some(p) { out.calls = [call("forget", roam.json(Named { name: p.ticket.clone() }), "")] }
+            out
+        }
+    }
+}
+
+fn up() -> str { "<a class=\"button quiet up\" href=\"#-/plugins\">${roam.icon(roam.icons.CHEVRON_LEFT)}Plugins</a>" }
+
+/// How a plugin is, when that isn't simply that it runs.
+fn state(p: Plugin, doing: [Doing]) -> str {
+    for d in doing { if d.name == p.name { return "<span class=\"how\">Building…</span>" } }
+    match p.state {
+        "failed" => "<span class=\"how failed\">Failed</span>"
+        "new" => "<span class=\"how\">Not live yet</span>"
+        "starting" => "<span class=\"how\">Starting…</span>"
+        _ => if p.changed { "<span class=\"how\">Changed</span>" } else if !p.why.is_empty() && p.state == "live" { "<span class=\"how failed\">New version failed</span>" } else { "" }
+    }
+}
+
+/// The switch, or nothing for one that is always on. `new` has nothing to switch yet.
+fn toggle(p: Plugin, look: Look) -> str {
+    if !p.fixed.is_empty() || p.state == "new" { return "" }
+    let on = p.state != "off"
+    "<input type=\"checkbox\" role=\"switch\" aria-label=\"${roam.safe(p.title)}\" on-change=\"switch\" data-value=\"${roam.safe(p.name)} ${if on { "on" } else { "off" }}\"${if on { " checked" } else { "" }}${if look.busy.is_empty() { "" } else { " disabled" }}>"
+}
+
+fn row(p: Plugin, all: All, look: Look) -> str {
+    "<li key=\"${roam.safe(p.name)}\"><a class=\"plugin\" href=\"${roam.link(roam.Place { view: "plugins", what: p.name.clone() })}\"><span class=\"name\">${roam.safe(p.title)}</span>${state(p, all.doing)}<small>${roam.safe(p.about)}</small></a>${toggle(p, look)}</li>"
+}
+
+/// How the last thing that was started ended, when it went wrong. A new start takes it away.
+fn went_wrong(all: All, name: str) -> str {
+    let last = all.last ?? return ""
+    if last.ok || !all.doing.is_empty() || !name.is_empty() && last.name != name { return "" }
+    let what = match last.what { "install" => "Nothing was installed", "update" => "The update didn't work", "remove" => "It couldn't be taken away", "core" => "Roam's own code wasn't applied", _ => "${roam.safe(names(all.plugins, [last.name.clone()]))} wasn't applied" }
+    "<details class=\"group wrong\"><summary>$what</summary><pre>${roam.safe(last.text)}</pre></details>"
+}
+
+fn list(all: All, look: Look) -> str {
+    let own = ""
+    let ours = ""
+    let sorted = all.plugins.clone()
+    sorted.sort_by({ a, b => std.text.lower(a.title).cmp(std.text.lower(b.title)) })
+    for p in sorted { if p.own { own.push(row(p, all, look)) } else { ours.push(row(p, all, look)) } }
+    let newer: u64 = 0
+    for s in all.sources { if !s.newer.is_empty() { newer += 1 } }
+    let busy = ""
+    for d in all.doing { if d.what == "install" { busy = "<p class=\"note\">Installing… It is built on this computer, which can take a minute.</p>" } }
+    let from = ""
+    for s in all.sources {
+        let name = roam.safe(s.plugins.get_cloned(0) ?? "")
+        let end = if !s.newer.is_empty() { "<button on-click=\"see-update\" data-value=\"${roam.safe(s.id)}\">Update…</button>" } else { "" }
+        from.push("<li key=\"${roam.safe(s.id)}\"><a class=\"plugin\" href=\"#-/plugins/$name\"><span class=\"name\">${roam.safe(s.label)}</span><small${if s.problem.is_empty() { "" } else { " class=\"error\"" }}>${roam.safe(if s.problem.is_empty() { std.text.join(s.plugins, ", ") } else { s.problem.clone() })}</small></a>$end</li>")
+    }
+    let sources = if from.is_empty() { "" } else { "<h3>Where plugins of others come from</h3><ul class=\"rows\">$from<li><label class=\"grow\" for=\"automatic\">Look for updates once a day</label><input id=\"automatic\" type=\"checkbox\" role=\"switch\" on-change=\"automatic\"${if all.automatic { " checked" } else { "" }}></li></ul><div class=\"row\"><button on-click=\"check\"${if look.busy == "check" { " disabled" } else { "" }}>${if look.busy == "check" { "Looking…" } else { "Look now" }}</button></div>" }
+    let inside = "<div class=\"row over\"><button on-click=\"add\" aria-haspopup=\"dialog\">${roam.icon(roam.icons.ADD)}Add plugin</button></div>$busy<p class=\"error group\" role=\"alert\">${if look.step.is_empty() { roam.safe(look.problem) } else { "" }}</p>${went_wrong(all, "")}"
+    if !own.is_empty() { inside.push("<h3>Yours</h3><ul class=\"rows\">$own</ul>") }
+    inside.push("$sources${roam.slot("control.core", "", "null")}<h3>Roam's</h3><ul class=\"rows\">$ours</ul>${dialog(all, look)}")
+    roam.page("Plugins", inside).replace("class=\"view\"", "class=\"view plugins\"")
+}
+
+fn short(commit: str) -> str { commit[0..std.num.min(commit.len(), 10)].clone() }
+
+fn names(all: [Plugin], some: [str]) -> str {
+    let out: Vec<str> = []
+    for n in some { out.push(match find(all, n) { .Some(p) => p.title.clone(), .None => n.clone() }) }
+    std.text.join(out, ", ")
+}
+
+fn links(all: [Plugin], some: [str]) -> str {
+    let out: Vec<str> = []
+    for n in some { out.push("<a href=\"#-/plugins/${roam.safe(n)}\">${roam.safe(names(all, [n.clone()]))}</a>") }
+    std.text.join(out, ", ")
+}
+
+fn fact(name: str, html: str) -> str { "<li><span>$name</span><small class=\"fact\">$html</small></li>" }
+
+fn page(one: One, all: All, look: Look) -> str {
+    let p = one.plugin.clone()
+    let name = roam.safe(p.name)
+    let doing = ""
+    let id = one.source.clone().map({ move s => s.id.clone() }) ?? p.name.clone()
+    for d in all.doing { if d.name == p.name || d.name == id { doing = d.what.clone() } }
+    let facts = ""
+    if p.state != "new" { facts.push("<li><span class=\"grow\">On${if p.fixed.is_empty() { "" } else { "<small>Always, because ${roam.safe(p.fixed)}</small>" }}</span>${toggle(p, look)}</li>") }
+    facts.push(fact("State", match p.state { "live" => if p.changed { "Live, and its source changed since" } else { "Live" }, "off" => "Off. What it kept stays", "new" => "Not live yet", "starting" => "Starting…", _ => "Failed" }))
+    if !p.version.is_empty() { facts.push(fact("Version", roam.safe(p.version))) }
+    facts.push(fact("From", if one.source is .Some(s) { "${roam.safe(s.label)}${if s.ref.is_empty() { "" } else { " at ${roam.safe(s.ref)}" }}${if s.commit.is_empty() { "" } else { " · ${short(s.commit)}" }}" } else if !p.own { "Roam" } else if p.built_in { if p.uses_own { "Your copy of Roam's" } else { "Roam. You have a copy that isn't live" } } else { "You" }))
+    if p.own { facts.push(fact("Built with", "version ${p.libraries} of Roam's libraries${if p.libraries < all.libraries { ". Today's is ${all.libraries}" } else { "" }}")) }
+    facts.push(fact("Runs", if p.server { if p.page { "in the browser and on this computer, as you" } else { "on this computer, as you" } } else { "only in the browser" }))
+    if !p.needs.is_empty() { facts.push(fact("Needs", links(all.plugins, p.needs))) }
+    if !p.needed_by.is_empty() { facts.push(fact("Needed by", links(all.plugins, p.needed_by))) }
+    if p.own { facts.push(fact("Folder", "<code>${roam.safe(p.folder)}</code>")) }
+    let acts = ""
+    let off = if look.busy.is_empty() && doing.is_empty() { "" } else { " disabled" }
+    if p.own && (p.changed || p.state == "new" || p.state == "failed" || !p.uses_own) { acts.push("<button class=\"primary\" on-click=\"apply\" data-value=\"$name\"$off>${if doing == "apply" { "Building…" } else { "Apply" }}</button>") }
+    if one.source.clone() is .Some(s) { if !s.newer.is_empty() { acts.push("<button class=\"primary\" on-click=\"see-update\" data-value=\"${roam.safe(s.id)}\"$off>${if doing == "update" { "Updating…" } else { "Update…" }}</button>") } }
+    if p.built_in && !p.own { acts.push("<button on-click=\"edit\" data-value=\"$name\"$off>Edit a copy</button>") }
+    if p.uses_own && one.source.is_none() { acts.push("<button on-click=\"undo\" data-value=\"$name\"$off>${if p.built_in { "Back to Roam's" } else { "Stop using it" }}</button>") }
+    if p.own && p.libraries < all.libraries { acts.push("<button on-click=\"today\" data-value=\"$name\"$off>Build with today's libraries</button>") }
+    if one.source.clone() is .Some(s) { acts.push("<button on-click=\"remove\" data-value=\"${roam.safe(s.id)}\"$off>Take away…</button>") }
+    let out = "${up()}<h1>${roam.safe(p.title)}</h1><p class=\"note lead\">${roam.safe(p.about)}</p><ul class=\"rows\">$facts</ul><div class=\"row over\">$acts</div><p class=\"error group\" role=\"alert\">${if look.step.is_empty() { roam.safe(look.problem) } else { "" }}</p>${went_wrong(all, p.name)}"
+    if !p.why.is_empty() { out.push("<h3>${if p.state == "live" { "What broke in the version after this one" } else { "What went wrong" }}</h3><pre>${roam.safe(p.why)}</pre>") }
+    if !one.changes.files.is_empty() { out.push("<h3>What applying it changes</h3>${changes(one.changes)}") }
+    if !one.readme.is_empty() { out.push("<div class=\"reply group about\">${roam.markdown(one.readme)}</div>") }
+    "<div class=\"view plugins\">$out</div>${dialog(all, look)}"
+}
+
+fn changes(c: Changes) -> str {
+    let out = ""
+    for f in c.files { out.push("<li><span class=\"who\">${roam.safe(f.file)}</span><span>${match f.what { "new" => "new, ", "gone" => "gone, ", _ => "" }}+${f.added} −${f.removed}</span></li>") }
+    "<ul class=\"rows\">$out</ul>${diff(c.diff)}"
+}
+
+fn diff(text: str) -> str {
+    if text.is_empty() { return "" }
+    let out = ""
+    for line in text.lines() { out.push(if line.starts_with("+") { "<ins>${roam.safe(line)}</ins>\n" } else if line.starts_with("-") { "<del>${roam.safe(line)}</del>\n" } else { "${roam.safe(line)}\n" }) }
+    "<details class=\"group\"><summary>The lines</summary><pre class=\"diff\">$out</pre></details>"
+}
+
+// ---- Dialogs
+
+fn dialog(all: All, look: Look) -> str {
+    let wrong = "<p class=\"error\" role=\"alert\">${roam.safe(look.problem)}</p>"
+    match look.step {
+        "add" => match look.found.clone() {
+            .Some(p) => preview(p)
+            .None => "<dialog on-close=\"close\" aria-label=\"Add plugin\"><header>Add plugin</header><form on-submit=\"look-up\"><input name=\"source\" aria-label=\"Where it comes from\" placeholder=\"github.com/ann/clock or a folder\" value=\"${roam.safe(look.typed)}\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required autofocus><p class=\"note\">A Git repository, with # and a branch or tag if you like, or a folder on Roam's computer. You see what it is before anything runs.</p>$wrong<menu><button class=\"primary\"${if look.busy.is_empty() { "" } else { " disabled" }}>${if look.busy.is_empty() { "Look it up" } else { "Looking…" }}</button></menu></form></dialog>"
+        }
+        "others" => {
+            let p = find(all.plugins, look.name) ?? return ""
+            let list = roam.safe(names(all.plugins, look.others))
+            let count = look.others.len() + 1
+            let title = roam.safe(p.title)
+            if look.on { return "<dialog on-close=\"close\" aria-label=\"Turn on $title\"><header>Turn on $title?</header><p>It can't work without $list, which ${if count == 2 { "is" } else { "are" }} off.</p><menu><button on-click=\"alone\">Only $title</button><button class=\"primary\" on-click=\"all\">Turn on all $count</button></menu></dialog>" }
+            "<dialog on-close=\"close\" aria-label=\"Turn off $title\"><header>Turn off $title?</header><p>$list can't work without it.</p><menu><button on-click=\"alone\">Only $title</button><button class=\"primary\" on-click=\"all\">Turn off all $count</button></menu></dialog>"
+        }
+        "remove" => {
+            for s in all.sources { if s.id == look.name { return "<dialog on-close=\"close\" aria-label=\"Take away\"><header>Take away ${roam.safe(s.label)}?</header><p>${roam.safe(names(all.plugins, s.plugins))} will be gone. What was kept stays${if s.address.is_empty() { ", and so does the folder." } else { ". What was changed in their code here is gone too." }}</p><menu><button class=\"danger\" on-click=\"removed\" data-value=\"${roam.safe(s.id)}\">Take away</button></menu></dialog>" } }
+            ""
+        }
+        "update" => {
+            let u = look.update.clone() ?? return "<dialog on-close=\"close\" aria-label=\"Update\"><header>Update</header>${if look.problem.is_empty() { "<p class=\"note\">Looking what is new…</p>" } else { wrong }}</dialog>"
+            let news = ""
+            for n in u.news { news.push("<li><span class=\"who\">${roam.safe(n)}</span></li>") }
+            let edited = if u.edited.is_empty() { "" } else { "<p>You changed ${roam.safe(std.text.join(u.edited, ", "))}. That is put aside, and `git stash pop` in the folder brings it back.</p>".replace("`git stash pop`", "<code>git stash pop</code>") }
+            "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Update\"><header>Update from ${roam.safe(u.label)}</header>${if u.files.is_empty() { "<p>There is nothing newer.</p>" } else { "<ul class=\"rows\">$news</ul><p class=\"note\">${u.files.len()} ${if u.files.len() == 1 { "file changes" } else { "files change" }}</p>${diff(u.diff)}$edited<menu><button class=\"primary\" on-click=\"update\">Update</button></menu>" }}</dialog>"
+        }
+        _ => ""
+    }
+}
+
+/// What a source has, before anything of it is built.
+fn preview(p: Preview) -> str {
+    let out = ""
+    let may = true
+    let server = false
+    let turns_on: Vec<str> = []
+    for o in p.plugins {
+        let needs: Vec<str> = []
+        for n in o.needs {
+            needs.push(n.name.clone())
+            if n.state == "off" && !turns_on.contains(n.name) { turns_on.push(n.name.clone()) }
+        }
+        if !o.problem.is_empty() { may = false }
+        if o.server { server = true }
+        let facts: Vec<str> = []
+        facts.push(if o.server { "Runs on this computer" } else { "Only draws in the browser" })
+        if !needs.is_empty() { facts.push("Needs ${std.text.join(needs, ", ")}") }
+        facts.push("Made with version ${o.libraries} of Roam's libraries")
+        out.push("<li key=\"${roam.safe(o.name)}\"><div class=\"offer\"><strong>${roam.safe(o.title)}</strong> <small>${roam.safe("${o.name}${if o.version.is_empty() { "" } else { " ${o.version}" }}")}</small><p>${roam.safe(if o.about.is_empty() { "It doesn't say what it is for." } else { o.about.clone() })}</p><small>${roam.safe(std.text.join(facts, " · "))}</small>${if o.problem.is_empty() { "" } else { "<p class=\"error\">${roam.safe(o.problem)}</p>" }}${if o.readme.is_empty() { "" } else { "<details><summary>README</summary><div class=\"reply\">${roam.markdown(o.readme)}</div></details>" }}</div></li>")
+    }
+    let by = if p.commit.is_empty() { "" } else { "<p class=\"note\">${if p.author.is_empty() { "" } else { "Last changed by ${roam.safe(p.author)}, <time at=\"${p.at}\"></time> · " }}${short(p.commit)}</p>" }
+    let risk = if server { "It runs as you, so it can read, change and send whatever you can. Install it only from someone you trust." } else { "It can't reach files, but it can do in Roam what you can." }
+    "<dialog class=\"wide\" on-close=\"close\" aria-label=\"Install\"><header>${roam.safe(p.label)}</header>$by<ul class=\"rows\">$out</ul>${if turns_on.is_empty() { "" } else { "<p>This turns on ${roam.safe(std.text.join(turns_on, ", "))}.</p>" }}<p>$risk</p><menu><button on-click=\"close\">Not now</button>${if may { "<button class=\"primary\" on-click=\"install\" data-value=\"${roam.safe(p.ticket)}\">Install</button>" } else { "" }}</menu></dialog>"
+}
+
+// ---- Roam's own code
+
+/// Only there once somebody copied it to change it.
+fn core(a: roam.Asked) -> roam.Answer {
+    let c = roam.data<Core>(a, "control/core") ?? return roam.Answer {}
+    let look = roam.from<Look>(a.state) ?? Look {}
+    if a.what == "happened" {
+        return match a.happened.name {
+            "apply" => with(Look { busy: "core" }, call("begin", roam.json(Begin { what: "core" }), "done"))
+            "back" => with(Look { busy: "core" }, call("undo-core", std.json.Value.Null, "done"))
+            _ => roam.state(Look { problem: if a.happened.ok { "" } else { a.happened.value.clone() } })
+        }
+    }
+    if c.folder.is_empty() { return roam.Answer {} }
+    let building = false
+    for d in (roam.data<All>(a, "control/list") ?? All { plugins: [] }).doing { if d.what == "core" { building = true } }
+    let off = if building || !look.busy.is_empty() { " disabled" } else { "" }
+    let files = ""
+    for f in c.changed { files.push("<li><span class=\"who\">${roam.safe(f)}</span></li>") }
+    let apply = if c.changed.is_empty() && c.own && !building { "" } else { "<button class=\"primary\" on-click=\"apply\"$off>${if building { "Building…" } else { "Apply" }}</button>" }
+    roam.Answer { html: "<h3>Roam's own code</h3><ul class=\"rows\">${fact("In use", if c.own { "Your copy" } else { "As it was shipped" })}${fact("Your copy", "<code>${roam.safe(c.folder)}</code>")}</ul>${if files.is_empty() { "" } else { "<details class=\"group\"><summary>${c.changed.len()} changed since it was applied</summary><ul class=\"rows\">$files</ul></details>" }}<div class=\"row over\">$apply${if c.own { "<button on-click=\"back\"$off>Back to the shipped one</button>" } else { "" }}</div>${if building { "<p class=\"note\">Building takes some minutes. Roam then restarts by itself.</p>" } else { "" }}<p class=\"error group\">${roam.safe(look.problem)}</p>${if c.problem.is_empty() { "" } else { "<details class=\"group\"><summary>Why the last version gave way</summary><pre>${roam.safe(c.problem)}</pre></details>" }}" }
+}
+
+const STYLE: str = """
+.plugins .up { margin: 0 0 4px -8px; padding: 0 8px 0 2px }
+.view.plugins .lead { margin: -8px 0 16px }
+.plugins .about { margin-top: 32px }
+.over { margin-top: 16px }
+h1 + .over { margin-top: 0 }
+.over:empty, .plugins .error.group:empty { display: none }
+.plugins .plugin { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, auto) auto; justify-content: start; gap: 0 8px; padding: 5px 0; color: inherit; text-decoration: none }
+.plugins .plugin .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.plugins .plugin small { grid-column: 1 / -1; overflow-wrap: anywhere }
+.plugins .plugin small.error { color: var(--studio-failed) }
+.plugins .how { font: 400 var(--studio-small)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+.plugins .how.failed { color: var(--studio-failed) }
+.plugins .rows > li:has(> .plugin):hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.plugins .rows .fact { text-align: end; padding-right: 4px; overflow-wrap: anywhere }
+.plugins .wrong > summary { color: var(--studio-failed) }
+.plugins :is(ins, del) { text-decoration: none }
+.plugins ins, dialog ins { color: var(--semantic-color-text-positive); text-decoration: none }
+.plugins del, dialog del { color: var(--studio-failed); text-decoration: none }
+.offer { flex: 1; min-width: 0; padding: 8px 0; overflow-wrap: anywhere }
+.offer p { margin: 4px 0 }
+.offer > p + small { display: block }
+.set > summary { width: 100% }
+/* The switch of all stays beside their name, and not in the middle of what unfolds. */
+.tools-here li:has(> .set[open]) { align-items: start }
+.tools-here li:has(> .set) > input { margin-top: 4px }
+.set > .rows { margin: 0 -8px 0 0 }
+.set > summary > .name { flex: 1; color: var(--studio-ink) }
+"""
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }
+
+test "one that others need takes them along, and one that needs others too" {
+    let all: Vec<Plugin> = [Plugin { name: "a", title: "A", state: "live", needed_by: ["b"] }, Plugin { name: "b", title: "B", state: "live", needs: ["a"], needed_by: ["c"] }, Plugin { name: "c", title: "C", state: "live", needs: ["b"] }]
+    assert others(all, "a", false) == ["b", "c"] && others(all, "c", false).is_empty()
+    all[0].state = "off"
+    all[1].state = "off"
+    assert others(all, "c", true) == ["b", "a"] && others(all, "a", true).is_empty()
+}

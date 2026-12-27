@@ -169,6 +169,8 @@ fn drawn(p: Place, me: roam.Me, look: Look) -> str {
     let away = ""
     for t in p.away { away.push(row(t, p)) }
     if !away.is_empty() { out.push("<h3>In the archive</h3><div class=\"list card\">$away</div>") }
+    // What plugins set for a place, such as the tools that agents have there.
+    if p.here.archived == 0 { out.push(roam.slot("place.sets", at, roam.json(p.here).encode())) }
     // All of Roam has this under People.
     if !root { out.push("<h3>Who gets in</h3>${roam.slot_from("people.access", at, "access/$at")}") }
     "$out</div>${dialog(p, look)}"

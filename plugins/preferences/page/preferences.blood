@@ -1,0 +1,24 @@
+/// The page Preferences, which other plugins add rows to in the slot `preferences`, and the first of them: light, dark, or as the device has it.
+namespace preferences.page
+
+@derive(std.Json)
+struct Mine { pub theme: str = "system" }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    if a.what == "parts" { return roam.Answer { parts: [
+        roam.Part { name: "view", slot: "view.preferences", title: "Preferences", icon: roam.icons.SETTINGS, settings: "none", order: 20 },
+        roam.Part { name: "theme", slot: "preferences", order: 50, reads: ["preferences/mine"] },
+        roam.Part { name: "colors", slot: "over", reads: ["preferences/mine"] },
+    ] } }
+    if a.part == "view" { return roam.Answer { html: roam.page("Preferences", roam.slot("preferences", "", "null")) } }
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "preferences/set", args: roam.json(Mine { theme: a.happened.value.clone() }) }] } }
+    let mine = roam.data<Mine>(a, "preferences/mine") ?? return roam.Answer {}
+    // `light-dark()`, which every color is written with, goes by this.
+    if a.part == "colors" { return roam.Answer { html: "<style>:root { color-scheme: ${match mine.theme { "light" => "light", "dark" => "dark", _ => "light dark" }} }</style>" } }
+    let options = ""
+    for one in [("system", "As the device has it"), ("light", "Light"), ("dark", "Dark")] { options.push("<option value=\"${one.0}\"${if one.0 == mine.theme { " selected" } else { "" }}>${one.1}</option>") }
+    roam.Answer { html: "<h3>Look</h3><ul class=\"rows\"><li><label class=\"grow\" for=\"theme\">Theme</label><select id=\"theme\" on-change=\"theme\">$options</select></li></ul>" }
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

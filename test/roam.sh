@@ -4,9 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . test/lib.sh
 work=$(mktemp -d)
-export ROAM_DATA=$work/data
+export ROAM_DATA=$work/data ANTHROPIC_BASE_URL=http://127.0.0.1:$model_port ANTHROPIC_API_KEY=test-key ROAM_MODELS=$work/models.json ROAM_MODEL=anthropic/test
+sed "s/:1\"/:$model_port\"/g" test/models.json > "$work/models.json"
+python3 test/model.py $model_port & model=$!
 bin/roam $port 2> "$work/err" & roam=$!
-trap '{ kill $roam; wait $roam; } 2> /dev/null || true; rm -rf "$work"' EXIT
+trap '{ kill $model $roam; wait $roam; } 2> /dev/null || true; rm -rf "$work"' EXIT
 up $port
 code=$work/data/core/source/server/main.blood
 ask() { curl -s -b "roam=$(cat "$work/data/token")" http://127.0.0.1:$port/api/sessions; }
@@ -14,9 +16,18 @@ want() { [[ $1 == *"$2"* ]] || { echo "FAIL ($3): wanted $2 in: $1"; exit 1; }; 
 
 comes 'cat "$work/err"' "/?token=" "the sign-in link"
 want "$(bin/roam apply 2>&1 || true)" "no copy" "apply before edit"
-bin/roam edit 2> /dev/null
+me() { curl -s -b "roam=$(cat "$work/data/token")" -H 'X-Roam: 1' "$@"; }
+control() { bin/plugin ask control "$@" 2>&1 || true; }
+soon 60 test -S "$work/data/run/control.sock"; chat=$(me -d "{\"cwd\":\"$work\"}" http://127.0.0.1:$port/api/sessions | jq -r .id)
+want "$(control core)" '"folder":"","own":false' "there is no copy of Roam's own code"
+want "$(control edit-core)" "core/source" "the page and the agent make one too"
 change "$code" 's|if req.route_id == VERSION {|if req.route_id == SESSIONS { return http.Response.text(200, "changed by itself") }\n    &|'
-want "$(bin/roam apply 2>&1)" "the new Roam is live" "a change to the server"
+want "$(control core)" '"changed":["server/main.blood"]' "which files changed"
+# An agent applies it, and goes on after the restart.
+me -d '{"text":"RUN {\"name\":\"control__apply_core\",\"input\":null}"}' http://127.0.0.1:$port/api/sessions/$chat/say
+log() { cat "$work/data/sessions/$chat/1/log.jsonl"; }
+soon 500 grep -q '"kind":"result"' "$work/data/sessions/$chat/1/log.jsonl"
+want "$(log | jq -r 'select(.kind=="result").text')" "the new Roam is live" "a change to the server, by an agent"
 want "$(ask)" "changed by itself" "the new server answers"
 # What Roam gives plugins changes: a role is an object now. A plugin of the person was built with the libraries of before.
 mkdir -p "$work/data/plugins/asker/server"; sed 's/starter/asker/g' starter/server/package.blood > "$work/data/plugins/asker/server/package.blood"
@@ -40,10 +51,15 @@ host=$work/data/core/source/host/core.blood; world=$work/data/core/source/world/
 change "$host" 's|^pub struct Say |pub struct RoleNow { pub role: str }\n\n@derive(std.Json, roam.Shape)\n&|; s|asks("role", roam.shape<RoleOf>(), text.clone())|asks("role", roam.shape<RoleOf>(), roam.shape<RoleNow>())|; s|asked<str>("role", \(.*\)) ?? "none", least|(asked<RoleNow>("role", \1) ?? RoleNow { role: "none" }).role, least|'
 change "$world" 's|std.json.encode(look({ t => t.role_of(r.by, r.at) })?)|std.json.encode(host.RoleNow { role: look({ t => t.role_of(r.by, r.at) })? })|'
 v=$(sed -n 's/^pub const VERSION: u64 = //p' roam/contract.blood)
-want "$(bin/roam apply 2>&1 || true)" "\`role\` changed since version $v was live" "a change to what plugins get without a new version"
+want "$(control begin '{"what":"core"}')" '"' "the page starts it"
+over() { [ "$(control list | jq -r '.doing|length')" = 0 ]; }
+soon 400 over; want "$(control list | jq -r '"\(.last.ok) \(.last.text)"')" "false nothing changed, because" "a change to what plugins get without a new version"
+want "$(control list | jq -r .last.text)" "\`role\` changed since version $v was live" "says what is wrong"
 change "$work/data/core/source/roam/contract.blood" "s/const VERSION: u64 = $v/const VERSION: u64 = $((v + 1))/"
+want "$(bin/roam apply 2>&1 || true)" "the libraries of version $v are missing" "a new version needs the libraries of the one before it"
+(cd "$work/data/core/source" && tools/keep_libraries.sh $v HEAD)
 want "$(bin/roam apply 2>&1 || true)" "\`role\` changed since version $v, and nothing answers" "a new version that leaves older plugins out"
-change "$work/data/core/source/host/things.blood" 's/make_thing/form_thing/g'
+for f in $(grep -rl make_thing "$work/data/core/source/host" "$work/data/core/source/plugins" --include=*.blood); do change "$f" 's/make_thing/form_thing/g'; done
 change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: '$v', takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|'
 change "$world" 's|std.json.encode(host.RoleNow {.*|{ let now = look({ t => t.role_of(r.by, r.at) })?; if c.version == '$v' { std.json.encode(now) } else { std.json.encode(host.RoleNow { role: now }) } }|'
 want "$(bin/roam apply 2>&1)" "the new Roam is live" "with an answer for them"

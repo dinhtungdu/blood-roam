@@ -29,6 +29,8 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] A pane next to the chat asks plugins as the main conversation, so `@` and `/` in a subagent's box look in the folder of the chat
 - [ ] The bars, the list, the sheets and Back on a real iPhone. Only Chrome was tried. The lifted card under the app and the row in use needs Safari 26 to glide, and stands still before
 - [ ] The sidebar's width by dragging, the list on a phone by a swipe, and a project's own menu
+- [ ] A subagent has the tools that were on when it was started. One that is switched on later isn't there for it
+- [ ] A plugin of others from a real address on the internet, all the way. Fetching one was tried over HTTPS, and never over SSH
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 

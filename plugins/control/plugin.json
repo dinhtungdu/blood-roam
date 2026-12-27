@@ -1,0 +1,7 @@
+{
+  "title": "Plugins",
+  "about": "This page: which plugins there are, on and off, and those that others made. Also which tools agents have in a place.",
+  "needs": [
+    "things"
+  ]
+}

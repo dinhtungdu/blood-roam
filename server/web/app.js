@@ -5,6 +5,14 @@ import { createPage } from "./core.js"
 let leaving = false // what is asked while the page goes away still has to arrive
 const post = (path, body) => fetch(path, { method: "POST", keepalive: leaving, headers: { "X-Roam": "1", "X-Roam-At": (typeof body?.at === "string" && body.at) || (current?.conversation ?? "roam"), "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) })
 
+// The page begins in the colors it was left in, light or dark, before any plugin can say which.
+const colors = document.querySelector("meta[name=color-scheme]")
+colors.content = localStorage.getItem("colors") || colors.content
+addEventListener("pagehide", () => {
+  const now = getComputedStyle(document.documentElement).colorScheme
+  if (now !== "normal") localStorage.setItem("colors", now)
+})
+
 const safe = location.pathname === "/safe" // shows only the built-in plugins
 let sessions = []
 let projects = null // the ones the person sees, so that an address of one is known as such
@@ -431,6 +439,7 @@ async function load(name) {
     return setTimeout(tick)
   }
   if (name === "choice") return page.setData({ choice: await get("/api/choice", null) })
+  if (name === "picked") return
   // A name for this visit that no other page has, also not a copy of this tab.
   if (name === "visit") return setTimeout(() => page.setData({ visit: [...crypto.getRandomValues(new Uint32Array(3))].map((n) => n.toString(36)).join("") }))
   if (name === "offset") return setTimeout(() => page.setData({ offset: -new Date().getTimezoneOffset() }))
@@ -552,6 +561,7 @@ function tellDone(said, call) {
   if (said) doneTimer = setTimeout(end, DONE_MS)
 }
 
+let picked = null // the model for the next chat in one place
 const ACTIONS = {
   done: ({ said, undo }) => tellDone(said, undo),
   async undo() {
@@ -589,14 +599,18 @@ const ACTIONS = {
   },
   stop: ({ conversation }) => ask(`/api/sessions/${conversation}/stop`),
   // Without a conversation it is what the next chat starts with.
-  async choose({ conversation, model, level }) {
+  // With a place it is only for the next chat that begins there, because that place has a model of its own.
+  async choose({ conversation, model, level, at }) {
+    if (!conversation && at) return page.setData({ picked: (picked = { model, level, at }) })
     const done = await ask(conversation ? `/api/sessions/${conversation}/model` : "/api/choice", { model, level })
     if (done.ok) page.setData({ choice: { model, level } })
     return done
   },
-  async new({ cwd, at, on, text, files, mentions }) {
-    const made = await ask("/api/sessions", { cwd: cwd ?? "", at: at ?? "roam", on: on ?? "", text: text ?? "", files: files ?? [], mentions: mentions ?? [] })
+  async new({ cwd, at, on, text, files, mentions, model, level }) {
+    const own = model ? { model, level: level ?? "" } : picked?.at === (at ?? "roam") ? { model: picked.model, level: picked.level } : {}
+    const made = await ask("/api/sessions", { cwd: cwd ?? "", at: at ?? "roam", on: on ?? "", text: text ?? "", files: files ?? [], mentions: mentions ?? [], ...own })
     if (!made.ok) return made
+    if (picked) page.setData({ picked: (picked = null) })
     await refresh()
     page.go(made.answer.id)
     return made

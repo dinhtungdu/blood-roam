@@ -20,6 +20,13 @@ struct Where { pub at: str = "", pub cwd: str = "", pub on: str = "", pub step: 
 @derive(std.Json)
 struct Start { pub at: str = "roam", pub cwd: str = "", pub on: str = "" }
 
+/// What is set for a place, as `chats` answers it.
+@derive(std.Json)
+struct Set { pub cwd: str = "", pub on: str = "" }
+
+@derive(std.Json)
+struct Starts { pub at: str, pub now: Set, pub on_name: str = "" }
+
 @derive(std.Json)
 struct Box { pub start: Start }
 
@@ -32,7 +39,7 @@ struct Computers { pub computers: Vec<Computer> = [] }
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "home", slot: "home", reads: ["requests", "sessions", "me", "minute", "offset", "parts/home.rows"] },
-        roam.Part { name: "start", slot: "start", reads: ["me", "sessions", "computers@1/list"] },
+        roam.Part { name: "start", slot: "start", reads: ["me", "sessions", "computers@1/list", "chats@2/starts"] },
         // What a chat is at. Each is asked for by itself, so a row changes its words and nothing around it.
         roam.Part { name: "working", slot: "home.working" },
         roam.Part { name: "needs", slot: "home.needs" },
@@ -53,7 +60,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
             if a.what == "happened" { return picked(a.happened, w) }
             let none = (roam.data<Vec<roam.Session>>(a, "sessions") ?? []).is_empty()
             let behind = if a.given.is_null() { "" } else { roam.slot("start.behind", "", "null") }
-            roam.Answer { html: start(w, me, fixed, (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers, none || !a.given.is_null()).replace("<div class=\"start\">", "<div class=\"start\">$behind") }
+            roam.Answer { html: start(w, me, fixed, (roam.data<Computers>(a, "computers@1/list") ?? Computers {}).computers, roam.data<Vec<Starts>>(a, "chats@2/starts") ?? [], none || !a.given.is_null()).replace("<div class=\"start\">", "<div class=\"start\">$behind") }
         }
         // Nothing yet is thinking.
         "working" => roam.Answer { html: said(roam.from<str>(a.given), "Thinking") }
@@ -172,7 +179,7 @@ fn picked(h: roam.Happened, w: Where) -> roam.Answer {
     roam.state(Where { at: w.at.clone(), cwd: w.cwd.clone(), on: w.on.clone(), step: step.clone() })
 }
 
-fn start(w: Where, me: roam.Me, fixed: str, computers: [Computer], greets: bool) -> str {
+fn start(w: Where, me: roam.Me, fixed: str, computers: [Computer], starts: [Starts], greets: bool) -> str {
     let at = if fixed.is_empty() { w.at.clone() } else { fixed.clone() }
     let project = ""
     let may: Vec<roam.Project> = []
@@ -190,7 +197,13 @@ fn start(w: Where, me: roam.Me, fixed: str, computers: [Computer], greets: bool)
     if !anywhere && may.is_empty() { return "" }
     let on = ""
     for c in computers { if c.id == w.on { on = c.name.clone() } }
-    let folder = if w.cwd.is_empty() && on.is_empty() { "" } else { "${if w.cwd.is_empty() { "the home folder" } else { w.cwd.clone() }}${if on.is_empty() { "" } else { " at $on" }}" }
+    // What is set for the place, as long as the person says nothing else.
+    let cwd = w.cwd.clone()
+    if cwd.is_empty() && w.on.is_empty() { for s in starts { if s.at == (if at.is_empty() { "roam" } else { at }) {
+        cwd = s.now.cwd.clone()
+        on = s.on_name.clone()
+    } } }
+    let folder = if cwd.is_empty() && on.is_empty() { "" } else { "${if cwd.is_empty() { "the home folder" } else { cwd.clone() }}${if on.is_empty() { "" } else { " at $on" }}" }
     let words = if !project.is_empty() { "Work on <b>${roam.safe(project)}</b>${if folder.is_empty() { "" } else { " in <b>${roam.safe(folder)}</b>" }}" } else if folder.is_empty() { "Work <b>without a project</b>" } else { "Work in <b>${roam.safe(folder)}</b>" }
     let menu = match w.step {
         "where" => {

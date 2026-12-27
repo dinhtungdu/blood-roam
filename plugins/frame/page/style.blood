@@ -3,10 +3,9 @@
 namespace frame.page
 
 /// The values, by Studio's names for its own and Elanor's names for the ones Studio lays over Pi. So its CSS can be copied here as it is.
-/// `light-dark()` follows the device. Never write a color or a corner of your own in a plugin: use these.
+/// `light-dark()` follows the device, or what the person chose, which the plugin `preferences` draws. Never write a color or a corner of your own in a plugin: use these.
 const VALUES: str = """
 :root {
-  color-scheme: light dark;
   /* Two planes: the ground the window is made of, and the panes that lie on it. Everything else is ink. */
   --studio-ground: light-dark(#f1f1ef, #0b0b0c);
   --studio-pane: light-dark(#ffffff, #151517);
@@ -121,7 +120,7 @@ header { display: flex; align-items: center; gap: 6px; flex: none; height: 36px;
 /* ---- Words */
 h1 { margin: 0 0 16px; font: var(--semantic-typography-heading-app-2); letter-spacing: -0.018em }
 h2, h3 { margin: 32px 12px 8px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
-h1 + :is(h2, h3) { margin-top: 0 }
+h1 + :is(h2, h3), h1 + roam-slot > roam-part:first-child > :is(h2, h3):first-child { margin-top: 0 }
 strong, b { font-weight: 600 }
 small, .note { font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
 .note { margin: 8px 0 }
@@ -165,6 +164,14 @@ input, textarea, select { width: 100%; min-height: 32px; padding: 6px 12px; bord
 /* Its arrow is a grey that reads on light and dark, because a picture can't follow them. */
 select { appearance: none; padding-right: 32px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); text-overflow: ellipsis; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23858580'%3E%3Cpath d='M480-333 240-573l51-51 189 189 189-189 51 51-240 240Z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; background-size: 16px }
 input:is([type=checkbox], [type=radio]) { flex: none; width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--semantic-color-background-fill-selected) }
+/* A switch. A phone gets the same one with more around it to press. */
+input[role=switch] { appearance: none; position: relative; width: 34px; min-height: 20px; height: 20px; padding: 0; border-radius: 10px; background: var(--semantic-color-background-fill-secondary-active); cursor: pointer; transition: background-color var(--studio-quick) }
+input[role=switch]::before { content: ''; position: absolute; inset: 2px auto 2px 2px; width: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); transition: translate var(--studio-quick) }
+input[role=switch]::after { content: ''; position: absolute; inset: -12px -8px }
+input[role=switch]:checked { background: var(--semantic-color-background-fill-selected) }
+input[role=switch]:checked::before { translate: 14px 0 }
+input[role=switch]:focus-visible { outline-offset: 2px }
+input[role=switch]:disabled { opacity: 0.4; cursor: default }
 /* Words over a field begin where the words in it do. */
 label { display: block; margin: 12px 12px 6px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
 .check { display: flex; align-items: center; gap: 12px; min-height: 32px; margin: 8px 0; padding: 0 12px; color: var(--studio-ink); font: var(--semantic-typography-ui-primary) }
@@ -193,11 +200,18 @@ menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin: 16px 0
 .rows > * { display: flex; align-items: center; gap: 8px; min-height: 41px; padding: 4px 8px 4px 12px; color: inherit }
 .rows > * + * { border-top: 1px solid var(--semantic-color-border-secondary) }
 .rows small { flex: 1; min-width: 0 }
+/* The words of a row that has a field or a switch at its end. */
+.grow, label.grow { flex: 1; min-width: 0; margin: 0; color: inherit; font: inherit; overflow-wrap: anywhere }
+.grow > small { display: block }
 .rows .who { overflow-wrap: anywhere }
 .rows > * > span:last-child { flex: none; padding-right: 4px; font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
 /* What a setting is set to is a field only when it is pointed at. */
 .rows select { flex: none; width: auto; max-width: 60%; min-height: 28px; padding: 4px 28px 4px 8px; background-color: transparent }
 .rows select:is(:hover, :focus) { background-color: var(--semantic-color-background-fill-ghost-neutral-hover) }
+/* So is what is written in one. */
+.rows input:not([type]), .rows input.number { flex: 0 1 260px; min-width: 0; min-height: 28px; padding: 4px 8px; background-color: transparent; font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); text-align: end }
+.rows input.number { flex: 0 0 96px }
+.rows input:not([type]):is(:hover, :focus) { background-color: var(--semantic-color-background-fill-ghost-neutral-hover) }
 /* A button in a row is a small raised key on it. */
 .rows button:not(.quiet) { flex: none; min-height: 28px; background: var(--studio-raised); box-shadow: var(--studio-lift) }
 .rows button:not(.quiet):hover { background: var(--semantic-color-background-fill-secondary-hover) }
@@ -303,7 +317,7 @@ th { font-weight: 500; color: var(--semantic-color-text-secondary) }
 dialog { --semantic-color-background-fill-secondary: light-dark(#f1f1ef, #2c2c31); --semantic-color-background-fill-secondary-hover: light-dark(#eaeae7, #35353b); width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 16px; border: 0; border-radius: var(--studio-field-radius); background: var(--studio-raised); box-shadow: var(--studio-float); color: inherit; animation: come var(--studio-glide) }
 dialog.wide { width: min(480px, calc(100vw - 32px)) }
 dialog::backdrop { background: var(--semantic-color-background-backdrop); animation: fade var(--studio-quick) }
-dialog header { height: auto; min-height: 32px; padding: 0; justify-content: space-between; font: var(--semantic-typography-heading-app-6) }
+dialog header { height: auto; min-height: 32px; padding: 0; justify-content: space-between; overflow-wrap: anywhere; font: var(--semantic-typography-heading-app-6) }
 /* Its words end where the fields under it do. */
 dialog header > .quiet { margin-right: -12px }
 dialog p { margin: 12px 0 0 }
@@ -332,7 +346,7 @@ dialog p { margin: 12px 0 0 }
   header .word { display: none }
   .tabs a { position: relative; min-height: 38px }
   /* Under 16 an iPhone would zoom in on what is written in. */
-  input, textarea, select, .rows select { min-height: 38px; font-size: 1rem }
+  input:not([type=checkbox], [type=radio]), textarea, select, .rows select, .rows input:not([type]) { min-height: 38px; font-size: 1rem }
   summary { position: relative }
   summary::before { content: ''; position: absolute; inset: -4px 0 }
   .rows > * { min-height: 49px }
