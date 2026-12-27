@@ -26,7 +26,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if me.role != "admin" { return roam.Answer { html: if a.part == "view" { "<p class=\"note center\">Only someone who manages all of Roam can add computers</p>" } else { "" } } }
     if a.part == "link" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
-        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/computers\"${if place.kind == "view" && place.name == "computers" { " aria-current=\"page\"" } else { "" }}>Computers</a></div>" }
+        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/computers\"${if place.kind == "view" && place.name == "computers" { " aria-current=\"page\"" } else { "" }}>${roam.icon(roam.icons.COMPUTER)}<span class=\"name\">Computers</span></a></div>" }
     }
     let look = roam.from<Look>(a.state) ?? Look {}
     if a.what == "happened" { return happened(a.happened, look) }
@@ -66,13 +66,13 @@ fn happened(h: roam.Happened, look: Look) -> roam.Answer {
 }
 
 fn view(all: All, me: roam.Me, look: Look) -> str {
-    let out = "<header><a class=\"button back\" href=\"#\" aria-label=\"Sessions\">‹</a><strong>Computers</strong></header><div class=\"view people\"><p class=\"note\">A chat can work on another computer over SSH: its commands, files, Git and terminals are then there. Pick the computer when you make a chat.</p>"
+    let out = "<p class=\"note\">A chat can work on another computer over SSH: its commands, files, Git and terminals are then there. Pick the computer when you make a chat.</p>"
     for c in all.computers {
         let id = roam.safe(c.id)
         let where = "${if c.user.is_empty() { "" } else { "${c.user}@" }}${c.address}${if c.port == 22 { "" } else { ":${c.port}" }}"
         let place = "all of Roam"
         for p in me.projects { if c.at == "project/${p.id}" { place = p.name.clone() } }
-        out.push("<section class=\"invite\" key=\"$id\"><h3>${roam.safe(c.name)}</h3><p class=\"note\">${roam.safe(where)}, for ${roam.safe(place)}, ${if c.own { "with this computer's SSH setup" } else { "with Roam's key" }}</p>")
+        out.push("<section class=\"group\" key=\"$id\"><h3 style=\"margin-inline: 0\">${roam.safe(c.name)}</h3><p class=\"note\">${roam.safe(where)}, for ${roam.safe(place)}, ${if c.own { "with this computer's SSH setup" } else { "with Roam's key" }}</p>")
         if !c.seen.is_empty() {
             let warn = if c.known && c.seen != c.shown { "<p class=\"error\">It shows another key than the one you trusted, ${roam.safe(c.shown)}. That can be an attack. Only trust it when you know why it changed.</p>" } else { "" }
             out.push("$warn<p>Its host key is <code>${roam.safe(c.seen)}</code>. Compare it with what this says on that computer:</p><pre>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</pre><div class=\"row\"><button class=\"primary\" on-click=\"trust\" data-value=\"$id ${roam.safe(c.seen)}\">It's the same, trust it</button></div>")
@@ -88,16 +88,17 @@ fn view(all: All, me: roam.Me, look: Look) -> str {
     let line = "echo '${all.key}' >> ~/.ssh/authorized_keys"
     out.push("""
 <h3>Add a computer</h3>
+<div class="group">
 <p>1. Let Roam sign in there. Run this on that computer:</p>
 <pre>${roam.safe(line)}</pre>
 <div class="row"><button on-click="copy" data-value="${roam.safe(line)}">Copy</button></div>
 <p>2. Say where it is:</p>
 <form on-submit="add" key="add${look.form}">
-<div class="three" style="grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr))"><input name="name" aria-label="Name" placeholder="Name" maxlength="100" required><input name="address" aria-label="Address" placeholder="Address" autocapitalize="none" required><input name="user" aria-label="User" placeholder="User there" autocapitalize="none"><input name="port" aria-label="Port" value="22" inputmode="numeric" required><select name="how" aria-label="How Roam signs in"><option value="key">With Roam's key</option>$own</select><select name="at" aria-label="Who may use it">$places</select></div>
+<div class="three"><input name="name" aria-label="Name" placeholder="Name" maxlength="100" required><input name="address" aria-label="Address" placeholder="Address" autocapitalize="none" required><input name="user" aria-label="User" placeholder="User there" autocapitalize="none"><input name="port" aria-label="Port" value="22" inputmode="numeric" required><select name="how" aria-label="How Roam signs in"><option value="key">With Roam's key</option>$own</select><select name="at" aria-label="Who may use it">$places</select></div>
 <menu><button class="primary"${if look.busy { " disabled" } else { "" }}>Add</button></menu>
 </form>${said(look, "")}</div>
 """.trim())
-    out
+    roam.page("Computers", out)
 }
 
 fn said(look: Look, about: str) -> str {

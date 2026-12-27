@@ -32,6 +32,12 @@ pub struct Session {
     pub role: str = ""
     /// The name of the other computer it works on. Empty for the one Roam runs on.
     pub on: str = ""
+    /// `working`, `needs-you` when it waits for a person, `failed`, or empty when it rests. `roam.mood` makes the creature's mood of it.
+    pub state: str = ""
+    /// The time of its last message or answer, of its newest answer, and of the newest answer this person has seen. In milliseconds, 0 for none.
+    pub touched: i64 = 0
+    pub answered: i64 = 0
+    pub read: i64 = 0
 }
 
 /// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
@@ -55,6 +61,8 @@ pub struct Item {
     /// For a tool: the call's id, which `host.signal` needs, and what it waits for, empty when it doesn't wait.
     pub call: str = ""
     pub waits: str = ""
+    /// Whether it waits for a person.
+    pub person: bool = false
     /// For a message: the name of the person who wrote it, and what the agent read when a plugin changed it.
     pub by: str = ""
     pub given: str = ""
@@ -137,6 +145,7 @@ pub struct Access {
     pub problem: str = ""
 }
 
+/// "minute": the time in milliseconds, once a minute. For `roam.ago`, which needs no more.
 /// "now": the time, once a second. `offset` is what to add for the person's own clock, in minutes.
 @derive(std.Json)
 pub struct Now { pub ms: i64, pub offset: i64 }

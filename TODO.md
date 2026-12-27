@@ -17,7 +17,7 @@ One session coordinates, and each piece is made in a worktree of its own under `
 The order for all the rest is in `PORTING.md` under "Order of work".
 
 1. **The base, before more plugins.** The seven points under "Fix first" in `PORTING.md`.
-2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` the values. Start with the plugins `frame`, `sidebar`, `chat` and `composer`. The parts are listed in `PORTING.md` under "Studio".
+2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` how each screen is built. The base is there: its values, panes on a ground, parts, icons and creatures, as `PLUGINS.md` says under "The look". Now the screens. The parts are listed in `PORTING.md` under "Studio".
 3. **Subagents** as a built-in plugin in that look. Follow Pi's `subagents` README. `LESSONS.md` lists what is there already.
 4. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
 
@@ -25,6 +25,8 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 
 - [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
 - [ ] A message from a plugin or another agent looks like the person's own, because it has no name. See `PORTING.md`, B2
+- [ ] A chat's messages have no time in the log, so the page can't show when something was said. See `PORTING.md`, B2
+- [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call
 

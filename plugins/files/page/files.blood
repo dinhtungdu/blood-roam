@@ -19,17 +19,18 @@ struct Look { pub hidden: bool = false, pub source: bool = false }
 struct Text { pub text: str }
 
 const STYLE: str = """
-.files { flex: 1; min-height: 0; overflow: auto; padding: 8px 0 }
-.files a.entry { display: flex; gap: 10px; align-items: center; min-height: 40px; padding: 4px 16px; color: inherit; text-decoration: none }
-.files a.entry:hover { background: var(--soft) }
+.files { flex: 1; min-height: 0; overflow: auto; padding: 8px }
+.files a.entry { display: flex; gap: 8px; align-items: center; min-height: var(--studio-row-high); padding: 0 8px; border-radius: var(--studio-corner); color: inherit; font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); text-decoration: none }
+.files a.entry:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+.files .entry .icon { color: var(--semantic-color-icon-secondary) }
 .files .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.files small { color: var(--quiet); font-size: 13px }
-.crumbs { display: flex; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px }
-.crumbs a { color: inherit; padding: 4px; overflow-wrap: anywhere }
-.crumbs a:not(:hover) { text-decoration: none }
-.files .shown { padding: 8px 16px }
-.files pre.source { max-height: none; margin: 0; background: none; border-radius: 0; padding: 8px 16px; white-space: pre; overflow: visible; width: max-content; min-width: 100% }
-.files .shown img { max-width: 100% }
+.crumbs { display: flex; flex: none; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--studio-hair); font: 400 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.crumbs a { padding: 4px; color: var(--semantic-color-text-secondary); overflow-wrap: anywhere }
+@media (width < 48rem) { .crumbs a { padding: 8px 4px } }
+.crumbs a:is(:hover, :last-child) { color: var(--studio-ink) }
+.files .shown { padding: 8px }
+.files pre.source { max-height: none; margin: 0; padding: 8px; background: none; box-shadow: none; border-radius: 0 }
+.files .shown img { max-width: 100%; border-radius: var(--studio-corner) }
 """
 
 fn answer(a: roam.Asked) -> roam.Answer {
@@ -109,7 +110,7 @@ fn folder(got: Option<Folder>, session: str, look: Look) -> str {
         }
         any = true
         let to = address("${base[1..base.len()]}${e.name}${if e.dir { "/" } else { "" }}")
-        out.push("<a class=\"entry\" key=\"${roam.safe(e.name)}\" href=\"#${roam.safe(session)}/files/$to\"><span aria-hidden=\"true\">${if e.dir { "📁" } else { "📄" }}</span><span class=\"name\">${roam.safe(e.name)}${if e.dir { "/" } else { "" }}</span>${if e.dir { "" } else { "<small>${size(e.size)}</small>" }}</a>")
+        out.push("<a class=\"entry\" key=\"${roam.safe(e.name)}\" href=\"#${roam.safe(session)}/files/$to\">${roam.icon(if e.dir { roam.icons.FOLDER } else { roam.icons.DRAFT })}<span class=\"name\">${roam.safe(e.name)}</span>${if e.dir { "" } else { "<small>${size(e.size)}</small>" }}</a>")
     }
     if !any { out.push("<p class=\"note center\">Nothing to show here</p>") }
     if f.more > 0 { out.push("<p class=\"note center\">${f.more} more are not listed</p>") }

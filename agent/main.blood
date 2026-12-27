@@ -116,7 +116,10 @@ priv fn work(s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.
         if open.is_empty() {
             host.settled_in(ai.data_dir(), s.session())?
             if std.sys.Fs.exists(working)? { std.sys.Fs.remove(working)? }
-        } else { std.sys.write_text(working, "${first_time(open)}")? }
+        } else {
+            host.waits_in(ai.data_dir(), s.session(), needs_person(open))?
+            std.sys.write_text(working, "${first_time(open)}")?
+        }
         // Something that came in just before the file changed would be missed without this look.
         if !has_more(read(log)?, clock_now()) { return }
         std.sys.write_text(working, "")?

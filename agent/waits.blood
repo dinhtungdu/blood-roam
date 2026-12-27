@@ -12,6 +12,8 @@ pub struct Waits {
     pub state: std.json.Value = std.json.Value.Null
     @std.Json(omit_empty: true) pub gate: str = ""
     @std.Json(omit_empty: true) pub input: str = ""
+    /// Whether a person has to do something first.
+    pub person: bool = false
 }
 
 /// Where a call without a result stands. It is running when an agent began or woke it and it didn't say more: then that agent was cut off.
@@ -110,7 +112,13 @@ priv fn first_time(open: [Open]) -> i64 {
     out
 }
 
-priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.clone(), waits: .Some(Waits { until: w.until, state: w.state.clone() }) } }
+/// Whether one of them waits for a person.
+priv fn needs_person(open: [Open]) -> bool {
+    for o in open { if o.waits is .Some(w) { if w.person { return true } } }
+    false
+}
+
+priv fn waiting(w: roam.Wait) -> Event { Event { kind: "waiting", text: w.text.clone(), waits: .Some(Waits { until: w.until, state: w.state.clone(), person: w.person }) } }
 
 @derive(std.Json)
 struct WaitArgs { pub seconds: i64, pub reason: str }

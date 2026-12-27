@@ -85,6 +85,15 @@ priv fn address_end(s: str, from: u64) -> u64 {
     end
 }
 
+/// A long path or name in code goes on in the next line after a slash or an underscore, and not in the middle of a word.
+priv fn breakable(code: str) -> str { 
+    if code.len() < 24 { return code.clone() }
+    // Never right after a slash it begins with.
+    let first = if code.starts_with("/") { "/" } else { "" }
+    let rest = code[first.len()..code.len()].clone()
+    "$first${rest.replace("/", "/<wbr>").replace("_", "_<wbr>")}"
+}
+
 /// The marks inside a line: code, bold, italic, struck out and links.
 pub fn inline(s: str) -> str {
     let out = ""
@@ -104,7 +113,7 @@ pub fn inline(s: str) -> str {
         } else if b == '`' {
             let n = run(s, i, '`')
             if code_end(s, i + n, n) is .Some(end) {
-                html = "<code>${safe(s[i + n..end].trim())}</code>"
+                html = "<code>${breakable(safe(s[i + n..end].trim()))}</code>"
                 next = end + n
             } else { i += n - 1 }
         } else if b == '[' || b == '!' && i + 1 < s.len() && s.byte(i + 1) == '[' {
@@ -344,6 +353,7 @@ test "marks inside a line" {
     assert inline("2 * 3 * 4, snake_case_name, 5*") == "2 * 3 * 4, snake_case_name, 5*"
     assert inline("é \\*no\\* `` a`b ``") == "é *no* <code>a`b</code>"
     assert inline("an **open mark") == "an **open mark"
+    assert inline("`src/a_b.py` `/src/checkout/totals_of_all.py`") == "<code>src/a_b.py</code> <code>/src/<wbr>checkout/<wbr>totals_<wbr>of_<wbr>all.py</code>"
 }
 
 priv fn to(url: str, text: str) -> str { "<a href=\"$url\" target=\"_blank\" rel=\"noopener noreferrer\">$text</a>" }

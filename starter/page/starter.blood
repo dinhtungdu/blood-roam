@@ -23,18 +23,17 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.part == "link" {
         let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
         let now = if place.name == "starter" { " aria-current=\"page\"" } else { "" }
-        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/starter\"$now>starter</a></div>" }
+        return roam.Answer { html: "<div class=\"list\"><a href=\"#view/starter\"$now>${roam.icon(roam.icons.APPS)}<span class=\"name\">starter</span></a></div>" }
     }
     let list = ""
     for line in roam.data<Vec<Line>>(a, "starter/lines") ?? [] {
         let text = roam.safe(line.text)
-        list.push("<label class=\"row\"><input type=\"checkbox\" on-change=\"tick\" data-value=\"$text\"${if line.done { " checked" } else { "" }}>$text</label>")
+        list.push("<label class=\"check\"><input type=\"checkbox\" on-change=\"tick\" data-value=\"$text\"${if line.done { " checked" } else { "" }}>$text</label>")
     }
-    roam.Answer { html: """
-<header><a class="button back" href="#" aria-label="Back">‹</a><strong>starter</strong></header>
-<div class="view">$list
-<form class="line" on-submit="add"><input aria-label="New line" value="${roam.safe(form.text)}" on-input="typed" required><button class="primary">Add</button></form></div>
-""" }
+    roam.Answer { html: roam.page("starter", """
+$list
+<form class="line" on-submit="add"><input aria-label="New line" value="${roam.safe(form.text)}" on-input="typed" required><button class="primary">Add</button></form>
+""") }
 }
 
 fn happened(h: roam.Happened, form: Form) -> roam.Answer {

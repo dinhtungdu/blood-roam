@@ -1,0 +1,166 @@
+/// A session's creature: drawn from its id, so it is the same on every device and nothing is stored.
+///
+/// This is `creature.ts` and `creature.tsx` of the owner's Studio plugin for Pi Roam. One id gives the same creature as there, to the last pixel,
+/// so change neither the tables nor the hash. It is an 8 by 8 grid, mirrored, put together from a crown, a head and feet, in one of six colors.
+/// Its movements and colors are in `plugins/frame/page/style.blood`.
+namespace roam
+
+const COLORS: [str; 6] = ["coral", "amber", "blue", "mint", "violet", "sky"]
+
+/// Left halves, the outer column first: `#` body, `o` eye. The right half is the mirror.
+const CROWNS: [[str; 2]; 8] = [
+    [".#..", "..#."],
+    [".#..", ".##."],
+    ["#...", "##.."],
+    ["...#", "..##"],
+    ["....", "..##"],
+    [".#.#", ".###"],
+    ["..#.", "..##"],
+    ["##..", ".##."],
+]
+const HEADS: [[str; 4]; 6] = [
+    [".###", "##o#", "####", ".###"],
+    ["####", "##o#", "####", "####"],
+    [".###", "#oo#", "####", "####"],
+    ["..##", ".#o#", "####", "####"],
+    ["####", "##o#", "##o#", "####"],
+    [".###", "##o#", "##.#", ".###"],
+]
+/// Two steps of a walk each, one after the other.
+const FEET: [[str; 4]; 5] = [
+    ["#.#.", "#.#.", ".#.#", "#..#"],
+    [".#..", "##..", ".#..", "..#."],
+    [".##.", ".#..", ".##.", "#.#."],
+    ["##.#", "#...", "##.#", ".#.."],
+    ["#..#", "....", ".#.#", "#..."],
+]
+
+/// SVG path data on an 8 by 8 view box: the body, its eyes, and the feet at each step.
+pub struct Creature {
+    pub color: str
+    pub body: str
+    pub eyes: str
+    pub lids: str
+    pub first: str
+    pub second: str
+    /// Where its walk and blink start, so a row of them never moves as one.
+    pub beat: u32
+}
+
+/// FNV-1a over the id's UTF-16 units, as JavaScript counts them, and a last mix, because the low bits alone pick the parts.
+priv fn hash(text: str) -> u32 {
+    let value: u32 = 0x811c9dc5
+    for c in text.chars() {
+        if c >= 0x10000 {
+            let over = c - 0x10000
+            value = (value ^ (0xd800 + (over >> 10))).wrapping_mul(0x01000193)
+            value = (value ^ (0xdc00 + (over & 0x3ff))).wrapping_mul(0x01000193)
+        } else { value = (value ^ c).wrapping_mul(0x01000193) }
+    }
+    value = value ^ (value >> 15)
+    value = value.wrapping_mul(0x2c1b3c6d)
+    value ^ (value >> 12)
+}
+
+/// The runs of `mark` in the mirrored `rows` starting at `top`, as path data. With `half` they are only the lower half of each.
+priv fn draw(rows: [str], mark: u8, top: u64, half: bool) -> str {
+    let out = ""
+    let row: u64 = 0
+    for left in rows {
+        let from: u64 = 0
+        while from < 8 {
+            if left.byte(if from < 4 { from } else { 7 - from }) != mark {
+                from += 1
+                continue
+            }
+            let to = from + 1
+            while to < 8 && left.byte(if to < 4 { to } else { 7 - to }) == mark { to += 1 }
+            out.push(if half { "M$from ${top + row}.5h${to - from}v0.5h-${to - from}z" } else { "M$from ${top + row}h${to - from}v1h-${to - from}z" })
+            from = to
+        }
+        row += 1
+    }
+    out
+}
+
+pub fn creature_of(id: str) -> Creature {
+    let seed = hash(id)
+    let head = HEADS[((seed >> 5) % 6).to_u64()]
+    let feet = FEET[((seed >> 11) % 5).to_u64()]
+    let body = draw(CROWNS[(seed % 8).to_u64()], '#', 0, false)
+    body.push(draw(head, '#', 2, false))
+    // Lids close over the upper row of the eyes.
+    let lids: Vec<str> = []
+    let i: u64 = 0
+    while i < 4 {
+        lids.push(if i > 0 && head[i - 1].contains("o") { head[i].replace("o", "#") } else { head[i].clone() })
+        i += 1
+    }
+    Creature {
+        color: COLORS[((seed >> 17) % 6).to_u64()].clone()
+        body, eyes: draw(head, 'o', 2, false), lids: draw(lids, 'o', 2, true)
+        first: draw(feet[0..2], '#', 6, false), second: draw(feet[2..4], '#', 6, false)
+        beat: (seed >> 21) % 8
+    }
+}
+
+/// How a session is, for its creature: `wants` (it waits for the person, or has an answer they haven't seen), `failed`, `working` or `asleep`.
+/// This is Pi's rule for a row in a list, `markOf`, with Studio's own part first.
+pub fn mood(s: Session) -> str {
+    if s.state == "needs-you" { return "wants" }
+    if s.state == "failed" || s.state == "working" { return s.state.clone() }
+    if s.read > 0 && s.read < s.answered { "wants" } else { "asleep" }
+}
+
+/// A session's creature in its tile. `size` is the creature's in pixels, and a multiple of 8 keeps its pixels whole: 16 in a row, 24 in a list
+/// with two lines. The tile is a little larger. The mood is also there in words, for who can't see it.
+pub fn creature(id: str, mood: str, size: u64) -> str {
+    let c = creature_of(id)
+    let said = match mood {
+        "working" => " role=\"img\" aria-label=\"Working\""
+        "wants" => " role=\"img\" aria-label=\"Needs you\""
+        "failed" => " role=\"img\" aria-label=\"Failed\""
+        _ => " aria-hidden=\"true\""
+    }
+    let shut = if mood == "asleep" { "<path d=\"${c.eyes}\"/>" } else { "<path/>" }
+    "<span class=\"tile\" data-color=\"${c.color}\" data-mood=\"${safe(mood)}\"$said style=\"--size: ${size}px; --beat: ${c.beat}\"><svg class=\"creature\" viewBox=\"0 0 8 8\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><g class=\"figure\"><path d=\"${c.body}\"/>$shut<path class=\"lids\" d=\"${c.lids}\"/><path class=\"first\" d=\"${c.first}\"/><path class=\"second\" d=\"${c.second}\"/></g></svg></span>"
+}
+
+/// Everything of a creature in one line, as `creature.ts` was asked for the numbers in the tests below.
+priv fn line(id: str) -> str {
+    let c = creature_of(id)
+    "${c.color}|${c.body}|${c.eyes}|${c.lids}|${c.first}|${c.second}|${c.beat}"
+}
+
+test "one id gives the creature that Studio draws for it" {
+    assert line("1766600000000") == "sky|M0 0h1v1h-1zM7 0h1v1h-1zM0 1h2v1h-2zM6 1h2v1h-2zM1 2h6v1h-6zM0 3h2v1h-2zM3 3h2v1h-2zM6 3h2v1h-2zM0 4h2v1h-2zM3 4h2v1h-2zM6 4h2v1h-2zM1 5h6v1h-6z|M2 3h1v1h-1zM5 3h1v1h-1z|M2 3.5h1v0.5h-1zM5 3.5h1v0.5h-1z|M0 6h2v1h-2zM3 6h2v1h-2zM6 6h2v1h-2zM0 7h1v1h-1zM7 7h1v1h-1z|M0 6h2v1h-2zM3 6h2v1h-2zM6 6h2v1h-2zM1 7h1v1h-1zM6 7h1v1h-1z|2"
+    assert line("01a2b572-159b-743e-b6d1-e4a0b6ddaa1b") == "coral|M1 0h1v1h-1zM6 0h1v1h-1zM2 1h1v1h-1zM5 1h1v1h-1zM0 2h8v1h-8zM0 3h2v1h-2zM3 3h2v1h-2zM6 3h2v1h-2zM0 4h2v1h-2zM3 4h2v1h-2zM6 4h2v1h-2zM0 5h8v1h-8z|M2 3h1v1h-1zM5 3h1v1h-1zM2 4h1v1h-1zM5 4h1v1h-1z|M2 3.5h1v0.5h-1zM5 3.5h1v0.5h-1z|M1 6h1v1h-1zM6 6h1v1h-1zM0 7h2v1h-2zM6 7h2v1h-2z|M1 6h1v1h-1zM6 6h1v1h-1zM2 7h1v1h-1zM5 7h1v1h-1z|0"
+    assert line("") == "blue|M2 0h1v1h-1zM5 0h1v1h-1zM2 1h4v1h-4zM1 2h6v1h-6zM0 3h1v1h-1zM3 3h2v1h-2zM7 3h1v1h-1zM0 4h8v1h-8zM0 5h8v1h-8z|M1 3h2v1h-2zM5 3h2v1h-2z|M1 3.5h2v0.5h-2zM5 3.5h2v0.5h-2z|M1 6h2v1h-2zM5 6h2v1h-2zM1 7h1v1h-1zM6 7h1v1h-1z|M1 6h2v1h-2zM5 6h2v1h-2zM0 7h1v1h-1zM2 7h1v1h-1zM5 7h1v1h-1zM7 7h1v1h-1z|5"
+    assert line("é🙂") == "amber|M1 0h1v1h-1zM6 0h1v1h-1zM2 1h1v1h-1zM5 1h1v1h-1zM1 2h6v1h-6zM0 3h2v1h-2zM3 3h2v1h-2zM6 3h2v1h-2zM0 4h2v1h-2zM3 4h2v1h-2zM6 4h2v1h-2zM1 5h6v1h-6z|M2 3h1v1h-1zM5 3h1v1h-1z|M2 3.5h1v0.5h-1zM5 3.5h1v0.5h-1z|M1 6h1v1h-1zM6 6h1v1h-1zM0 7h2v1h-2zM6 7h2v1h-2z|M1 6h1v1h-1zM6 6h1v1h-1zM2 7h1v1h-1zM5 7h1v1h-1z|7"
+}
+
+test "and so do 3000 others" {
+    // The number is this hash over the lines that Studio's own code gives for the same ids.
+    let sum: u32 = 0x811c9dc5
+    for n in 0..3000 { sum = std.hash.fnv1a32_from(sum, std.bytes.of_str("${line("${1_766_600_000_000 + n}")}\n")) }
+    assert sum == 2202379660
+}
+
+test "a session is what matters most about it" {
+    let s = Session { id: "1", title: "a" }
+    assert mood(s) == "asleep"
+    s.answered = 5
+    // Nobody who never opened it gets told that it is new.
+    assert mood(s) == "asleep"
+    s.read = 4
+    assert mood(s) == "wants"
+    s.state = "working"
+    assert mood(s) == "working"
+    s.state = "failed"
+    assert mood(s) == "failed"
+    s.state = "needs-you"
+    assert mood(s) == "wants"
+    s.state = ""
+    s.read = 5
+    assert mood(s) == "asleep"
+}

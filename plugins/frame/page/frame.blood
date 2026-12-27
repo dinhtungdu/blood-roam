@@ -13,10 +13,10 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/forget-problem" }] } }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
-        "home" => "<p class=\"note center\">Pick a session or make a new one</p>"
+        "home" => "<p class=\"note center\">Pick a session or start a new one</p>"
         "app" => app(roam.data<Vec<roam.App>>(a, "apps") ?? [], place.name)
         "side" => side(place)
-        "toggle" => if place.pane.is_empty() && roam.may((roam.data<roam.Session>(a, "session") ?? return roam.Answer {}).role, "editor") { "<a class=\"button\" href=\"#${roam.safe(place.name)}/files\">Tools</a>" } else { "" }
+        "toggle" => if place.pane.is_empty() && roam.may((roam.data<roam.Session>(a, "session") ?? return roam.Answer {}).role, "editor") { "<a class=\"button quiet\" href=\"#${roam.safe(place.name)}/files\" aria-label=\"Tools\">${roam.icon(roam.icons.DOCK_TO_RIGHT)}<span class=\"word\">Tools</span></a>" } else { "" }
         "problem" => problem(roam.data<str>(a, "problem") ?? "")
         _ => frame(place)
     }
@@ -31,18 +31,18 @@ fn frame(place: roam.Place) -> str {
         _ => roam.slot("home", "", "null")
     }
     let open = if place.kind.is_empty() { "" } else { " open" }
-    "<style>$STYLE</style><div class=\"frame$open\"><nav>${roam.slot("sidebar", "", "null")}</nav><main>$main</main></div>${roam.slot("over", "", "null")}"
+    "<style>$VALUES$STYLE</style><div class=\"frame$open\"><nav>${roam.slot("sidebar", "", "null")}</nav><main>$main</main></div>${roam.slot("over", "", "null")}"
 }
 
 /// What is open next to the chat. A plugin adds one with a link in `side.tabs` and a part in `side.NAME`.
 fn side(place: roam.Place) -> str {
-    "<header><div class=\"tabs\">${roam.slot("side.tabs", "", "null")}</div><a class=\"button\" href=\"#${roam.safe(place.name)}\" aria-label=\"Close\">✕</a></header>${roam.slot("side.${place.pane}", place.name, "null")}"
+    "<header><div class=\"tabs\">${roam.slot("side.tabs", "", "null")}</div><a class=\"button quiet sign\" href=\"#${roam.safe(place.name)}\" aria-label=\"Close\">${roam.icon(roam.icons.CLOSE)}</a></header><div class=\"pane\">${roam.slot("side.${place.pane}", place.name, "null")}</div>"
 }
 
 /// An app is a page of its own. The version is part of its address, so a new build reloads it and nothing else does.
 fn app(apps: [roam.App], name: str) -> str {
     for a in apps {
-        if a.name == name { return "<header><a class=\"button back\" href=\"#\" aria-label=\"Sessions\">‹</a><strong>${roam.safe(name)}</strong></header><iframe title=\"${roam.safe(name)}\" sandbox=\"allow-scripts allow-forms\" src=\"/p/${a.name}/${a.key}/?v=${a.live}\"></iframe>" }
+        if a.name == name { return "<header>${roam.back()}<strong class=\"title\"><span class=\"name\">${roam.safe(name)}</span></strong></header><iframe title=\"${roam.safe(name)}\" sandbox=\"allow-scripts allow-forms\" src=\"/p/${a.name}/${a.key}/?v=${a.live}\"></iframe>" }
     }
     "<p class=\"note center\">There is no app with that name</p>"
 }
@@ -50,7 +50,7 @@ fn app(apps: [roam.App], name: str) -> str {
 /// What went wrong with something a part asked for and didn't show itself.
 fn problem(text: str) -> str {
     if text.is_empty() { return "" }
-    "<div class=\"problem\" role=\"alert\"><p>${roam.safe(text)}</p><button on-click=\"close\">Close</button></div>"
+    "<div class=\"problem\" role=\"alert\"><p>${roam.safe(text)}</p><button class=\"quiet\" on-click=\"close\">Close</button></div>"
 }
 
 @export("part")

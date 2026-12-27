@@ -14,9 +14,9 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
 | Their features, with the base | 101 | 38 | 234 | 7 |
-| Studio's features | 0 | 1 | 39 | 0 |
+| Studio's features | 7 | 2 | 31 | 0 |
 
-Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.
+Of 44 design decisions, 12 are the same, 22 differ and 10 are missing here.
 
 The marks, as in the lists below:
 
@@ -37,7 +37,7 @@ Keep the counts true with:
 
 ### Fix first
 
-These get costlier with every plugin, because each plugin would build on what is there now. In order of what a late change costs. **1 to 6 come before more plugins, and 7 before Studio's Home and sidebar.**
+These get costlier with every plugin, because each plugin would build on what is there now. In order of what a late change costs. **1 to 6 come before more plugins.**
 
 **1. Things in places.** (A1 to A4, A8, C9)
 - Now: a plugin has no way to say "this belongs to that project and holds for its chats". So `prompt` keeps its own list of places with what is off there, and `computers` keeps its own `at`. Two plugins, two ways, and neither can be moved, shared or archived.
@@ -71,10 +71,9 @@ These get costlier with every plugin, because each plugin would build on what is
 - Why first: every plugin that shows something makes links. Links also go into messages, invites and the later app.
 - Do: Pi's order (place, thing or view, then the plugin's own part), and one function in `roam/` that makes them. Move the nine over.
 
-**7. How each chat is doing, in lists.** (A9)
-- Now: only the chat on screen knows whether it works. The list has a title and a date. `host.how_in` finds out by reading a whole log.
-- Why: Studio's creatures, "Needs you", "Working" and unread dots all need it.
-- Do: the agent keeps a small file for its chat: working, waiting for a person, failed, last activity, newest answer. The list carries it. What each person has seen is kept for them.
+**7. How each chat is doing, in lists.** (A9) Done.
+- Each chat has a small file with it, the list carries it, and what each person has seen is kept for them. `host/sessions.blood` (`Facts`, `read_by`), `roam.mood`.
+- Left: marks for other things and other marks such as pinned, once there are things (1).
 
 **Can wait, but costs more later:** finer live data and long lists (D3), requests and the inbox (A10), commands, preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
 
@@ -94,7 +93,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | A6 | Rights for each action | same | keep |
 | A7 | Who is asking | same | keep |
 | A8 | Roles beyond places | differs | follow |
-| A9 | Lists, facts and marks | missing | follow |
+| A9 | Lists, facts and marks | differs | follow |
 | A10 | Requests and the inbox | missing | follow |
 | A11 | Which role wins | same | keep |
 
@@ -106,7 +105,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **A6.** Pi: a kind's *ticks* say which role gives which method, for people and agents. What isn't given isn't there. `src/things/{rung-table,admission}.ts`. We: the same for each method of a plugin. `roam/part.blood` (`Method`), `host/rights.blood`.
 - **A7.** Pi: every call carries its caller, also an agent. `chord/docs/design.md` section 4. We: the same, as `Call.by`. `host/host.blood`.
 - **A8.** Pi: a role on one thing, for a session's agents, a plugin's own roles, admin for a while, several owners. `src/things/{role-at,elevations}.ts`. We: people, groups and a session's agents in places, one owner. `people/roles.blood`.
-- **A9.** Pi: each row has its last activity, whether it works or needs someone, a summary, and marks for each person such as read and pinned. Lists come in pages. `src/things/{row-facts,marks,selection-list}.ts`. We: `{id, title, cwd, created}`, all of them each time. `server/main.blood` (`Seen`).
+- **A9.** Pi: each row has its last activity, whether it works or needs someone, a summary, and marks for each person such as read and pinned. Lists come in pages. `src/things/{row-facts,marks,selection-list}.ts`. We: the host keeps `facts.json` for each chat: last activity, newest answer, failed, needs a person. `read.json` has what each person has seen. The list carries both, all chats each time. Only for chats, with no other marks and no pages. `host/sessions.blood` (`Facts`), `server/main.blood` (`Seen`).
 - **A10.** Pi: an agent, plugin or person asks someone. The question shows in the chat and in the inbox, and the answer wakes who asked. `src/things/request-*.ts`. We: a tool can wait for a signal, which is the lower half. `host/sessions.blood`, `agent/waits.blood`.
 - **A11.** The same rules. Pi's table of cases is our test. Pi: `src/things/role-at.ts`. We: `people/roles.blood`.
 
@@ -176,7 +175,7 @@ These get costlier with every plugin, because each plugin would build on what is
 | D4 | Addresses and Back | differs | follow |
 | D5 | Commands, preferences, settings | missing | follow |
 | D6 | Texts in other languages | differs | keep, decided |
-| D7 | Look by named values | differs | follow, with Studio |
+| D7 | Look by named values | same | keep, with Studio |
 
 - **D1.** Pi: React components. We: WebAssembly that answers HTML, and a small core that changes only what differs. A plugin's page code can't reach the network, and a crash stays in its part. `LESSONS.md` has the reasons. `server/web/core.js`.
 - **D2.** Pi: replace a part, which gets a *model* of what it draws and the finished pieces; add at a place; or say in place what shows elsewhere. `docs/ui-extension-points.md`. We: the first two. But the sidebar draws every row itself, so nobody can add to a row or its menu. `roam/part.blood`, `plugins/sidebar`.
@@ -184,7 +183,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: `#session`, `#view/NAME` and `#app/NAME`. Dialogs are no step of Back. `server/web/app.js` (`placeNow`).
 - **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: nothing.
 - **D6.** Pi: texts in catalogs. We: English in the code.
-- **D7.** Pi: every part draws with Elanor's names for colors, type and room. We: four color names in `plugins/frame/page/style.blood`.
+- **D7.** Pi: every part draws with Elanor's names for colors, type and room. We: the same, with Studio's values and names, as far as Studio's CSS asks for them. `plugins/frame/page/style.blood`.
 
 **E. Running it**
 
@@ -568,7 +567,7 @@ An app is close: a page of its own in a safe frame. But it isn't in a chat, and 
 - [ ] Delete, with all it left
 - [ ] Move to another project
 - [ ] Work in another folder
-- [ ] What is new since you last looked
+- [x] What is new since you last looked
 - [ ] Who is here
 - [ ] Messages to the people, which the agent hears later
 - [ ] What the chat cost
@@ -767,20 +766,20 @@ A plugin can start sessions and wait for them, so half of the lower part is ther
 
 ## 4. Studio
 
-Tung's look for Pi Roam. It is our default. This is what it does beyond colors. Work on it goes on in another branch, so this shows what was there before it.
+Tung's look for Pi Roam. It is our default. This is what it does beyond colors. How a plugin is drawn in it is in `PLUGINS.md` under "The look".
 
 ### Look
 
-- [ ] Colors, corners, type and room by its values, light and dark
-- [ ] What you work in lies as panes on a quiet ground
-- [ ] Sheets and dialogs move, and only the thing used moves
-- [ ] Less motion when the system asks for it
-- [~] Plain signs, no emoji. Files still uses two
+- [x] Colors, corners, type and room by its values, light and dark
+- [x] What you work in lies as panes on a quiet ground
+- [~] Sheets and dialogs move, and only the thing used moves. Missing: on the way out
+- [x] Less motion when the system asks for it
+- [x] Plain signs, no emoji
 
 ### Creatures
 
-- [ ] One for each chat, drawn from its id, the same everywhere
-- [ ] Asleep, walking while it works, lit when it needs you
+- [x] One for each chat, drawn from its id, the same everywhere
+- [x] Asleep, walking while it works, lit when it needs you
 - [ ] A folded project shows who is awake
 - [ ] It goes from its row to the title and back
 
@@ -809,7 +808,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 - [ ] Your words and the answers, and nothing else at the calm levels
 - [ ] Messages of agents and plugins as one quiet line that unfolds
 - [ ] Several in a row as one, "4 updates"
-- [ ] A question, a yes or no and a failure always show, as an amber card
+- [~] A question, a yes or no and a failure always show, as an amber card. What waits on a person shows as an amber line. Missing: the card and its answers
 - [ ] A picture you sent, over your words
 - [ ] Copy, Quote and the time come under the pointer or at a press
 - [ ] What you read stays where it is while more loads
@@ -826,7 +825,7 @@ Tung's look for Pi Roam. It is our default. This is what it does beyond colors. 
 
 ### For plugins
 
-- [ ] The same creature in a plugin's list
+- [x] The same creature in a plugin's list
 - [ ] Panes, tabs and a question's card, by a mark
 - [ ] What of a plugin stays in the phone's row
 
@@ -840,9 +839,9 @@ Each stage needs the one before it.
 3. Several conversations in a session (B1), with room for branches
 4. Tool names, and answers as data (B7)
 5. Addresses, made by one function (D4)
-6. How each chat is doing, in the list (A9)
+6. How each chat is doing, in the list (A9). Done
 
-These touch the same few files, so one worker does them one after another: `host/`, `agent/log.blood`, `server/main.blood`, `server/web/app.js`. The look of the chat, the message box and the creatures can go on beside it. Home and the sidebar need 6.
+These touch the same few files, so one worker does them one after another: `host/`, `agent/log.blood`, `server/main.blood`, `server/web/app.js`. The look of the chat, the message box, Home and the sidebar can go on beside it.
 
 **2. Things.**
 1. Places, things and roles in the core, with projects in projects (A1, A2, A8)

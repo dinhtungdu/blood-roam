@@ -46,6 +46,11 @@ rest
 want "$(log)" from-tool "tool ran"
 want "$(log | tail -1)" done "finished"
 want "$(me $url/api/sessions)" '"title":"Say hi"' "title"
+# How it is doing, as lists show it: [state, answered, read].
+now() { me $url/api/sessions | jq -c --arg id "$id" '.[] | select(.id==$id) | [.state, .answered > 0, .read == .answered]'; }
+want "$(now)" '["",true,false]' "an answer nobody has seen"
+me -X POST -d '{"at":9999999999999}' $url/api/sessions/$id/read; want "$(now)" '["",true,false]' "nobody has seen what isn't there"
+me -X POST -d "{\"at\":$(jq .answered "$work/data/sessions/$id/facts.json")}" $url/api/sessions/$id/read; want "$(now)" '["",true,true]' "it was seen"
 
 me -X POST -d '{"model":"anthropic/test","level":"high"}' $url/api/sessions/$id/model
 want "$(log | tail -1)" '"text":"high"' "the choice is in the log"
@@ -69,10 +74,11 @@ want "$media" 'openrouter has no classifier model called lab/painter' "a model o
 say 'RUN {"name":"bash","input":{"command":"sleep 77.'$port' & sleep 78.'$port'"}}'
 soon 30 pgrep -f "^sleep 78.$port"
 pgrep -f "^sleep 7[78].$port" > /dev/null || { echo "FAIL: tool did not start"; exit 1; }
+want "$(now)" '["working"' "the list says that it works"
 me -X POST $url/api/sessions/$id/stop
 sleep 0.5
 if pgrep -lf "^sleep 7[78].$port"; then echo "FAIL: Stop left programs running"; pkill -f "^sleep 7[78].$port"; exit 1; fi
-want "$(log | tail -1)" stopped "stop is logged"
+want "$(log | tail -1)" stopped "stop is logged"; want "$(now)" '["",' "a stopped one rests"
 
 say 'RUN {"name":"bash","input":{"command":"sleep 4.'$port'; echo survived"}}'
 soon 30 pgrep -f "^sleep 4.$port"; kill $server; wait $server 2>/dev/null || true
@@ -189,7 +195,7 @@ if pgrep -f "^sleep 81.$port"; then echo "FAIL: Stop left a helper running"; exi
 want "$(log | tail -1)" stopped "nothing wakes a stopped agent"
 decide() { me -X POST -d "$1" $url/api/ask/helper/decide; }
 say 'RUN {"name":"bash","input":{"command":"echo careful"}}'
-comes 'log | tail -1' '"text":"for a yes"' "a hook lets a tool wait"
+comes 'log | tail -1' '"text":"for a yes"' "a hook lets a tool wait"; want "$(now)" '["needs-you"' "the list says that it needs someone"
 pkill -KILL -f "serve $work/data/run/helper.sock"
 comes "me -d '\"$id\"' $url/api/ask/helper/now" '"how"' "the plugin starts again"; sleep 1
 want "$(log | tail -1)" '"text":"for a yes"' "and it waits on while the plugin starts again"

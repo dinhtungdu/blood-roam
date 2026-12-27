@@ -79,7 +79,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/copy", args: roam.json(Copy { text: item.text.clone() }) }] } }
     roam.Answer { html: if a.part == "copy" { "<div class=\"item\"><button on-click=\"copy\">Copy</button></div>" } else {
-        "<div class=\"item user\" style=\"border-left: 3px solid var(--bad)\">${roam.safe(item.text)}</div>"
+        "<div class=\"item user\" style=\"background: var(--semantic-color-background-fill-secondary-negative)\">${roam.safe(item.text)}</div>"
     } }
 }
 
@@ -127,13 +127,13 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `app` | an app's frame | `frame/app` |
 | `view.NAME` | the main side at the address `#view/NAME` | yours |
 | `sidebar` | the sidebar | `sidebar/sidebar` |
-| `sidebar.header` | its top | `keys/keys`, `sidebar/new` (order 200) |
+| `sidebar.header` | its top | `sidebar/new` (order 200) |
 | `sidebar.list` | its middle | `sidebar/sessions` (100), `sidebar/apps` (300) |
-| `sidebar.foot` | its end | `computers/link` (50), `people/you` (100) |
+| `sidebar.foot` | its end | `keys/keys` (40), `computers/link` (50), `people/you` (100) |
 | `side.tabs` | the links at the top of what is next to the chat. Link to `#SESSION/NAME`, with `place.name` as the session | `files/tab` (100), `changes/tab` (200), `terminals/tab` (300), `prompt/tab` (400) |
 | `side.NAME` | what is next to the chat at `#SESSION/NAME`. What follows in the address is in `place.what` | `files/pane`, `changes/pane`, `terminals/pane`, `prompt/pane` |
 | `chat` | the main side of a session | `chat/chat` |
-| `chat.header` | the end of the chat's header | `models/model` (100), `people/share` (150), `frame/toggle` (200) |
+| `chat.header` | the end of the chat's header | `people/share` (150), `frame/toggle` (200) |
 | `people.access` | who may do what in a place. `a.given` is a `roam.Access` | `people/access` |
 | `chat.user`, `chat.reply`, `chat.thinking`, `chat.summary`, `chat.note`, `chat.error` | one item of the chat. `a.given` is a `roam.Item` | `chat/user`, `chat/reply`, … |
 | `chat.tool` | any tool call, also a `roam.Item` | `chat/tool` |
@@ -143,18 +143,34 @@ When it says no, the parts get `{ "problem": "why" }`. An answer with `"final": 
 | `composer` | the box to write in | `composer/composer` |
 | `composer.menu` | above the box, while something is typed. `a.given` has the `text` so far | `prompt/menu` |
 | `composer.controls` | next to Send | |
-| `composer.below` | under the box | |
+| `composer.below` | under the box | `models/model` |
 
-A part without an `order` has 100. The page's style is in `plugins/frame/page/style.blood`. Use its classes (`item`, `note`, `error`, `list`, `row`,
-`view`, `button`, `primary`) and colors (`--line`, `--soft`, `--quiet`, `--bad`), which follow light and dark. A part can have a `<style>` of its own.
-Many people read Roam on a phone: check that nothing is wider than 360 pixels.
+A part without an `order` has 100.
+
+### The look
+
+`plugins/frame/page/style.blood` has all of it: first the values, then what is drawn with them. It is a ground with panes on it: the sidebar and the bars are the ground, and what a person works in is a pane.
+
+- **A page of its own**: `roam.page("Books", html)` gives the way back on a phone, a pane, and the name at its top. Something next to the chat is in a pane already.
+- **Colors, corners and sizes** are CSS variables. The ones you need most: `--studio-ink`, `--semantic-color-text-secondary` (second ink), `--studio-hair` (a hairline), `--semantic-color-background-surface` (a quiet card), `--studio-raised` with `--studio-lift` (a raised one),
+  `--studio-failed`, `--studio-needs`, `--studio-corner` (a control or row), `--studio-pane-radius` (a card), and `--studio-small`, `--studio-text` and `--studio-work` (12, 13 and 15 pixels on a desk, 12, 14 and 16 on a phone). They follow light and dark, so never write a color of your own.
+- **Buttons**: `<button>` is a quiet fill. `primary` is the one main button of a screen, `danger` deletes, and `quiet` has no ground. `quiet sign` is for only an icon and needs an `aria-label`. A link looks like a button with the class `button`.
+- **Rows**: in `<div class="list">`, a link or button is a row to press, as in the sidebar: an icon or creature, then `<span class="name">`, then `<span class="time">`. `<ul class="rows">` is one card of settings with a hairline between two, with a `<small>` for what is said about one and a button or select at its end.
+- **More classes**: `row` (buttons side by side), `line` (a field with its button), `check` (a checkbox with its words), `group` (words under a heading, on the rows' edge), `note`, `error`, `needs` (what waits on the person, in amber), `item` (one piece of a chat), `fades` (around what scrolls, so that it fades out at both ends), `filebar` (a line at the foot of a pane, or with `head` at its top). `<dialog>` is a sheet on a phone.
+- **Icons**: `roam.icon(roam.icons.FOLDER)`. `roam/icons.blood` lists them. No emoji and no arrows in the text.
+- **Creatures** stand for sessions and nothing else: `roam.creature(s.id, roam.mood(s), 16)`, or 24 in a list with two lines. The same id gives the same creature everywhere, and it walks while its session works.
+- **Times** in a list: `roam.ago(s.touched, now)`, with `now` from the data `minute`.
+
+Spacing is 2, 4, 6, 8, 12, 16, 24 or 32 pixels. A part can have a `<style>` of its own. Many people read Roam on a phone: check that nothing is wider than 360 pixels, and that what is pressed is at least 36 high there.
 
 ### Data
 
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
 `place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`),
-`me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+`minute` (`i64`, the time, once a minute), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `apps` (`Vec<App>`), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`) and `now` (`Now`, once a second).
+
+A `Session` in the list says how it is doing: `state` is `working`, `needs-you`, `failed` or empty, and `touched`, `answered` and `read` are times. `roam.mood` makes one word of them.
 
 A file is at `/api/raw/PATH?at=SESSION`, for an `<img>` or a download, from the computer that session works on. `roam.address(path)` makes a path fit for an address.
 
@@ -349,7 +365,7 @@ A tool can wait for days without a program running: for a time, for something fr
 if c.method == "ask" {
     // The signal is the JSON that `answer` below was given.
     if c.wake == "signal" { return c.value.clone() }
-    return host.wait(roam.Wait { text: "for your answer" })
+    return host.wait(roam.Wait { text: "for your answer", person: true })
 }
 if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
     let a = std.json.decode<Answered>(c.input) ?? fail host.Refused { message: "an answer needs a session, a call and a text" }
@@ -360,7 +376,8 @@ if c.method == "answer" {   // For people, from a part in `chat.tool.NAME__ask`.
 
 - `c.wake` is empty the first time, then `signal`, `time` (the `until` of the wait is there, in milliseconds) or `message` (the person wrote something, which you read once every tool has answered).
   Handle each: on `message`, answer what there is so far, or wait on.
-- `c.session` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.session` and `item.call`, and `item.waits` isn't empty while the tool waits.
+- `c.session` and `c.call` together say where a signal goes. Keep them when something else sends it later. On the page, a part in `chat.tool.TOOL` has them in `item.session` and `item.call`, and `item.waits` isn't empty while the tool waits. The usual line already says in amber what it waits for when that is a person.
+- `person: true` in the wait says that a person has to do something first. The list then shows that this session needs them.
 - `host.signal(session, call, json)?` can come before the tool waits: it is kept. It says no when the call is over, as after Stop.
 - `state: json` in the wait comes back in `c.state`. The program may be a new one by then, so keep nothing in memory.
 - The hook `before_tool` can wait too, with `wait` in its `roam.Hooked`: for a yes before a command runs. It is asked again with `c.wake` and `c.value`, and then lets the tool run or refuses.

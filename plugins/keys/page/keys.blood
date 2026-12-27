@@ -1,4 +1,4 @@
-/// Keys and sign-ins for model providers: a button in the sidebar that opens a dialog.
+/// Keys and sign-ins for model providers: a row at the foot of the sidebar that opens a dialog.
 namespace keys.page
 
 /// A key itself is never part of the state, because the page remembers states.
@@ -9,13 +9,13 @@ struct Keys { pub open: bool = false, pub problem: str = "", pub saved: u64 = 0 
 struct Key { pub provider: str, pub key: str = "" }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "sidebar.header", reads: ["providers", "sign-in", "me"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "keys", slot: "sidebar.foot", order: 40, reads: ["providers", "sign-in", "me"] }] } }
     let k = roam.from<Keys>(a.state) ?? Keys {}
     if a.what == "happened" { return happened(a.happened, k) }
     if (roam.data<roam.Me>(a, "me") ?? return roam.Answer {}).role != "admin" { return roam.Answer {} }
     let sign_in = roam.data<roam.SignIn>(a, "sign-in") ?? roam.SignIn {}
     let open = k.open || sign_in.step == "back"
-    roam.Answer { html: "<button on-click=\"open\">Keys</button>${if open { dialog(roam.data<Vec<roam.Provider>>(a, "providers") ?? [], sign_in, k) } else { "" }}" }
+    roam.Answer { html: "<div class=\"list\"><button on-click=\"open\">${roam.icon(roam.icons.KEY)}<span class=\"name\">Keys</span></button></div>${if open { dialog(roam.data<Vec<roam.Provider>>(a, "providers") ?? [], sign_in, k) } else { "" }}" }
 }
 
 fn with_call(k: Keys, to: str, move args: std.json.Value) -> roam.Answer {
@@ -72,12 +72,12 @@ fn dialog(all: [roam.Provider], sign_in: roam.SignIn, k: Keys) -> str {
     let problem = if k.problem.is_empty() { sign_in.problem.clone() } else { k.problem.clone() }
     """
 <dialog class="wide" on-close="close" aria-label="Keys">
-<header><strong>Keys</strong><button on-click="close">Done</button></header>
-<ul class="have">$have</ul>
+<header>Keys<button class="quiet" on-click="close">Done</button></header>
+<ul class="rows">$have</ul>
 <form on-submit="save" key="form${k.saved}">
 <label for="provider">Provider</label><select id="provider" name="provider" required>$options</select>
 <label for="key">Key</label><input id="key" name="key" type="password" autocomplete="off" required>
-<menu><button>Save key</button></menu>
+<menu><button class="primary">Save key</button></menu>
 </form>
 <p class="note">Or use an account instead of a key:</p>
 <div class="row"><button on-click="sign-in" data-value="openai">Sign in with ChatGPT</button><button on-click="sign-in" data-value="openrouter">Sign in with OpenRouter</button></div>

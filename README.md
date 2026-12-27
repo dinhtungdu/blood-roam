@@ -25,7 +25,7 @@ The agent can run any command as you, so keep the link private, and let only peo
 - `codemode/` runs a script that the agent wrote, with tools as its only way out, and goes on with it after a restart. The agent doesn't use it yet.
   `codemode/sandbox` is the program for one script, with [QuickJS-ng](https://github.com/quickjs-ng/quickjs) in it.
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data.
-- `roam/` is the library plugins use, also for Markdown. `starter/` is what a new plugin begins as.
+- `roam/` is the library plugins use, also for Markdown, icons and the creatures. The look is Studio's, in `plugins/frame/page/style.blood`. `starter/` is what a new plugin begins as.
 - `plugin/` makes, builds and undoes plugins and apps while Roam stays up. A build that crashes gives way to the version before it.
 - `server/web/` is what's left in JavaScript: `core.js` swaps the plugins and draws their HTML, and `app.js` gives them data and does what they ask for.
 
@@ -44,10 +44,10 @@ It also has the agent's four hands, `read`, `write`, `edit` and `bash`, and `wai
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 1 | 23 | 17 | 3 |
 | Their features, with the base | 101 | 38 | 234 | 7 |
-| Studio's features | 0 | 1 | 39 | 0 |
+| Studio's features | 7 | 2 | 31 | 0 |
 
-Of 44 design decisions, 11 are the same, 22 differ and 11 are missing here.
+Of 44 design decisions, 12 are the same, 22 differ and 10 are missing here.
 
 ## License
 
-[MIT](LICENSE). Blood Roam is a rewrite of [Pi Roam](https://pi.dev/roam) by Earendil Inc., which is under the MIT license too. `codemode/sandbox/prelude.blood` is Pi's code, and `codemode/sandbox/quickjs/` is QuickJS-ng, also under MIT.
+[MIT](LICENSE). Blood Roam is a rewrite of [Pi Roam](https://pi.dev/roam) by Earendil Inc., which is under the MIT license too. The icons in `roam/icons.blood` are Google's Material Symbols, under [Apache 2.0](licenses/material-symbols.txt). `codemode/sandbox/prelude.blood` is Pi's code, and `codemode/sandbox/quickjs/` is QuickJS-ng, also under MIT.

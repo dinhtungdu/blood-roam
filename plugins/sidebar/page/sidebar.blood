@@ -15,16 +15,16 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "sidebar", slot: "sidebar" },
         roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "computers/list"] },
-        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place", "me"] },
+        roam.Part { name: "sessions", slot: "sidebar.list", reads: ["sessions", "place", "me", "minute"] },
         roam.Part { name: "apps", slot: "sidebar.list", order: 300, reads: ["apps", "place"] },
     ] } }
     if a.what == "happened" { return happened(a.happened) }
     let place = roam.data<roam.Place>(a, "place") ?? roam.Place {}
     let html = match a.part {
         "new" => new(roam.from<Making>(a.state) ?? Making {}, roam.data<roam.Me>(a, "me") ?? return roam.Answer {}, (roam.data<Computers>(a, "computers/list") ?? Computers {}).computers)
-        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects)
+        "sessions" => sessions(roam.data<Vec<roam.Session>>(a, "sessions") ?? [], place, (roam.data<roam.Me>(a, "me") ?? roam.Me { id: "", name: "" }).projects, roam.data<i64>(a, "minute") ?? 0)
         "apps" => apps(roam.data<Vec<roam.App>>(a, "apps") ?? [], place)
-        _ => "<header><strong>Roam</strong><span class=\"gap\"></span>${roam.slot("sidebar.header", "", "null")}</header>${roam.slot("sidebar.list", "", "null")}<div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"
+        _ => "<div>${roam.slot("sidebar.header", "", "null")}</div><div class=\"middle\">${roam.slot("sidebar.list", "", "null")}</div><div class=\"foot\">${roam.slot("sidebar.foot", "", "null")}</div>"
     }
     roam.Answer { html }
 }
@@ -51,33 +51,39 @@ fn new(m: Making, me: roam.Me, computers: [Computer]) -> str {
     if !far.is_empty() { pick.push("<label for=\"on\">Computer</label><select id=\"on\" name=\"on\"><option value=\"\">The one Roam runs on</option>$far</select>") }
     let dialog = if !m.open { "" } else {
         """
-<dialog on-close="close"><form on-submit="create">
+<dialog on-close="close" aria-label="New session"><form on-submit="create">
+<header>New session</header>
 <label for="folder">Folder to work in</label>
 <input id="folder" name="cwd" placeholder="Your home folder">
 $pick
 <p class="error" role="alert">${roam.safe(m.problem)}</p>
-<menu><button type="button" on-click="close">Cancel</button><button class="primary">Create</button></menu>
+<menu><button type="button" class="quiet" on-click="close">Cancel</button><button class="primary">Start session</button></menu>
 </form></dialog>
 """
     }
-    "<button on-click=\"open\" aria-label=\"New session\">New</button>$dialog"
+    "<div class=\"list\"><button on-click=\"open\"><span class=\"tile empty\"><svg viewBox=\"0 0 5 5\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path d=\"M2 0h1v2h2v1H3v2H2V3H0V2h2z\"/></svg></span><span class=\"name\">New session</span></button></div>$dialog"
 }
 
-/// One line of a list. The address after `#` says what the page shows.
-fn line(to: str, text: str, now: bool) -> str {
-    "<a href=\"#${roam.safe(to)}\" key=\"${roam.safe(to)}\"${if now { " aria-current=\"page\"" } else { "" }}>${roam.safe(text)}</a>"
+/// One session: its creature, its name, and how long ago something was last said in it.
+fn line(s: roam.Session, open: str, within: bool, now: i64) -> str {
+    let id = roam.safe(s.id)
+    "<a href=\"#$id\" key=\"$id\"${if within { " class=\"in\"" } else { "" }}${if s.id == open { " aria-current=\"page\"" } else { "" }}>${roam.creature(s.id, roam.mood(s), 16)}<span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.touched, now)}</span></a>"
 }
 
-fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project]) -> str {
+fn sessions(all: [roam.Session], place: roam.Place, projects: [roam.Project], now: i64) -> str {
     let out = "<div class=\"list\">"
     // One that belongs to another session is reached from there, so that one is marked.
-    let now = place.name.clone()
-    for s in all { if s.id == now && !s.parent.is_empty() { now = s.parent.clone() } }
+    let open = if place.kind == "session" { place.name.clone() } else { "" }
+    for s in all { if s.id == open && !s.parent.is_empty() { open = s.parent.clone() } }
+    // The last active first, as in Pi's sidebar.
+    let own: Vec<roam.Session> = []
+    for s in all { if s.parent.is_empty() { own.push(s.clone()) } }
+    own.sort_by({ a, b => b.touched.cmp(a.touched) })
     // The ones without a project the person can see come first.
-    for s in all { if s.parent.is_empty() && !known(projects, s.project) { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
+    for s in own { if !known(projects, s.project) { out.push(line(s, open, false, now)) } }
     for p in projects {
-        out.push("<h2 key=\"project${roam.safe(p.id)}\">${roam.safe(p.name)}</h2>")
-        for s in all { if s.parent.is_empty() && s.project == p.id { out.push(line(s.id, s.title, place.kind == "session" && now == s.id)) } }
+        out.push("<h2 key=\"project${roam.safe(p.id)}\">${roam.icon(roam.icons.FOLDER_OPEN)}<span class=\"name\">${roam.safe(p.name)}</span></h2>")
+        for s in own { if s.project == p.id { out.push(line(s, open, true, now)) } }
     }
     "$out</div>"
 }
@@ -89,8 +95,8 @@ fn known(projects: [roam.Project], id: str) -> bool {
 
 fn apps(all: [roam.App], place: roam.Place) -> str {
     if all.is_empty() { return "" }
-    let out = "<h2>Apps</h2><div class=\"list\">"
-    for a in all { out.push(line("app/${a.name}", a.name, place.kind == "app" && place.name == a.name)) }
+    let out = "<div class=\"list\" style=\"margin-top: 12px\">"
+    for a in all { out.push("<a href=\"#app/${a.name}\" key=\"${a.name}\"${if place.kind == "app" && place.name == a.name { " aria-current=\"page\"" } else { "" }}>${roam.icon(roam.icons.APPS)}<span class=\"name\">${a.name}</span></a>") }
     "$out</div>"
 }
 

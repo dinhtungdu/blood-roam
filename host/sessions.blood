@@ -44,6 +44,12 @@ pub struct Begin {
 @derive(std.Json)
 pub struct SessionNow { pub session: str, pub how: str, pub text: str = "", pub turn: u64 = 0 }
 
+/// What a list shows of a session, kept in its `facts.json` so that nobody has to read a whole log for it.
+/// `touched` is the time of its newest message or answer, `answered` of its newest answer, and `failed` says how its last turn ended.
+/// `needs_you` says whether it waits for a person, and counts only while it waits. `turn` is the last one that is counted here.
+@derive(std.Json)
+pub struct Facts { pub touched: i64 = 0, pub answered: i64 = 0, pub failed: bool = false, pub needs_you: bool = false, pub turn: u64 = 0 }
+
 /// What is needed here of a line in the log. `agent/log.blood` describes all of it.
 @derive(std.Json)
 struct Line {
@@ -115,6 +121,50 @@ priv fn log_of(root: str, id: str) -> Vec<Line> needs { std.sys.Fs } {
 /// Has the server start an agent. Always after the line that gives it something to do, because an agent that ends looks for one after it took the file away.
 priv fn wake(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${session_dir(root, id)}/working", "")? }
 
+pub fn facts_in(root: str, id: str) -> Facts needs { std.sys.Fs } { std.json.decode<Facts>(std.sys.Fs.read_text("${session_dir(root, id)}/facts.json") ?? "") ?? Facts {} }
+
+priv fn keep_facts(root: str, id: str, f: Facts) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("${session_dir(root, id)}/facts.json", std.bytes.of_str(std.json.encode(f)))?
+}
+
+/// A new message: whatever failed before it no longer counts.
+priv fn touch(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let f = facts_in(root, id)
+    f.touched = now_ms()
+    f.failed = false
+    keep_facts(root, id, f)?
+}
+
+/// The agent has nothing left to do but wait, for a person or for something else.
+pub fn waits_in(root: str, id: str, person: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = facts_in(root, id)
+    if f.needs_you == person { return }
+    f.needs_you = person
+    keep_facts(root, id, f)?
+}
+
+/// `working`, `needs-you`, `failed`, or empty when it rests.
+pub fn state_in(root: str, id: str, f: Facts) -> str needs { std.sys.Fs } {
+    let working = std.sys.Fs.read_text("${session_dir(root, id)}/working") ?? return if f.failed { "failed" } else { "" }
+    if f.needs_you && !working.is_empty() { "needs-you" } else { "working" }
+}
+
+priv fn reads_in(root: str, id: str) -> Map<str, i64> needs { std.sys.Fs } { std.json.decode<Map<str, i64>>(std.sys.Fs.read_text("${session_dir(root, id)}/read.json") ?? "") ?? Map.new() }
+
+/// The time of the newest answer in a session that a person has seen, 0 when they never opened it.
+pub fn read_by(root: str, id: str, person: str) -> i64 needs { std.sys.Fs } { reads_in(root, id).lookup(person) ?? 0 }
+
+/// A person has seen the answer of the time `at`. It only rises, so a page that lags behind can't make one new again.
+pub fn mark_read(root: str, id: str, person: str, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock("$root/sessions.lock", .Exclusive) {
+        let all = reads_in(root, id)
+        if at > (all.lookup(person) ?? 0) && at <= facts_in(root, id).answered {
+            all.insert(person.clone(), at)
+            std.sys.Fs.write_atomic("${session_dir(root, id)}/read.json", std.bytes.of_str(std.json.encode(all)))?
+        }
+    }?
+}
+
 const NO_TITLE: str = "New session"
 
 /// The first line of the first message, cut to a readable length.
@@ -143,18 +193,22 @@ pub fn begin_in(root: str, b: Begin) -> Session needs { std.sys.Clock, std.sys.F
         if !b.model.is_empty() { log_line(root, s.id, Line { kind: "model", model: b.model.clone(), text: b.level.clone() })? }
         if !b.text.is_empty() { log_line(root, s.id, Line { kind: "user", text: b.text.clone() })? }
         keep_session(root, s)?
-        if !b.text.is_empty() { wake(root, s.id)? }
+        if !b.text.is_empty() {
+            touch(root, s.id)?
+            wake(root, s.id)?
+        }
         s
     }?
 }
 
 /// `by` is the name of the person who wrote it, empty when a plugin did.
-pub fn say_in(root: str, move s: Session, text: str, by: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn say_in(root: str, move s: Session, text: str, by: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     if s.title == NO_TITLE {
         s.title = title_of(text)
         keep_session(root, s)?
     }
     log_line(root, s.id, Line { kind: "user", text: text.clone(), by: by.clone() })?
+    touch(root, s.id)?
     wake(root, s.id)?
 }
 
@@ -237,8 +291,19 @@ pub fn how_in(root: str, id: str) -> SessionNow needs { std.sys.Fs } {
 
 /// Tells who wants to know that a session has nothing left to do: the parent's call, and every plugin that hears "roam/settled".
 /// It can run twice for the same end, and the call then still gets one signal.
-pub fn settled_in(root: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let now = std.json.encode(how_in(root, id))
+pub fn settled_in(root: str, id: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let how = how_in(root, id)
+    let f = facts_in(root, id)
+    if f.turn != how.turn {
+        f.turn = how.turn
+        f.failed = how.how == "failed"
+        if how.how == "done" {
+            f.answered = now_ms()
+            f.touched = f.answered
+        }
+        keep_facts(root, id, f)?
+    }
+    let now = std.json.encode(how)
     tell_all("$root/run", "roam", "settled", std.json.Value.parse(now) ?? std.json.Value.Null)?
     let s = session_in(root, id) ?? return
     if s.parent.is_empty() || s.call.is_empty() { return }
@@ -282,7 +347,7 @@ pub fn begin_session(move b: Begin) -> str needs { std.sys.Clock, std.sys.Fs } f
 }
 
 /// Sends a message to a session, as the person does. A busy agent reads it after the step it is on.
-pub fn say(session: str, text: str) needs { std.sys.Fs } fails { Refused } {
+pub fn say(session: str, text: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
     let s = known(session)?
     say_in(ROOT, s, text, "") catch { std.sys.IoError { kind, path } => fail Refused { message: "$kind: $path" } }
 }
@@ -356,6 +421,42 @@ test "a helper starts once for each call, and its end reaches that call once" {
         assert got.len() == 4 && got[3].text.contains("\"how\":\"done\",\"text\":\"found\"")
         log_line("/r", top.id, Line { kind: "result", call_id: "c" })?
         assert !signal_in("/r", top.id, "c", "1")?
+    }
+}
+
+test "a list knows how a session is without its log" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r/sessions")?
+        std.sys.Fs.make_dir_all("/r/run")?
+        std.sys.Clock.sleep(std.time.seconds(9))
+        let s = begin_in("/r", Begin { text: "a", cwd: "/" })?
+        let dir = session_dir("/r", s.id)
+        assert state_in("/r", s.id, facts_in("/r", s.id)) == "working" && facts_in("/r", s.id).touched == 9000
+        std.sys.Clock.sleep(std.time.seconds(1))
+        waits_in("/r", s.id, true)?
+        std.sys.write_text("$dir/working", "99999")?
+        assert state_in("/r", s.id, facts_in("/r", s.id)) == "needs-you"
+        wake("/r", s.id)?
+        assert state_in("/r", s.id, facts_in("/r", s.id)) == "working"
+        log_line("/r", s.id, Line { kind: "done" })?
+        settled_in("/r", s.id)?
+        std.sys.Fs.remove("$dir/working")?
+        assert state_in("/r", s.id, facts_in("/r", s.id)).is_empty() && facts_in("/r", s.id).answered == 10_000
+        // Nobody has seen more than there is, and what was seen stays seen.
+        mark_read("/r", s.id, "1", 10_001)?
+        assert read_by("/r", s.id, "1") == 0
+        mark_read("/r", s.id, "1", 10_000)?
+        mark_read("/r", s.id, "1", 5)?
+        assert read_by("/r", s.id, "1") == 10_000 && read_by("/r", s.id, "2") == 0
+        // The same end told twice is no new answer.
+        std.sys.Clock.sleep(std.time.seconds(1))
+        settled_in("/r", s.id)?
+        assert facts_in("/r", s.id).answered == 10_000
+        log_line("/r", s.id, Line { kind: "error", text: "no" })?
+        settled_in("/r", s.id)?
+        assert state_in("/r", s.id, facts_in("/r", s.id)) == "failed" && facts_in("/r", s.id).answered == 10_000
+        say_in("/r", s.clone(), "again", "")?
+        assert state_in("/r", s.id, facts_in("/r", s.id)) == "working" && !facts_in("/r", s.id).failed
     }
 }
 

@@ -67,6 +67,8 @@ Then on both, the last line in the clone of this repo:
 - A struct that holds a child program (`std.sys.IoChild`) has to be given back on every way out, also when something fails. Do what can fail in a function that takes it as `mut`, and close it after.
 - Only one Blood build at a time in a folder. A `blood check` during a build can break it.
 - The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
+- `..old` in a struct moves the fields out of `old`. Change a copy instead when `old` is still needed.
+- A `const` that nobody names isn't in the build. So a long table, such as the icons, is one `const` for each entry and not one list.
 
 ### macOS and Linux
 
@@ -129,6 +131,8 @@ Use what works on both, and don't ask which system it is.
 - Wait for what should happen with `comes` or `soon` from `test/lib.sh`, not with `sleep 3`, because a busy computer is slower. Keep a `sleep` only to see that something does not happen, or happens in time.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
+- For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
+- A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
 - A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
 - A phone should not get focus by itself, because that opens the keyboard.
 - Test what the person sees. A test that only looked at the request passed while the reply was an error.

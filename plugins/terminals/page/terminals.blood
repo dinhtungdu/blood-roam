@@ -55,25 +55,26 @@ const BLOCK: u64 = 50
 const BLOCKS: u64 = 8
 
 const STYLE: str = """
-.windows a { max-width: 180px; overflow: hidden; text-overflow: ellipsis; font-size: 14px; padding: 6px 10px }
-.terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #16161a; color: #e4e4e7; color-scheme: dark }
-.terminal .scroll { flex: 1; min-height: 0; overflow: auto; margin: 8px 0 8px 12px; padding-right: 8px; font: 13px/18px ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; font-variant-ligatures: none; cursor: text }
-.terminal label { display: block; position: relative; min-height: 100% }
+.windows { flex-wrap: nowrap }
+.windows .tabs a { max-width: 180px; overflow: hidden; text-overflow: ellipsis }
+.terminal { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.terminal .scroll { flex: 1; min-height: 0; overflow: auto; margin: 8px 0 8px 12px; padding-right: 8px; font: 400 var(--studio-text)/18px var(--semantic-font-family-code); letter-spacing: 0; font-variant-ligatures: none; cursor: text }
+.terminal label { position: relative; min-height: 100%; margin: 0; color: inherit; font: inherit }
 .terminal .cells { height: 18px; white-space: pre }
 .terminal .cells span { display: inline-block; height: 18px; vertical-align: top; overflow: hidden; white-space: pre }
 .terminal .screen { position: relative }
-.terminal .cursor { position: absolute; width: 1ch; height: 18px; background: #e4e4e7; mix-blend-mode: difference; opacity: .5 }
-.terminal label:focus-within .cursor { opacity: 1 }
+.terminal .cursor { position: absolute; width: 1ch; height: 18px; background: var(--studio-ink); opacity: .25 }
+.terminal label:focus-within .cursor { opacity: .45 }
 .terminal textarea { position: absolute; width: 1ch; height: 18px; min-height: 0; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; overflow: hidden }
 .terminal .older { margin: 0 0 8px }
-.keysrow { display: none; flex-wrap: wrap; gap: 6px; padding: 8px }
-.keysrow button { flex: 1 0 auto; min-width: 40px; min-height: 40px; padding: 0 8px; font-size: 14px }
-.keysrow button[aria-pressed=true] { background: #e4e4e7; color: #16161a }
+.keysrow { display: none; flex: none; flex-wrap: wrap; gap: 6px; padding: 8px }
+.keysrow button { flex: 1 0 auto; min-width: 40px; min-height: 40px; padding: 0 8px }
+.keysrow button::after { content: none }
 @media (pointer: coarse) { .keysrow { display: flex } }
 """
 
-/// The 16 colors of a terminal, readable on its dark ground.
-const COLORS: [str; 16] = ["#3f3f46", "#f47067", "#6bc46d", "#dcb35c", "#6cb6ff", "#d2a8ff", "#56d4dd", "#d4d4d8", "#8b8b94", "#ff938a", "#8ddb8c", "#f0cb7c", "#96d0ff", "#e2c5ff", "#7fe5ec", "#ffffff"]
+/// The 16 colors of a terminal, light and dark. They are what Pi's `terminal-palette.ts` makes of this ink on this pane.
+const COLORS: [str; 16] = ["light-dark(#51585c, #414649)", "light-dark(#ec535e, #ec636a)", "light-dark(#4ba476, #54ab7d)", "light-dark(#b7860a, #bf8d12)", "light-dark(#4a9ac0, #54a1c6)", "light-dark(#9580d1, #9b88d4)", "light-dark(#3fa0a7, #48a7ae)", "light-dark(#a7aeb2, #a3abaf)", "light-dark(#879197, #70797f)", "light-dark(#da2b43, #e98a8b)", "light-dark(#398d63, #71bc93)", "light-dark(#9d7200, #d4a02b)", "light-dark(#3584a8, #74b3d3)", "light-dark(#8166c3, #ad9fd8)", "light-dark(#2d8990, #66b9c0)", "light-dark(#eceded, #dbddde)"]
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
@@ -145,17 +146,17 @@ fn windows(a: roam.Asked, place: roam.Place) -> roam.Answer {
         out.state = .Some(roam.json(state))
         return out
     }
-    let out = "<div class=\"filebar windows\" style=\"border-top: 0; border-bottom: 1px solid var(--line)\"><div class=\"tabs\">"
+    let out = "<div class=\"filebar head windows\"><div class=\"tabs\">"
     for w in all {
         let here = now is .Some(n) && n.id == w.id
         out.push("<a key=\"${w.id}\" href=\"#${roam.safe(place.name)}/terminals/${w.number}\" title=\"${roam.safe(name(w))}\"${if here { " aria-current=\"page\"" } else { "" }}>${w.number} ${roam.safe(name(w))}${if w.agent { " · agent" } else { "" }}</a>")
     }
-    out.push("</div>${if now is .Some(_) { "<button on-click=\"close\">Close</button>" } else { "" }}<button on-click=\"new\">New</button></div>")
-    if !state.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"padding: 8px 16px; margin: 0\">${roam.safe(state.problem)}</p>") }
-    if !state.closing.is_empty() { out.push("<dialog on-close=\"keep\"><p style=\"margin-top: 0\"><strong>${roam.safe(state.closing)}</strong> is still running in this terminal. Closing ends it.</p><menu><button on-click=\"keep\">Keep it</button><button class=\"primary\" on-click=\"really\">Close terminal</button></menu></dialog>") }
+    out.push("</div>${if now is .Some(_) { "<button class=\"quiet sign\" on-click=\"close\" aria-label=\"Close terminal\">${roam.icon(roam.icons.CLOSE)}</button>" } else { "" }}<button class=\"quiet sign\" on-click=\"new\" aria-label=\"New terminal\">${roam.icon(roam.icons.ADD)}</button></div>")
+    if !state.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"margin: 8px 16px\">${roam.safe(state.problem)}</p>") }
+    if !state.closing.is_empty() { out.push("<dialog on-close=\"keep\"><p style=\"margin-top: 0\"><strong>${roam.safe(state.closing)}</strong> is still running in this terminal. Closing ends it.</p><menu><button class=\"quiet\" on-click=\"keep\">Keep it</button><button class=\"primary\" on-click=\"really\">Close terminal</button></menu></dialog>") }
     match now {
         .Some(w) => out.push(roam.slot_from("terminals.screen", w.id, "terminals/screen/${w.id}"))
-        .None => out.push("<p class=\"note center\">${if given is .None { "Loading…" } else if place.what.is_empty() { "No terminals yet. New opens one in ${roam.safe(session.cwd)}" } else { "This terminal is closed" }}</p>")
+        .None => out.push("<p class=\"note center\">${if given is .None { "Loading…" } else if place.what.is_empty() { "No terminals yet. The plus opens one in ${roam.safe(session.cwd)}" } else { "This terminal is closed" }}</p>")
     }
     roam.Answer { html: out }
 }
@@ -265,12 +266,12 @@ fn screen(a: roam.Asked) -> roam.Answer {
     out.push(lines(s.lines))
     if s.cursor is .Some(_) { out.push("<div class=\"cursor\" style=\"$place\"></div>") }
     out.push("</div></label></div>")
-    if s.ended { out.push("<p class=\"note\" style=\"padding: 8px 12px; margin: 0; color: #a1a1aa\">Ended${if s.code.is_empty() || s.code == "0" { "" } else { " with ${roam.safe(s.code)}" }}</p>") } else {
+    if s.ended { out.push("<p class=\"note\" style=\"margin: 8px 12px\">Ended${if s.code.is_empty() || s.code == "0" { "" } else { " with ${roam.safe(s.code)}" }}</p>") } else {
         out.push("<div class=\"keysrow\" role=\"toolbar\" aria-label=\"Keys\"><button keep-focus on-click=\"ctrl\" aria-pressed=\"${t.ctrl}\">Ctrl</button><button keep-focus on-click=\"alt\" aria-pressed=\"${t.alt}\">Alt</button>")
-        for one in [("Escape", "Esc"), ("Tab", "Tab"), ("ArrowLeft", "←"), ("ArrowUp", "↑"), ("ArrowDown", "↓"), ("ArrowRight", "→")] { out.push("<button keep-focus on-click=\"press\" data-value=\"${one.0}\" aria-label=\"${one.0}\">${one.1}</button>") }
+        for one in [("Escape", "Esc"), ("Tab", "Tab"), ("ArrowLeft", roam.icon(roam.icons.CHEVRON_LEFT)), ("ArrowUp", roam.icon(roam.icons.EXPAND_LESS)), ("ArrowDown", roam.icon(roam.icons.EXPAND_MORE)), ("ArrowRight", roam.icon(roam.icons.CHEVRON_RIGHT))] { out.push("<button keep-focus on-click=\"press\" data-value=\"${one.0}\" aria-label=\"${one.0}\">${one.1}</button>") }
         out.push("<button keep-focus on-click=\"paste\">Paste</button></div>")
     }
-    if !t.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"padding: 8px 12px; margin: 0\">${roam.safe(t.problem)}</p>") }
+    if !t.problem.is_empty() { out.push("<p class=\"error\" role=\"alert\" style=\"margin: 8px 12px\">${roam.safe(t.problem)}</p>") }
     roam.Answer { html: "$out</div>" }
 }
 
@@ -300,8 +301,8 @@ fn run(mut out: str, r: Run) {
     let ink = color(r.f)
     let ground = color(r.b)
     if r.l.contains("r") {
-        ink = if r.b.is_empty() { "#16161a" } else { color(r.b) }
-        ground = if r.f.is_empty() { "#e4e4e7" } else { color(r.f) }
+        ink = if r.b.is_empty() { "var(--studio-pane)" } else { color(r.b) }
+        ground = if r.f.is_empty() { "var(--studio-ink)" } else { color(r.f) }
     }
     let css = ""
     if !ink.is_empty() { css.push("color:$ink;") }

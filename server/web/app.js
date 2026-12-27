@@ -48,7 +48,7 @@ addEventListener("pagehide", () => {
 
 // ---- The session on screen
 
-const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on }
+const publicPart = (s) => s && { id: s.id, title: s.title, cwd: s.cwd, created: s.created, parent: s.parent ?? "", call: s.call ?? "", model: s.model, level: s.level, busy: s.busy, project: s.project, role: s.role, on: s.on, state: s.state, touched: s.touched, answered: s.answered, read: s.read }
 
 // A time on the person's own clock, with the day when it isn't today.
 function clock(ms) {
@@ -106,8 +106,9 @@ function take(s, e, changed) {
   } else if (e.kind === "waiting" || e.kind === "call") {
     const item = s.calls.get(e.call_id)
     const waits = e.kind === "waiting" ? [e.text, e.waits.until && `until ${clock(e.waits.until)}`].filter(Boolean).join(", ") || "for something to happen" : ""
-    if (!item || (item.waits ?? "") === waits) return
-    changed[`item/${item.key}`] = Object.assign(item, { waits })
+    const person = Boolean(waits && e.waits.person)
+    if (!item || ((item.waits ?? "") === waits && Boolean(item.person) === person)) return
+    changed[`item/${item.key}`] = Object.assign(item, { waits, person })
   } else if (e.kind === "result") {
     const item = s.calls.get(e.call_id)
     if (!item) return
@@ -174,8 +175,18 @@ function show() {
   document.title = known?.title ?? "Roam"
   page.setData({ place, sessions, apps, ...view() })
   page.tidy()
+  seen()
   if (current) read(current)
 }
+
+// The answer on the screen is one the person has seen. It is told once, and the list then comes again without its mark.
+function seen() {
+  const s = current
+  if (!s || document.visibilityState !== "visible" || s.answered <= s.read) return
+  s.read = s.answered
+  post(`/api/sessions/${s.id}/read`, { at: s.answered }).catch(() => {})
+}
+document.addEventListener("visibilitychange", seen)
 
 // ---- Data that is only fetched when a part reads it
 
@@ -183,6 +194,11 @@ async function load(name) {
   if (name === "now") {
     const tick = () => page.setData({ now: { ms: Date.now(), offset: -new Date().getTimezoneOffset() } })
     setInterval(tick, 1000)
+    return setTimeout(tick)
+  }
+  if (name === "minute") {
+    const tick = () => page.setData({ minute: Date.now() })
+    setInterval(tick, 60_000)
     return setTimeout(tick)
   }
   if (name === "providers") return loadProviders()
@@ -357,6 +373,7 @@ changes.addEventListener("people", () => {
   refresh()
   for (const name of [...page.names("me"), ...page.names("access/")]) load(name)
 })
+changes.addEventListener("sessions", refresh)
 changes.addEventListener("plugin", refresh)
 changes.addEventListener("page", pluginsChanged)
 changes.addEventListener("data", (event) => {

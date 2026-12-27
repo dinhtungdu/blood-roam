@@ -83,8 +83,9 @@ pub struct Add { pub to: str, pub value: std.json.Value }
 /// What a tool waits for when it isn't done yet, or a hook before the tool runs. A server side answers it with `host.wait`.
 /// `text` says it to the person after the word "waiting", as in "for the build". `until` is the time in milliseconds at which it goes on, 0 for none.
 /// A signal or a message of the person wakes it earlier. `state` is what it wants to know then.
+/// `person` says that a person has to do something before it goes on. Lists then show that the session needs them.
 @derive(std.Json)
-pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null }
+pub struct Wait { pub text: str = "", pub until: i64 = 0, pub state: std.json.Value = std.json.Value.Null, pub person: bool = false }
 
 /// What a tool can answer with `host.answer` when it is more than text. `images` are files it put in the session's folder of pictures, which
 /// `host.images_dir` names, and the chat shows them. `usage` is what another model cost, as `ai.Usage`.

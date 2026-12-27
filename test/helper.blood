@@ -40,7 +40,7 @@ layer Helper: host.Plugin needs { std.sys.Clock, std.sys.Fs } {
                     a.session = c.session.clone()
                     a.call = c.call.clone()
                 }
-                out.wait = .Some(roam.Wait { text: "for a yes" })
+                out.wait = .Some(roam.Wait { text: "for a yes", person: true })
             }
             return std.json.encode(out)
         }

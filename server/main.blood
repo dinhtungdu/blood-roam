@@ -7,9 +7,13 @@ struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped:
 @derive(std.Json)
 struct NewSession { cwd: str = "", project: str = "", on: str = "" }
 
-/// A session as the page gets it, with the role of whoever asks. `on` is the name of the other computer it works on.
+/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on.
 @derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str, on: str }
+struct Seen { id: str, title: str, cwd: str, created: i64, parent: str, call: str, project: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64 }
+
+/// The time of the newest answer that is on the person's screen.
+@derive(std.Json)
+struct Shown { at: i64 }
 
 @derive(std.Json)
 struct Say { text: str }
@@ -56,6 +60,7 @@ const PEOPLE: u32 = 32
 const JOIN_PAGE: u32 = 33
 const JOIN_SCRIPT: u32 = 34
 const JOIN: u32 = 35
+const READ: u32 = 36
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
@@ -177,7 +182,8 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
             if role == people.NONE { continue }
             let on = if s.on.is_empty() { "" } else { "a removed computer" }
             for c in computers { if c.id == s.on { on = c.name.clone() } }
-            out.push(Seen { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: people.word(role), on })
+            let f = host.facts_in(setup.data, s.id)
+            out.push(Seen { state: host.state_in(setup.data, s.id, f), touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.id), id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, parent: s.parent.clone(), call: s.call.clone(), project: s.project.clone(), role: people.word(role), on })
         }
         return http.Response.json(200, out)
     }
@@ -209,9 +215,13 @@ priv fn answer(setup: Setup, a: Asker, mut req: http.Request) -> http.Response n
     let id = req.param(0) ?? ""
     let s = host.session_in(setup.data, id) ?? return http.Response.status(404)
     let dir = host.session_dir(setup.data, id)
-    a.need(host.places_in(setup.data, id), if req.route_id == LOG || req.route_id == PICTURE { people.VIEWER } else if req.route_id == CHOOSE { people.EDITOR } else { people.PARTICIPANT })?
+    a.need(host.places_in(setup.data, id), if req.route_id == LOG || req.route_id == PICTURE || req.route_id == READ { people.VIEWER } else if req.route_id == CHOOSE { people.EDITOR } else { people.PARTICIPANT })?
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
     if req.route_id == PICTURE { return picture(dir, req.param(1) ?? "") }
+    if req.route_id == READ {
+        host.mark_read(setup.data, id, a.id, req.json<Shown>()?.at)?
+        return http.Response.no_content()
+    }
     if req.route_id == STOP {
         host.stop_in(setup.data, id)?
         return http.Response.no_content()
@@ -354,6 +364,7 @@ layer Roam(setup: Setup): http.Exchange needs { http.SseHub, host.Posix, std.sys
         b.add(.Get, "/api/sessions/{id}/images/{name}", PICTURE)?
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
         b.add(.Post, "/api/sessions/{id}/stop", STOP)?
+        b.add(.Post, "/api/sessions/{id}/read", READ)?
         b.add(.Get, "/api/changes", CHANGES)?
         b.add(.Get, "/api/plugins", PLUGINS)?
         b.add(.Post, "/api/sessions/{id}/model", CHOOSE)?
@@ -400,6 +411,7 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
     let sizes: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex<Map<str, u64>>(Map.new())
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
+        let moved = false
         for d in std.sys.Fs.list("$data/sessions") ?? [] {
             let size = (try std.sys.Fs.stat("$data/sessions/${d.name}/log.jsonl")).ok().map({ move s => s.len }) ?? 0
             let grew = Shared.with_mutex(sizes, { mut known =>
@@ -410,7 +422,16 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
             if grew {
                 let _ = http.SseHub.publish("changes", http.SseFrame.data(d.name.clone()))
             }
+            // A folder's time moves when a file in it comes, goes or is written anew, as those do that say how the session is.
+            let folder = (try std.sys.Fs.stat("$data/sessions/${d.name}")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
+            let other = Shared.with_mutex(sizes, { mut known =>
+                let changed = known.lookup("folder ${d.name}") != .Some(folder)
+                known.insert("folder ${d.name}", folder)
+                changed
+            })
+            if other { moved = true }
         }
+        if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "sessions", data: "changed" }) }
         for p in plugin.list(data) ?? [] {
             let version = std.num.parse_u64(p.live) ?? 0
             let changed = Shared.with_mutex(sizes, { mut known =>
@@ -422,12 +443,12 @@ layer Watch(data: str, home: str): http.Ticker needs { http.SseHub, std.sys.Fs }
         }
         // Roles, names and sign-ins. The page asks again what it may see.
         let book = (try std.sys.Fs.stat("$data/people.json")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
-        let moved = Shared.with_mutex(sizes, { mut known =>
+        let renamed = Shared.with_mutex(sizes, { mut known =>
             let changed = known.lookup("people") != .Some(book)
             known.insert("people", book)
             changed
         })
-        if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "people", data: "changed" }) }
+        if renamed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "people", data: "changed" }) }
         for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
             let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()
             let changed = Shared.with_mutex(sizes, { mut known =>

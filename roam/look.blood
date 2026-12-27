@@ -1,0 +1,25 @@
+/// Small pieces of the page that every plugin draws alike. The style for them is in `plugins/frame/page/style.blood`.
+namespace roam
+
+/// An icon from `roam.icons`, in the color of the words around it: `roam.icon(roam.icons.FOLDER)`. It says nothing by itself,
+/// so a button that has only an icon needs an `aria-label`.
+pub fn icon(outline: str) -> str { "<svg class=\"icon\" viewBox=\"0 -960 960 960\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"$outline\"/></svg>" }
+
+/// The way to the list of sessions, which a phone has no room to show beside the rest. A larger screen hides it.
+pub fn back() -> str { "<a class=\"back\" href=\"#\" aria-label=\"Sessions\"></a>" }
+
+/// A page of a plugin's own, for a part in `view.NAME`: its name at the top left, and `html` under it.
+pub fn page(name: str, html: str) -> str { "<header>${back()}</header><div class=\"view\"><h1>${safe(name)}</h1>$html</div>" }
+
+/// How long ago something was, as lists show it: "now", then "5m", "3h" and "12d". Empty for a time that isn't known. Both are in milliseconds.
+pub fn ago(then: i64, now: i64) -> str {
+    if then <= 0 || now <= 0 { return "" }
+    let minutes = (now - then) / 60_000
+    if minutes < 1 { "now" } else if minutes < 60 { "${minutes}m" } else if minutes < 1440 { "${minutes / 60}h" } else { "${minutes / 1440}d" }
+}
+
+test "a time in a list is its largest whole unit" {
+    let now: i64 = 1_766_600_000_000
+    assert ago(now - 59_999, now) == "now" && ago(now + 5000, now) == "now" && ago(now - 60_000, now) == "1m"
+    assert ago(now - 3_600_000, now) == "1h" && ago(now - 90_000_000, now) == "1d" && ago(0, now) == ""
+}

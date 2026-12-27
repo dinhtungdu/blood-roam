@@ -28,19 +28,20 @@ struct Typed { pub text: str = "" }
 struct Tell { pub part: str, pub name: str, pub value: str }
 
 const STYLE: str = """
-.told { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 24px; overflow-wrap: anywhere }
-.told form { display: block; padding: 0; margin: 0 0 16px }
+.told { flex: 1; min-height: 0; overflow: auto; padding: 16px max(16px, calc(50% - 320px)) 24px; overflow-wrap: anywhere }
+.told form { margin: 0 0 16px }
 .told .line { align-items: center; margin: 0 0 6px }
-.told label { flex: 1; min-width: 0 }
+.told label { flex: 1; min-width: 0; margin: 0 0 0 12px }
+.told .note { margin-inline: 12px }
 .told textarea { min-height: 64px; max-height: 40dvh }
-.told .head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; border-top: 1px solid var(--line); padding-top: 14px }
-.told .head h3 { flex: 1; margin: 0 }
-.told select { width: auto; font-size: 14px; min-height: 40px }
-.told ul { list-style: none; margin: 6px 0 18px; padding: 0 }
-.told li { padding: 7px 0 }
+.told .head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 24px }
+.told h3 { margin: 0 12px 8px; color: var(--studio-ink) }
+.told .head h3 { flex: 1; margin: 0 0 0 12px }
+.told select { width: auto }
+.told ul { list-style: none; margin: 8px 12px 0; padding: 0 }
+.told li { padding: 6px 0 }
 .told li p { margin: 0 }
-.told li a { color: inherit }
-.told small { color: var(--quiet); font-size: 13px }
+.told li p + p { color: var(--semantic-color-text-secondary); font-size: var(--studio-text); line-height: 20px }
 """
 
 fn answer(a: roam.Asked) -> roam.Answer {

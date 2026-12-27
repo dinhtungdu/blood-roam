@@ -27,8 +27,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
             "<div class=\"item user\">${if mine { "" } else { "<small class=\"by\">${roam.safe(item.by)}</small>" }}$text${if item.given.is_empty() { "" } else { "<details><summary>What the agent read</summary><div class=\"thinking\">${roam.safe(item.given)}</div></details>" }}</div>"
         }
         "reply" => "<div class=\"item reply\">${roam.markdown(item.text)}</div>${if item.live { "" } else { roam.slot_from("chat.reply.foot", "", "item/${item.key}") }}"
-        "thinking" => "<details class=\"item\"><summary>Thinking</summary><div class=\"thinking\">$text</div></details>"
-        "summary" => "<details class=\"item\"><summary>The model now has a summary of what is above</summary><div class=\"reply\">${roam.markdown(item.text)}</div></details>"
+        "thinking" => "<details class=\"item\"><summary>${if item.live { "Thinking" } else { "Thought" }}</summary><div class=\"thinking\">$text</div></details>"
+        "summary" => "<details class=\"item\"><summary><span class=\"words\">The model now has a summary of what is above</span></summary><div class=\"reply\">${roam.markdown(item.text)}</div></details>"
         "tool" => tool(item, sessions)
         "error" => "<div class=\"item error\" role=\"alert\">$text</div>"
         _ => "<div class=\"item note\">$text</div>"
@@ -37,18 +37,19 @@ fn answer(a: roam.Asked) -> roam.Answer {
 }
 
 fn chat(s: roam.Session, items: [roam.ItemLine], sessions: [roam.Session]) -> str {
-    let back = "<a class=\"button back\" href=\"#\" aria-label=\"Sessions\">‹</a>"
+    let back = roam.back()
     // One that a tool started leads back to the session it belongs to.
-    for p in sessions { if p.id == s.parent { back = "<a class=\"button\" href=\"#${roam.safe(p.id)}\" aria-label=\"Back to ${roam.safe(p.title)}\">‹</a>" } }
+    for p in sessions { if p.id == s.parent { back = "<a class=\"button quiet sign\" href=\"#${roam.safe(p.id)}\" aria-label=\"Back to ${roam.safe(p.title)}\">${roam.icon(roam.icons.ARROW_BACK)}</a>" } }
     let log = ""
     for i in items {
         let names = if i.kind == "tool" { "chat.tool.${i.tool} chat.tool" } else { "chat.${i.kind}" }
         log.push(roam.slot_from(names, i.key, "item/${i.key}"))
     }
     """
-<header>$back<strong class="title">${roam.safe(s.title)}</strong>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}<span class="cwd">${roam.safe(s.cwd)}</span><span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
-<div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div>
-${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}
+<header>$back<strong class="title" title="${roam.safe("${s.title}
+${s.cwd}")}">${roam.creature(s.id, roam.mood(s), 16)}<span class="name">${roam.safe(s.title)}</span></strong>${if s.on.is_empty() { "" } else { "<span class=\"on\" title=\"The computer it works on\">${roam.safe(s.on)}</span>" }}<span class="gap"></span>${roam.slot("chat.header", s.id, "null")}</header>
+<div class="pane"><div class="fades"><div class="log" key="${roam.safe(s.id)}" aria-live="polite" keep-end>$log</div></div>
+${roam.slot("chat.above", s.id, "null")}${roam.slot("composer", s.id, "null")}</div>
 """.trim()
 }
 
@@ -57,7 +58,7 @@ fn summary(item: roam.Item) -> str {
     if item.tool == "wait" { return "Wait ${field(item.input, "reason")}" }
     let about = ""
     for name in ["command", "path", "model", "type", "task", "prompt", "query", "text", "name"] { if about.is_empty() { about = field(item.input, name) } }
-    let all = "${item.tool.replace("_", " ")} $about"
+    let all = "${item.tool.replace("__", " ").replace("_", " ")} $about"
     all[0..all.floor_char_boundary(if all.len() > 160 { 160 } else { all.len() })].clone()
 }
 
@@ -71,10 +72,10 @@ fn tool(item: roam.Item, sessions: [roam.Session]) -> str {
     let pictures = pictures(item)
     // The sessions this call started, in that order. The list has the newest first.
     let started = ""
-    for s in sessions { if s.parent == item.session && s.call == item.call { started = "<a class=\"item helper\" href=\"#${roam.safe(s.id)}\">${roam.safe(s.title)} ›</a>$started" } }
+    for s in sessions { if s.parent == item.session && s.call == item.call { started = "<a class=\"item helper\" href=\"#${roam.safe(s.id)}\">${roam.creature(s.id, roam.mood(s), 16)}${roam.safe(s.title)}</a>$started" } }
     // Pictures the agent made stand in the chat, and ones it only looked at are inside.
     let looked = item.tool == "read"
-    "<details class=\"item\"><summary>${roam.safe(summary(item))}${if item.failed { " · failed" } else if !item.waits.is_empty() { " · waiting ${roam.safe(item.waits)}" } else { "" }}</summary><pre>${roam.safe(answer)}</pre>${if looked { pictures.clone() } else { "" }}</details>${if looked { "" } else { pictures.clone() }}$started"
+    "<details class=\"item\"><summary><span class=\"words\">${roam.safe(summary(item))}</span>${if item.failed { "<small class=\"error\">failed</small>" } else if !item.waits.is_empty() && !item.person { "<small>waiting ${roam.safe(item.waits)}</small>" } else { "" }}</summary><pre>${roam.safe(answer)}</pre>${if looked { pictures.clone() } else { "" }}</details>${if item.person && !item.waits.is_empty() { "<div class=\"item needs\" role=\"status\">${roam.icon(roam.icons.HOW_TO_VOTE)}Waiting ${roam.safe(item.waits)}</div>" } else { "" }}${if looked { "" } else { pictures.clone() }}$started"
 }
 
 fn pictures(item: roam.Item) -> str {

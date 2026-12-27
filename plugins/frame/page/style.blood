@@ -1,132 +1,393 @@
-/// The look of the whole page. Other plugins use its colors (`--line`, `--soft`, `--quiet`, `--bad`) and classes.
+/// The look of the whole page: the owner's Studio, a plugin for Pi Roam. Its `docs/look.md` has the rules, and `packages/studio` where these values are from.
+/// Every plugin is drawn on this. PLUGINS.md says how to use it.
 namespace frame.page
 
+/// The values, by Studio's names for its own and Elanor's names for the ones Studio lays over Pi. So its CSS can be copied here as it is.
+/// `light-dark()` follows the device. Never write a color or a corner of your own in a plugin: use these.
+const VALUES: str = """
+:root {
+  color-scheme: light dark;
+  /* Two planes: the ground the window is made of, and the panes that lie on it. Everything else is ink. */
+  --studio-ground: light-dark(#f1f1ef, #0b0b0c);
+  --studio-pane: light-dark(#ffffff, #151517);
+  --studio-raised: light-dark(#ffffff, #1f1f22);
+  --studio-ink: light-dark(#161615, #f3f3f1);
+  /* Pi's three colors, and three beside them for the creatures. */
+  --studio-coral: light-dark(#f0705c, #ff8571);
+  --studio-amber: light-dark(#f2b33d, #ffc857);
+  --studio-blue: light-dark(#3a7bf0, #6b9dff);
+  --studio-mint: light-dark(#27ad82, #4fd0a5);
+  --studio-violet: light-dark(#8a6bf0, #a68dff);
+  --studio-sky: light-dark(#26a9d6, #58c8ee);
+  /* What waits on the person, and what went wrong, as words and as the tint of a card. */
+  --studio-needs: light-dark(#a8620a, #f5b95f);
+  --studio-failed: light-dark(#c2342b, #ff8a80);
+  /* Edges are one hairline, drawn as a shadow so it never takes room. */
+  --studio-hair: light-dark(rgb(22 22 20 / 0.07), rgb(255 255 255 / 0.075));
+  --studio-edge: 0 0 0 1px var(--studio-hair);
+  --studio-lift: 0 0 0 1px var(--studio-hair), 0 1px 1px light-dark(rgb(22 22 20 / 0.03), rgb(0 0 0 / 0.2)), 0 2px 6px light-dark(rgb(22 22 20 / 0.045), rgb(0 0 0 / 0.28));
+  --studio-float: 0 0 0 1px light-dark(rgb(22 22 20 / 0.08), rgb(255 255 255 / 0.1)), 0 2px 4px light-dark(rgb(22 22 20 / 0.04), rgb(0 0 0 / 0.3)),
+    0 12px 32px light-dark(rgb(22 22 20 / 0.12), rgb(0 0 0 / 0.5)), 0 32px 64px -12px light-dark(rgb(22 22 20 / 0.12), rgb(0 0 0 / 0.5));
+  --studio-gap: 8px;
+  /* A quick start and a long, soft landing: a state, and something that goes somewhere. */
+  --studio-quick: 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  --studio-glide: 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* Corners, three: a control or a row, a surface, the field a person writes in. */
+  --studio-corner: 8px;
+  --studio-pane-radius: 14px;
+  --studio-field-radius: 20px;
+  /* Sizes, three: a time or a count, what is around the work, the work. Then a row of the sidebar. A larger screen has its own below. */
+  --studio-small: 0.75rem;
+  --studio-text: 0.875rem;
+  --studio-work: 1rem;
+  --studio-row: 1rem;
+  --studio-row-high: 38px;
+
+  --semantic-font-family-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Inter', 'Roboto', 'Helvetica Neue', sans-serif;
+  --semantic-font-family-code: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  --semantic-typography-ui-primary: 400 var(--studio-work)/1.6 var(--semantic-font-family-ui);
+  --semantic-typography-ui-secondary: 500 var(--studio-text)/1.428571 var(--semantic-font-family-ui);
+  --semantic-typography-ui-tertiary: 550 var(--studio-small)/1.333333 var(--semantic-font-family-ui);
+  --semantic-typography-heading-app-2: 600 1.375rem/1.25 var(--semantic-font-family-ui);
+  --semantic-typography-heading-app-5: 600 1.125rem/1.333333 var(--semantic-font-family-ui);
+  --semantic-typography-heading-app-6: 600 1rem/1.333333 var(--semantic-font-family-ui);
+
+  --semantic-color-text-primary: var(--studio-ink);
+  --semantic-color-text-secondary: light-dark(#595955, #a1a19d);
+  --semantic-color-text-link: light-dark(#2461d2, #86b0ff);
+  --semantic-color-text-negative: light-dark(oklch(48.15% 0.1571 25), oklch(74.2% 0.1087 25));
+  --semantic-color-text-positive: light-dark(oklch(48.15% 0.0826 158.68), oklch(74.2% 0.0946 158.68));
+  --semantic-color-text-on-primary-fill: light-dark(#ffffff, #161615);
+  --semantic-color-text-on-inverse-fill: light-dark(#ffffff, #161615);
+  --semantic-color-icon-secondary: var(--semantic-color-text-secondary);
+  --semantic-color-focus-ring: light-dark(#3a7bf0, #6b9dff);
+  --semantic-color-border-secondary: light-dark(rgb(22 22 20 / 0.09), rgb(255 255 255 / 0.09));
+  --semantic-color-background-canvas: var(--studio-pane);
+  --semantic-color-background-surface: light-dark(#f7f7f6, #1b1b1e);
+  --semantic-color-background-backdrop: light-dark(rgb(30 30 27 / 0.22), rgb(0 0 0 / 0.55));
+  /* The one act of a screen is ink. Blue is for links, focus and what is chosen. */
+  --semantic-color-background-fill-primary: light-dark(#1c1c1a, #f3f3f1);
+  --semantic-color-background-fill-primary-hover: light-dark(#33332f, #ffffff);
+  --semantic-color-background-fill-primary-active: light-dark(#000000, #d9d9d5);
+  --semantic-color-background-fill-primary-negative: oklch(48.15% 0.1571 25);
+  --semantic-color-background-fill-primary-negative-hover: light-dark(oklch(44.62% 0.1343 25), oklch(51.65% 0.1785 25));
+  --semantic-color-background-fill-secondary: light-dark(#f1f1ef, #242428);
+  --semantic-color-background-fill-secondary-hover: light-dark(#eaeae7, #2c2c31);
+  --semantic-color-background-fill-secondary-active: light-dark(#e2e2de, #35353b);
+  --semantic-color-background-fill-secondary-positive: light-dark(oklch(94.85% 0.0072 158.68), oklch(30.15% 0.0332 158.68));
+  --semantic-color-background-fill-secondary-negative: light-dark(oklch(94.85% 0.0065 25), oklch(30.15% 0.0508 25));
+  --semantic-color-background-fill-ghost-neutral-hover: light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.065));
+  --semantic-color-background-fill-ghost-neutral-active: light-dark(rgb(22 22 20 / 0.09), rgb(255 255 255 / 0.11));
+  --semantic-color-background-fill-inverse: light-dark(#1c1c1a, #f3f3f1);
+  --semantic-color-background-fill-selected: light-dark(#2f6fe4, #4c86f5);
+  --semantic-dimension-size-icon: 1.25rem;
+}
+/* A desk is read closer than a hand. */
+@media (width >= 48rem) {
+  :root {
+    --studio-text: 0.8125rem;
+    --studio-work: 0.9375rem;
+    --studio-row: 0.8125rem;
+    --studio-row-high: 30px;
+    --semantic-typography-heading-app-2: 600 1.25rem/1.25 var(--semantic-font-family-ui);
+    --semantic-typography-heading-app-5: 600 1.0625rem/1.333333 var(--semantic-font-family-ui);
+    --semantic-typography-heading-app-6: 600 0.9375rem/1.333333 var(--semantic-font-family-ui);
+    --semantic-dimension-size-icon: 1rem;
+  }
+}
+"""
+
+/// What is drawn with them. Spacing is 2, 4, 6, 8, 12, 16, 24 or 32. Another number has its reason beside it.
 const STYLE: str = """
-* { box-sizing: border-box }
-:root { color-scheme: light dark; --line: light-dark(#ddd, #333); --soft: light-dark(#f3f3f1, #232325); --quiet: light-dark(#666, #a0a0a8);
-  --bad: light-dark(#a3222e, #ff9b9b);
-  font: 15px/1.5 system-ui, sans-serif; background: light-dark(#fff, #161618); color: light-dark(#1b1b1b, #ececee) }
-body { margin: 0 }
-.frame { height: 100dvh; display: grid; grid-template: minmax(0, 1fr) / 260px minmax(0, 1fr) }
-nav { border-right: 1px solid var(--line); overflow: auto; display: flex; flex-direction: column }
-nav > * { flex: none }
-.foot { margin-top: auto }
-header { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 14px }
-.gap { flex: 1 }
-button, .button { font: inherit; color: inherit; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; min-height: 40px; cursor: pointer; text-decoration: none }
-.primary { background: #a3222e; border-color: #a3222e; color: #fff }
-.list a { display: block; padding: 9px 14px; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.list a[aria-current], .list a:hover { background: var(--soft) }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
+[hidden] { display: none !important }
+html { font: var(--semantic-typography-ui-primary); font-size: 100%; background: var(--studio-ground); color: var(--studio-ink) }
+body { margin: 0; font: var(--semantic-typography-ui-primary); letter-spacing: -0.006em; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; -webkit-text-size-adjust: 100% }
+::selection { background: light-dark(rgb(58 123 240 / 0.2), rgb(107 157 255 / 0.35)) }
+:focus-visible { outline: 2px solid var(--semantic-color-focus-ring); outline-offset: -2px }
+dialog:focus-visible { outline: 0 }
+
+/* ---- Where things lie: a ground, and panes on it. The sidebar and the bars are the ground itself. */
+.frame { height: 100dvh; display: grid; grid-template: minmax(0, 1fr) / 304px minmax(0, 1fr) }
+nav { display: flex; flex-direction: column; min-height: 0; padding: 4px 9px 16px 8px }
+nav .middle { flex: 1; min-height: 0; overflow: auto; margin: 12px -9px 0 -8px; padding: 0 9px 0 8px; scrollbar-width: thin }
+nav .foot { flex: none; padding-top: 6px }
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
-main header { border-bottom: 1px solid var(--line) }
-.title, .cwd, .model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.cwd, summary { color: var(--quiet); font-size: 13px }
-.back { display: none }
-.log, .view { flex: 1; min-height: 0; overflow: auto; padding: 18px max(16px, calc(50% - 380px)) }
-.item { margin: 0 0 14px; overflow-wrap: anywhere }
-.user, .thinking, .note, .error { white-space: pre-wrap }
-.user { background: var(--soft); border-radius: 12px; padding: 10px 14px }
-.reply > :first-child, blockquote > :first-child, li > :first-child { margin-top: 0 }
-.reply > :last-child, blockquote > :last-child, li > :last-child { margin-bottom: 0 }
-.reply p, .reply ul, .reply ol, .reply pre, .reply blockquote, .reply .table { margin: 0 0 12px }
-.reply :is(h1, h2, h3, h4, h5, h6) { font-size: 16px; font-weight: 600; color: inherit; margin: 20px 0 8px }
-.reply h1 { font-size: 20px }
-.reply h2 { font-size: 18px }
-.reply :is(ul, ol) { padding-left: 24px }
-.reply li { margin: 4px 0 }
-.reply li > :is(ul, ol) { margin: 4px 0 0 }
-.reply a { color: light-dark(#8f1d28, #ff9ba3) }
-.reply blockquote { padding-left: 12px; border-left: 2px solid var(--line); color: var(--quiet) }
-.reply hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0 }
-.reply pre { max-height: none; white-space: pre; overflow-wrap: normal }
-.reply :not(pre) > code { font: 13px ui-monospace, monospace; background: var(--soft); border-radius: 5px; padding: 2px 5px }
-.table { overflow-x: auto }
-table { border-collapse: collapse; font-size: 14px }
-th, td { text-align: start; vertical-align: top; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: normal }
-th.center, td.center { text-align: center }
-th.end, td.end { text-align: end }
-.by { display: block; color: var(--quiet); font-size: 13px }
-.reading { margin: 0; padding: 14px max(16px, calc(50% - 380px)) }
-.have .who { overflow-wrap: anywhere }
-.have select { width: auto; flex: none }
-.people form.line { margin-top: 8px }
-h3 { font-size: 15px; font-weight: 600; margin: 22px 0 6px }
-[aria-pressed=true] { border-color: #a3222e }
-.check { display: flex; gap: 10px; align-items: center }
-.invite { padding: 4px 0 12px; border-bottom: 1px solid var(--line) }
-.invite p { margin: 8px 0 0; overflow-wrap: anywhere }
-.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 8px }
-.three select, .people select { min-width: 0 }
-.group { padding: 8px 0; border-bottom: 1px solid var(--line) }
-.invite h3 { margin-top: 14px }
-.people pre { overflow-wrap: anywhere }
-.on { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px }
-code { overflow-wrap: anywhere }
-.thinking { margin: 6px 0 0; padding-left: 12px; border-left: 2px solid var(--line); color: var(--quiet); font-size: 14px }
-.error { color: var(--bad) }
-.note { color: var(--quiet); font-size: 13px }
-pre { margin: 6px 0 0; padding: 10px 12px; background: var(--soft); border-radius: 8px; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; max-height: 320px; overflow: auto }
-.pictures { display: flex; flex-wrap: wrap; gap: 8px }
-.pictures img { display: block; max-width: 100%; max-height: 420px; border-radius: 10px }
-.helper { display: block; width: fit-content; margin: -6px 0 14px 18px; padding: 4px 0; color: inherit }
-details .pictures { margin-top: 6px }
-details .pictures img { max-height: 200px }
-.composer { display: flex; gap: 8px; align-items: end; padding: 12px max(16px, calc(50% - 380px)) }
-.composer { position: relative }
-.menu { position: absolute; z-index: 1; inset: auto max(16px, calc(50% - 380px)) 100%; max-height: min(300px, 45dvh); overflow: auto; padding: 6px; background: light-dark(#fff, #1c1c1f); border: 1px solid var(--line); border-radius: 12px }
-.menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.menu button[aria-selected=true] { background: var(--soft) }
-.menu small { color: var(--quiet); font-size: 13px }
-.half .menu { inset-inline: 16px }
-.user summary { margin-top: 6px }
-textarea, input, select { font: inherit; font-size: 16px; color: inherit; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; width: 100%; resize: none; field-sizing: content; max-height: 200px }
-input[type=checkbox], input[type=radio] { width: 18px; height: 18px; margin: 0; accent-color: #a3222e; flex: none }
-.line { display: flex; gap: 8px; margin-top: 12px }
-.line > :is(input, select) { flex: 1; min-width: 0 }
-.line > button { flex: none }
-.row > input, .row { align-items: center }
-dialog { border: 1px solid var(--line); border-radius: 14px; width: min(400px, calc(100vw - 32px)); padding: 18px; background: light-dark(#fff, #1c1c1f); color: inherit }
-dialog header { padding: 0; min-height: 0; justify-content: space-between }
-dialog label { display: block; margin: 12px 0 4px; font-size: 13px; color: var(--quiet) }
-dialog p { margin: 12px 0 0 }
-dialog.wide { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px) }
-.choices { height: 320px; overflow: auto; margin-top: 10px }
-.choices button { display: grid; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere }
-.choices button:hover, .choices button[aria-pressed=true] { background: var(--soft) }
-.choices small, .have small { color: var(--quiet); font-size: 13px }
-.have { list-style: none; margin: 8px 0 0; padding: 0 }
-.have li { display: flex; align-items: center; gap: 10px; min-height: 48px; border-bottom: 1px solid var(--line) }
-.have small { flex: 1 }
-.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px }
-menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin: 14px 0 0 }
-p.center { margin: auto; padding: 24px }
-.problem { position: fixed; inset: auto 16px 16px; margin: auto; max-width: 480px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: light-dark(#fff, #1c1c1f); border: 1px solid var(--bad); border-radius: 12px; color: var(--bad) }
-.problem p { flex: 1; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 40dvh; overflow: auto }
+/* It keeps off the pane's edge by a hairline, so that it stands over what is in it. */
+header { display: flex; align-items: center; gap: 6px; flex: none; height: 40px; padding: 0 9px }
+.gap { flex: 1 }
+.pane, .view, iframe { flex: 1; min-width: 0; min-height: 0; margin: 1px 9px 9px 1px; border: 0; border-radius: var(--studio-pane-radius); background: var(--studio-pane); box-shadow: var(--studio-edge) }
+/* What is in a pane keeps its layers to itself, so what is laid over the pane covers all of it. */
+.pane { display: flex; flex-direction: column; position: relative; isolation: isolate; overflow: clip }
 .split { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr) }
 .half { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
-.side { border-left: 1px solid var(--line) }
-.half .log, .half .composer { padding-inline: 16px }
-:where(.side form:not(.comment)) { display: flex; gap: 8px; align-items: end; padding: 12px 16px }
-.tabs { flex: 1; display: flex; gap: 4px; min-width: 0; overflow-x: auto }
-.tabs a { padding: 8px 12px; border-radius: 8px; color: inherit; text-decoration: none; white-space: nowrap }
-.tabs a[aria-current] { background: var(--soft) }
-.filebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line) }
-.filebar :is(button, .button) { padding: 6px 10px; font-size: 14px }
-[hidden] { display: none !important }
-@media (max-width: 700px) {
+/* Two hairlines and this are the gap between two panes. */
+.half:not(:last-child) .pane { margin-right: 6px }
+
+/* ---- Words */
+h1 { margin: 0 0 16px; font: var(--semantic-typography-heading-app-2); letter-spacing: -0.018em }
+h2, h3 { margin: 32px 12px 8px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+h1 + :is(h2, h3) { margin-top: 0 }
+strong, b { font-weight: 600 }
+small, .note { font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+.note { margin: 8px 0 }
+/* What stands around rows and fields starts where their words do. */
+:is(.view, dialog) .note:not(.group *) { margin-inline: 12px }
+.error { font-size: var(--studio-text); line-height: 20px; color: var(--studio-failed); overflow-wrap: anywhere }
+.error:empty { display: none }
+/* What waits on the person. It stays in sight whatever else is folded. */
+.needs { display: flex; align-items: center; gap: 8px; color: var(--studio-needs); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui) }
+p.center { margin: auto; padding: 24px; text-align: center }
+a { color: var(--semantic-color-text-link); text-decoration: none }
+a:hover { text-decoration: underline }
+code { font: 1em/1.4 var(--semantic-font-family-code); letter-spacing: 0; overflow-wrap: break-word }
+:not(pre) > code { padding: 0 4px; border-radius: 6px; background: var(--semantic-color-background-fill-secondary); color: light-dark(#444442, #d5d5d1) }
+/* Code too long for a line goes on under itself, never sideways. */
+pre { margin: 8px 0 0; padding: 12px; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); box-shadow: var(--studio-edge); font: 400 var(--studio-text)/20px var(--semantic-font-family-code); letter-spacing: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto }
+.icon { flex: none; width: var(--semantic-dimension-size-icon); height: var(--semantic-dimension-size-icon) }
+
+/* ---- Buttons. One main button in ink, others a quiet fill, and `quiet` ones only words or an icon. */
+button, .button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--studio-corner); background: var(--semantic-color-background-fill-secondary); color: var(--studio-ink); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); letter-spacing: -0.006em; text-decoration: none; cursor: pointer; transition: background-color var(--studio-quick), color var(--studio-quick), scale var(--studio-quick) }
+.button:hover { text-decoration: none }
+button:hover, .button:hover { background: var(--semantic-color-background-fill-secondary-hover) }
+button:active, .button:active { background: var(--semantic-color-background-fill-secondary-active); scale: 0.97 }
+.primary { background: var(--semantic-color-background-fill-primary); color: var(--semantic-color-text-on-primary-fill) }
+.primary:hover { background: var(--semantic-color-background-fill-primary-hover) }
+.primary:active { background: var(--semantic-color-background-fill-primary-active) }
+.danger { background: var(--semantic-color-background-fill-primary-negative); color: #fff }
+.danger:is(:hover, :active) { background: var(--semantic-color-background-fill-primary-negative-hover) }
+.quiet { background: none; color: var(--semantic-color-text-secondary) }
+.quiet:is(:hover, :active, [aria-pressed=true], [aria-current]) { background: var(--semantic-color-background-fill-ghost-neutral-hover); color: var(--studio-ink) }
+button:disabled { opacity: 0.4; cursor: default; scale: none }
+/* One of a few that is chosen. A row of them reads as tabs do, and ink stays with the main button. */
+.quiet[aria-pressed=true] { background: var(--semantic-color-background-fill-secondary) }
+[aria-pressed=true]:not(.quiet) { background: var(--semantic-color-background-fill-inverse); color: var(--semantic-color-text-on-inverse-fill) }
+/* Only an icon in it. */
+.sign { width: 32px; padding: 0 }
+
+/* ---- Fields */
+input, textarea, select { width: 100%; min-height: 32px; padding: 6px 12px; border: 0; border-radius: var(--studio-corner); background-color: var(--semantic-color-background-fill-secondary); color: inherit; font: 400 var(--studio-work)/20px var(--semantic-font-family-ui); letter-spacing: inherit; resize: none; field-sizing: content; max-height: 200px }
+::placeholder { color: var(--semantic-color-text-secondary); opacity: 1 }
+/* Its arrow is a grey that reads on light and dark, because a picture can't follow them. */
+select { appearance: none; padding-right: 32px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); text-overflow: ellipsis; cursor: pointer; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23858580'%3E%3Cpath d='M480-333 240-573l51-51 189 189 189-189 51 51-240 240Z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; background-size: 16px }
+input:is([type=checkbox], [type=radio]) { flex: none; width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--semantic-color-background-fill-selected) }
+/* Words over a field begin where the words in it do. */
+label { display: block; margin: 12px 12px 6px; font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+.check { display: flex; align-items: center; gap: 12px; min-height: 32px; margin: 8px 0; padding: 0 12px; color: var(--studio-ink); font: var(--semantic-typography-ui-primary) }
+.line { display: flex; gap: 8px; margin-top: 8px }
+.line > :is(input, select) { flex: 1; min-width: 0 }
+.line > button { flex: none }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px }
+menu { display: flex; justify-content: end; gap: 8px; padding: 0; margin: 16px 0 0 }
+
+/* ---- Rows. `list` is where a press goes somewhere, and `rows` is one card with a hairline between two. */
+.list { display: grid; grid-template-columns: minmax(0, 1fr) }
+.list > :is(a, button) { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: var(--studio-row-high); margin: 2px 0; padding: 0 8px 0 14px; border-radius: var(--studio-corner); background: none; color: var(--semantic-color-text-secondary); font: 400 var(--studio-row)/20px var(--semantic-font-family-ui); text-align: start; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; scale: none }
+.list > :is(a, button):hover { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+/* The one in use lies on the ground as a card does. Its shadow must not be cut off, so the row has none of its own to hide. */
+.list > [aria-current] { background: var(--studio-raised); box-shadow: var(--studio-lift); color: var(--studio-ink); font-weight: 500 }
+/* One column for icons and creatures, 20 wide, and the words of a row without either begin where the others' do. */
+.list > * > .icon { width: 16px; height: 16px; margin: 0 2px }
+.list > * > .tile { margin: 0 -1px }
+nav .list > :not(:has(> :is(.icon, .tile, .name))) { padding-left: 42px }
+.list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.time { flex: none; font: 400 var(--studio-small)/16px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary); font-variant-numeric: tabular-nums }
+/* What is in a group stands a step in from its name. */
+.list > .in { padding-left: 32px }
+.list > h2 { display: flex; align-items: center; gap: 8px; min-height: var(--studio-row-high); margin: 12px 0 2px; padding: 0 8px 0 14px; font: 400 var(--studio-row)/20px var(--semantic-font-family-ui) }
+.list > h2:first-child { margin-top: 2px }
+.rows { list-style: none; margin: 8px 0 0; padding: 0; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-surface); overflow: clip }
+.rows:empty { display: none }
+.rows + select { margin-top: 8px }
+.rows > * { display: flex; align-items: center; gap: 8px; min-height: 41px; padding: 4px 8px 4px 12px; color: inherit }
+.rows > * + * { border-top: 1px solid var(--semantic-color-border-secondary) }
+.rows small { flex: 1; min-width: 0 }
+.rows .who { overflow-wrap: anywhere }
+.rows > * > span:last-child { flex: none; padding-right: 4px; font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+/* What a setting is set to is a field only when it is pointed at. */
+.rows select { flex: none; width: auto; max-width: 60%; min-height: 28px; padding: 4px 28px 4px 8px; background-color: transparent }
+.rows select:is(:hover, :focus) { background-color: var(--semantic-color-background-fill-ghost-neutral-hover) }
+/* A button in a row is a small raised key on it. */
+.rows button:not(.quiet) { flex: none; min-height: 28px; background: var(--studio-raised); box-shadow: var(--studio-lift) }
+.rows button:not(.quiet):hover { background: var(--semantic-color-background-fill-secondary-hover) }
+
+/* ---- A session's creature, drawn by `roam.creature` */
+.tile { --c: var(--studio-blue); display: inline-grid; flex: none; place-items: center; width: calc(var(--size) * 1.375); height: calc(var(--size) * 1.375); border-radius: calc(var(--size) * 0.42); background: color-mix(in oklab, var(--c) 14%, transparent); color: var(--c); transition: background-color 320ms ease, color 320ms ease, box-shadow 320ms ease }
+.tile[data-color=coral] { --c: var(--studio-coral) }
+.tile[data-color=amber] { --c: var(--studio-amber) }
+.tile[data-color=mint] { --c: var(--studio-mint) }
+.tile[data-color=violet] { --c: var(--studio-violet) }
+.tile[data-color=sky] { --c: var(--studio-sky) }
+/* Asleep: its color drained, so the ones awake are what the eye finds. */
+.tile[data-mood=asleep] { background: light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.07)); color: color-mix(in oklab, var(--c) 34%, light-dark(#a3a39d, #6f6f6c)) }
+/* Wanting the person: the tile takes the color, the creature stands out of it. */
+.tile[data-mood=wants] { background: var(--c); color: light-dark(#fff, #141414); box-shadow: 0 0 0 3px color-mix(in oklab, var(--c) 22%, transparent) }
+.tile[data-mood=failed] { --c: var(--semantic-color-text-negative) }
+/* No creature yet: a plus of its own pixels, as grey as one asleep, and as awake as one at work once it is pointed at. */
+.tile.empty { --size: 16px; background: light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.07)); color: var(--semantic-color-icon-secondary) }
+.tile.empty > svg { width: 10px; height: 10px; fill: currentColor }
+:is(a, button):is(:hover, :focus-visible) > .tile.empty { background: color-mix(in oklab, var(--studio-blue) 14%, transparent); color: var(--studio-blue) }
+.creature { display: block; width: var(--size, 16px); height: var(--size, 16px); fill: currentColor; overflow: visible }
+.creature :is(.second, .lids) { visibility: hidden }
+[data-mood=asleep] > .creature .lids { visibility: visible; fill: light-dark(#fff, #000); opacity: 0.55 }
+@media (prefers-reduced-motion: no-preference) {
+  /* A walk: the feet change step, the body dips half a pixel with them. */
+  [data-mood=working] > .creature .figure { animation: dip 520ms steps(1) calc(var(--beat, 0) * -65ms) infinite }
+  [data-mood=working] > .creature .first { animation: first 520ms steps(1) calc(var(--beat, 0) * -65ms) infinite }
+  [data-mood=working] > .creature .second { animation: second 520ms steps(1) calc(var(--beat, 0) * -65ms) infinite }
+  /* A blink, now and then. */
+  :is([data-mood=wants], [data-mood=working]) > .creature .lids { animation: blink 4.6s steps(1) calc(var(--beat, 0) * -580ms) infinite }
+  /* A hop as it starts to want something. */
+  [data-mood=wants] > .creature .figure { animation: hop 620ms cubic-bezier(0.3, 0, 0.3, 1) 2 }
+}
+@keyframes dip { 50% { transform: translateY(-0.5px) } }
+@keyframes first { 50% { visibility: hidden } }
+@keyframes second { 0% { visibility: hidden } 50% { visibility: visible } }
+@keyframes blink { 0%, 95% { visibility: hidden } 96% { visibility: visible } }
+@keyframes hop { 0%, 60%, 100% { transform: none } 30% { transform: translateY(-1.4px) } }
+
+/* ---- The bar over a pane */
+/* The way to the list is a small list: a dot and a name, thrice, in the creatures' own pixels and on their tile. */
+.back { --dot: linear-gradient(currentColor 0 0); display: none; flex: none; place-items: center; width: 44px; height: 44px; border-radius: var(--studio-corner); color: var(--semantic-color-icon-secondary) }
+.back:is(:active, :focus-visible) { color: var(--studio-blue) }
+.back::after { content: ''; width: 22px; height: 22px; border-radius: 6.72px; background: var(--dot) 5px 6px / 2px 2px no-repeat, var(--dot) 9px 6px / 8px 2px no-repeat, var(--dot) 5px 10px / 2px 2px no-repeat, var(--dot) 9px 10px / 6px 2px no-repeat, var(--dot) 5px 14px / 2px 2px no-repeat, var(--dot) 9px 14px / 8px 2px no-repeat, light-dark(rgb(22 22 20 / 0.05), rgb(255 255 255 / 0.07)) }
+.title { display: flex; align-items: center; gap: 8px; min-width: 0; font: 600 var(--studio-text)/20px var(--semantic-font-family-ui) }
+.title > .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.on { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--studio-text)/20px var(--semantic-font-family-ui); color: var(--semantic-color-text-secondary) }
+/* A dialog that is opened from the bar is in it, and has buttons as any other. */
+header :is(button, .button):not(dialog *) { min-height: 28px }
+header .sign:not(dialog *) { width: 28px }
+/* Room for what the tab in use casts, given back around it. */
+.tabs { flex: 1; display: flex; gap: 2px; min-width: 0; margin: -4px; padding: 4px; overflow-x: auto; scrollbar-width: none }
+.tabs::-webkit-scrollbar { display: none }
+.tabs a { display: inline-flex; flex: none; align-items: center; min-height: 28px; max-width: 240px; padding: 0 12px; border-radius: var(--studio-corner); color: var(--semantic-color-text-secondary); font: 500 var(--studio-text)/18px var(--semantic-font-family-ui); text-decoration: none; white-space: nowrap; transition: background-color var(--studio-quick), color var(--studio-quick) }
+.tabs a:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); color: var(--studio-ink) }
+/* On the ground it is lifted off it. In a pane it has a ground of its own. */
+.tabs a[aria-current] { background: var(--studio-raised); box-shadow: var(--studio-lift); color: var(--studio-ink) }
+.pane .tabs a[aria-current] { background: var(--semantic-color-background-fill-secondary); box-shadow: none }
+/* A line of buttons and facts at the head or the foot of a pane. */
+.filebar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--studio-hair) }
+.filebar.head { border-top: 0; border-bottom: 1px solid var(--studio-hair) }
+
+/* ---- A plugin's own page: one column in a pane, its name at the top */
+.view { overflow: auto; padding: 40px max(16px, calc(50% - 320px)) 32px }
+.group { padding: 0 12px }
+.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; margin-top: 8px }
+
+/* ---- A chat */
+/* What scrolls in it fades out at both ends: solid only at the edge itself, thinning fast. */
+.fades { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column }
+.fades::before, .fades::after { content: ''; position: absolute; z-index: 1; inset: 0 0 auto; height: 32px; background: var(--studio-pane); mask-image: linear-gradient(#000, rgb(0 0 0 / 0.55) 20%, rgb(0 0 0 / 0.2) 55%, transparent); pointer-events: none }
+.fades::after { inset: auto 0 0; rotate: 180deg }
+.log { flex: 1; min-height: 0; overflow: auto; overflow-x: clip; padding: 32px max(12px, calc(50% - 384px)) 8px }
+.item { margin: 0 0 24px; overflow-wrap: anywhere }
+.user, .thinking, .item:is(.note, .error) { white-space: pre-wrap }
+.user { width: fit-content; max-width: min(85%, 30rem); margin-left: auto; padding: 8px 16px; border-radius: var(--studio-pane-radius); background: var(--semantic-color-background-fill-secondary) }
+.by { display: block }
+details.item { margin-bottom: 8px }
+summary { display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; min-height: 28px; border-radius: var(--studio-corner); color: var(--semantic-color-text-secondary); font: 500 var(--studio-text)/20px var(--semantic-font-family-ui); list-style: none; cursor: pointer }
+summary::-webkit-details-marker { display: none }
+summary > .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+summary > small { flex: none }
+summary::after { content: ''; flex: none; width: 16px; height: 16px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M522-480 333-669l51-51 240 240-240 240-51-51 189-189Z'/%3E%3C/svg%3E") center / 16px; transition: rotate var(--studio-quick) }
+details[open] > summary::after { rotate: 90deg }
+summary:hover { color: var(--studio-ink) }
+.thinking { margin: 4px 0 16px; padding-left: 16px; border-left: 2px solid var(--studio-hair); color: var(--semantic-color-text-secondary); font-size: var(--studio-text); line-height: 20px }
+.reading { margin: 0; padding: 12px max(12px, calc(50% - 384px)) }
+.helper { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; color: inherit; font-weight: 500 }
+.pictures { display: flex; flex-wrap: wrap; gap: 8px }
+.pictures img { display: block; max-width: min(100%, 18rem); max-height: 33dvh; border-radius: var(--studio-pane-radius) }
+.reply > :first-child, blockquote > :first-child, li > :first-child { margin-top: 0 }
+.reply > :last-child, blockquote > :last-child, li > :last-child { margin-bottom: 0 }
+.reply :is(p, ul, ol, pre, blockquote, .table) { margin: 0 0 16px }
+.reply :is(h1, h2, h3, h4, h5, h6) { margin: 24px 0 8px; color: inherit; font: var(--semantic-typography-heading-app-6); letter-spacing: -0.011em }
+.reply h1 { font: var(--semantic-typography-heading-app-2) }
+.reply h2 { font: var(--semantic-typography-heading-app-5) }
+.reply :is(ul, ol) { padding-left: 24px }
+.reply li { margin: 8px 0 }
+.reply li::marker { color: var(--semantic-color-text-secondary) }
+.reply li > :is(ul, ol) { margin: 8px 0 0 }
+.reply blockquote { padding-left: 16px; border-left: 2px solid var(--studio-hair); color: var(--semantic-color-text-secondary) }
+.reply hr { height: 1px; border: 0; margin: 24px 0; background: var(--semantic-color-border-secondary) }
+.reply pre { max-height: none }
+.table { overflow-x: auto }
+table { border-collapse: collapse; font-size: var(--studio-text); line-height: 20px }
+th, td { text-align: start; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--semantic-color-border-secondary); overflow-wrap: normal }
+th { font-weight: 500; color: var(--semantic-color-text-secondary) }
+:is(th, td).center { text-align: center }
+:is(th, td).end { text-align: end }
+
+/* ---- The box to write in. What stands in it begins on the chat's own line, so the box hangs out by 17. */
+.composer { position: relative; z-index: 2; flex: none; width: min(100% - 24px, 802px); margin: 0 auto 12px; padding: 6px; border-radius: var(--studio-field-radius); background: var(--studio-raised); box-shadow: var(--studio-lift); transition: box-shadow 260ms ease }
+/* It lifts as it is written in. */
+.composer:is(:hover, :focus-within) { box-shadow: 0 0 0 1px light-dark(rgb(22 22 20 / 0.12), rgb(255 255 255 / 0.15)), 0 2px 4px light-dark(rgb(22 22 20 / 0.04), rgb(0 0 0 / 0.3)), 0 10px 30px light-dark(rgb(22 22 20 / 0.08), rgb(0 0 0 / 0.4)) }
+.composer > textarea { display: block; min-height: 36px; padding: 6px 11px; background: none; outline: 0; line-height: 24px }
+.composer > .acts { display: flex; align-items: center; justify-content: end; gap: 8px; margin-top: 4px }
+.composer .send { border-radius: 50% }
+.composer .send:disabled { background: none; color: var(--studio-ink) }
+.below { display: flex; flex: none; align-items: center; gap: 8px; width: min(100% - 24px, 802px); min-height: 28px; margin: -4px auto 8px; padding: 0 5px }
+.below:not(:has(button, a, span, p)) { display: none }
+
+/* ---- What lies over the page */
+.menu { position: absolute; z-index: 1; inset: auto 0 calc(100% + 8px); max-height: min(300px, 45dvh); overflow: auto; padding: 4px; border-radius: var(--studio-pane-radius); background: var(--studio-raised); box-shadow: var(--studio-float); animation: rise var(--studio-quick) }
+.menu button { display: block; width: 100%; padding: 6px 8px; background: none; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; scale: none }
+.menu button[aria-selected=true] { background: var(--semantic-color-background-fill-ghost-neutral-hover) }
+/* On its raised ground a fill is a step stronger, so that a field still shows in the dark. */
+dialog { --semantic-color-background-fill-secondary: light-dark(#f1f1ef, #2c2c31); --semantic-color-background-fill-secondary-hover: light-dark(#eaeae7, #35353b); width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 16px; border: 0; border-radius: var(--studio-field-radius); background: var(--studio-raised); box-shadow: var(--studio-float); color: inherit; animation: come var(--studio-glide) }
+dialog.wide { width: min(480px, calc(100vw - 32px)) }
+dialog::backdrop { background: var(--semantic-color-background-backdrop); animation: fade var(--studio-quick) }
+dialog header { height: auto; min-height: 32px; padding: 0; justify-content: space-between; font: var(--semantic-typography-heading-app-6) }
+/* Its words end where the fields under it do. */
+dialog header > .quiet { margin-right: -12px }
+dialog p { margin: 12px 0 0 }
+.choices { display: block; height: 320px; overflow: auto; margin-top: 8px }
+.choices > button { display: grid; gap: 1px; height: auto; margin: 0; padding: 6px 12px; color: var(--studio-ink); font: 500 var(--studio-work)/21px var(--semantic-font-family-ui); overflow-wrap: anywhere; white-space: normal }
+.choices > button:is([aria-pressed=true], [aria-pressed=true]:hover) { background: var(--semantic-color-background-fill-secondary); color: var(--studio-ink) }
+.problem { position: fixed; z-index: 1; inset: auto 16px 16px; margin: auto; max-width: 480px; display: flex; align-items: center; gap: 16px; padding: 8px 8px 8px 16px; border-radius: var(--studio-pane-radius); background: var(--studio-raised); box-shadow: var(--studio-float); color: var(--studio-failed); animation: come var(--studio-glide) }
+.problem p { flex: 1; margin: 0; font-size: var(--studio-text); line-height: 20px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 40dvh; overflow: auto }
+@keyframes rise { from { opacity: 0; translate: 0 4px } }
+@keyframes come { from { opacity: 0; translate: 0 12px } }
+@keyframes fade { from { opacity: 0 } }
+
+/* A window too narrow for two panes beside the list shows the one that was opened last. */
+@media (width < 64rem) {
+  .split { grid-template-columns: minmax(0, 1fr) }
+  .split > .half:not(:last-child) { display: none }
+}
+/* A phone has room for one pane, from edge to edge. The list is a page of its own there. */
+@media (width < 48rem) {
   .frame { grid-template-columns: minmax(0, 1fr) }
   .frame.open nav, .frame:not(.open) main { display: none }
-  nav { border: 0 }
-  .back { display: block }
-  .cwd { display: none }
-  .title { flex: 1 1 60% }
-  header:has(.title) { flex-wrap: wrap }
-  header:has(.title) .gap { display: none }
-  .split { grid-template-columns: minmax(0, 1fr) }
-  .split > .half:not(.side) { display: none }
-  .side { border: 0 }
-  .model { max-width: 44vw; padding: 6px 10px; font-size: 14px }
+  .back { display: grid }
+  header { height: 52px; padding: 0 4px; gap: 2px }
+  .pane, .view, iframe { margin: 0; box-shadow: none }
+  .title { font: 600 1rem/22px var(--semantic-font-family-ui); letter-spacing: -0.014em }
+  .view { padding-top: 24px }
+  /* 36 to look at and 44 to press: more of it would touch the next one. */
+  button, .button { min-height: 36px }
+  :is(button, .button, .tabs a)::after { content: ''; position: absolute; inset: -4px 0 }
+  .sign { width: 36px }
+  header :is(button, .button):not(dialog *) { min-height: 44px }
+  header .sign:not(dialog *) { width: 44px }
+  header .word { display: none }
+  .tabs a { position: relative; min-height: 38px }
+  /* Under 16 an iPhone would zoom in on what is written in. */
+  input, textarea, select, .rows select { min-height: 38px; font-size: 1rem }
+  summary { position: relative }
+  summary::before { content: ''; position: absolute; inset: -4px 0 }
+  .helper { min-height: 36px }
+  .rows > * { min-height: 49px }
+  .rows button:not(.quiet) { min-height: 36px }
+  .menu button, .choices > button { min-height: 44px }
+  .list > button { min-height: var(--studio-row-high) }
+  .list > :is(a, button)::after { content: none }
+  nav { padding: 6px 8px max(8px, env(safe-area-inset-bottom)) }
+  .check { min-height: 44px }
+  /* A dialog is a sheet at the foot, where a thumb is. */
+  dialog, dialog.wide { width: 100%; max-width: 100%; max-height: calc(100dvh - 32px); margin: auto 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); border-radius: var(--studio-field-radius) var(--studio-field-radius) 0 0; animation-name: slide }
+  @keyframes slide { from { translate: 0 100% } }
 }
-h2 { font-size: 13px; font-weight: 500; color: var(--quiet); margin: 18px 14px 4px }
-iframe { flex: 1; width: 100%; border: 0; background: #fff }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important }
+}
 """

@@ -9,15 +9,15 @@ fn answer(a: roam.Asked) -> roam.Answer {
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     let d = roam.from<Draft>(a.state) ?? Draft {}
     if a.what == "happened" { return happened(a.happened, s, d) }
-    if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p>" } }
-    let problem = if d.problem.is_empty() { "" } else { "<p class=\"error\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
-    let stop = if s.busy { "<button type=\"button\" on-click=\"stop\">Stop</button>" } else { "" }
+    if !roam.may(s.role, "participant") { return roam.Answer { html: "<p class=\"note reading\">You can read this chat, but not write in it</p><div class=\"below\">${roam.slot("composer.below", "", "null")}</div>" } }
+    let problem = if d.problem.is_empty() { "" } else { "<p class=\"error reading\" role=\"alert\">Not sent: ${roam.safe(d.problem)}</p>" }
+    let stop = if s.busy { "<button type=\"button\" class=\"quiet sign\" on-click=\"stop\" aria-label=\"Stop\">${roam.icon(roam.icons.STOP_CIRCLE)}</button>" } else { "" }
     roam.Answer { html: """
-<form class="composer" on-submit="send">
+$problem<form class="composer" on-submit="send">
 ${roam.slot("composer.menu", "", roam.json(Typed { text: d.text.clone() }).encode())}
-<textarea name="text" rows="1" placeholder="Ask Pi to do something" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" enter-sends></textarea>
-${roam.slot("composer.controls", "", "null")}$stop<button class="primary">Send</button>
-</form>$problem${roam.slot("composer.below", "", "null")}
+<textarea name="text" rows="1" placeholder="Message Pi…" aria-label="Message" value="${roam.safe(d.text)}" on-input="typed" enter-sends></textarea>
+<div class="acts">${roam.slot("composer.controls", "", "null")}$stop<button class="primary sign send" aria-label="Send"${if d.text.trim().is_empty() { " disabled" } else { "" }}>${roam.icon(roam.icons.ARROW_UPWARD)}</button></div>
+</form><div class="below">${roam.slot("composer.below", "", "null")}</div>
 """.trim() }
 }
 

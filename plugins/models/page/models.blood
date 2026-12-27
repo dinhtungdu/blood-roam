@@ -1,4 +1,4 @@
-/// The model and how much it thinks: a button in the chat's header that opens a list.
+/// The model and how much it thinks: a button under the message box that opens a list.
 namespace models.page
 
 @derive(std.Json)
@@ -8,7 +8,7 @@ struct Picker { pub open: bool = false, pub find: str = "" }
 struct Choice { pub session: str, pub model: str, pub level: str }
 
 fn answer(a: roam.Asked) -> roam.Answer {
-    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "chat.header", reads: ["session", "providers"] }] } }
+    if a.what == "parts" { return roam.Answer { parts: [roam.Part { name: "model", slot: "composer.below", reads: ["session", "providers"] }] } }
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     let all = roam.data<Vec<roam.Provider>>(a, "providers") ?? []
     let p = roam.from<Picker>(a.state) ?? Picker {}
@@ -16,8 +16,8 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if s.model.is_empty() { return roam.Answer {} }
     let name = if found(all, s.model) is .Some(m) { m.name.clone() } else { s.model.clone() }
     let level = if s.level == "off" { "" } else { " · ${s.level}" }
-    if !roam.may(s.role, "editor") { return roam.Answer { html: "<span class=\"model\">${roam.safe("$name$level")}</span>" } }
-    roam.Answer { html: "<button class=\"model\" on-click=\"open\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
+    if !roam.may(s.role, "editor") { return roam.Answer { html: "<span class=\"note\">${roam.safe("$name$level")}</span>" } }
+    roam.Answer { html: "<button class=\"quiet\" on-click=\"open\">${roam.safe("$name$level")}</button>${if p.open { dialog(s, all, p.find) } else { "" }}" }
 }
 
 fn found(all: [roam.Provider], full: str) -> Option<roam.Model> {
@@ -73,14 +73,14 @@ fn dialog(s: roam.Session, all: [roam.Provider], find: str) -> str {
         }
     }
     if hits > shown { list.push("<p class=\"note\">${hits - shown} more. Type to narrow it down.</p>") }
-    if hits == 0 { list.push("<p class=\"note\">${if any { "No model has that name." } else { "There are no keys yet. Add one with the Keys button." }}</p>") }
+    if hits == 0 { list.push("<p class=\"note\">${if any { "No model has that name." } else { "There are no keys yet. Add one under Keys." }}</p>") }
     let levels = ""
     let has: Vec<str> = [s.level.clone()]
     if found(all, s.model) is .Some(m) { has = m.levels.clone() }
     for l in has { levels.push("<option${if l == s.level { " selected" } else { "" }}>${roam.safe(l)}</option>") }
     """
 <dialog class="wide" on-close="close" aria-label="Model">
-<header><strong>Model</strong><button on-click="close">Done</button></header>
+<header>Model<button class="quiet" on-click="close">Done</button></header>
 <label for="level">Thinking</label><select id="level" on-change="level">$levels</select>
 <label for="find">Find a model</label><input id="find" type="search" placeholder="Name or provider" autocomplete="off" value="${roam.safe(find)}" on-input="find">
 <div class="list choices">$list</div>
