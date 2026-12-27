@@ -82,7 +82,15 @@ class Browser:
 
     def press(self, what):
         """A finger on the middle of an element."""
-        x, y = until(f"(() => {{ const r = document.querySelector({json.dumps(what)})?.getBoundingClientRect(); return r?.width && [r.x + r.width / 2, r.y + r.height / 2] }})()", f"{what} to press")
+        where = lambda: until(f"(() => {{ const r = document.querySelector({json.dumps(what)})?.getBoundingClientRect(); return r?.width && [r.x + r.width / 2, r.y + r.height / 2] }})()", f"{what} to press")
+        # A page that was just drawn or scrolled still moves, and the finger would land where it was.
+        x, y = last = where()
+        for _ in range(40):
+            time.sleep(0.1)
+            x, y = now = where()
+            if now == last:
+                break
+            last = now
         self.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
         self.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
@@ -240,7 +248,6 @@ def reading():
     want(browser.run("document.querySelectorAll('.step pre')[1].textContent.split('\\n').length") == 12, "a long output shows twelve lines first")
     want(browser.run("document.querySelectorAll('.step pre')[1].textContent.startsWith('Error: ')"), "from what went wrong on")
     browser.run("document.querySelector('.step .more').scrollIntoView({ block: 'center' })")
-    time.sleep(0.3)  # a press right after scrolling can land where the page was
     browser.press(".step .more")
     until("document.querySelectorAll('.step pre')[1]?.textContent.split('\\n').length === 60", "all of it")
     time.sleep(0.5)
@@ -305,6 +312,11 @@ def pick(words):
     until(f"(() => {{ const one = [...document.querySelectorAll('dialog[open] :is(a, button)')].find((e) => e.textContent.trim() === {json.dumps(words)}); one?.click(); return !!one }})()", f"{words} in the menu")
 
 
+def click(one):
+    """A mouse on an element, once it is there."""
+    until(f"(() => {{ const one = {one}; one?.click(); return !!one }})()", f"{one} to click")
+
+
 def title(of):
     return next((s["title"] for s in json.loads(api("/api/sessions")) if s["id"] == of), None)
 
@@ -331,7 +343,7 @@ def around():
     browser.press(".dock [aria-current]")
     until("!!document.querySelector('.sidebar[on-back]')", "the list, by a second press on the app")
     time.sleep(0.3)
-    browser.run(f"document.querySelector('.entry[data-value=\"{levels_one}\"] a').click()")
+    click(f"document.querySelector('.entry[data-value=\"{levels_one}\"] a')")
     until(f"{AT} === '{levels_one}' && !document.querySelector('.sidebar[on-back]')", "the other chat, and no list")
     time.sleep(0.3)
     browser.run("history.back()")
@@ -354,7 +366,7 @@ def around():
 def desk():
     browser.screen(1280, 800)
     until("document.querySelector('.composer').offsetWidth > 700", "a desk")
-    menu = lambda: until("(() => { const one = document.querySelector('.bar .named'); one?.click(); return !!one })()", "the chat's name to press")
+    menu = lambda: until(f"(() => {{ const one = {SHUT} && document.querySelector('.bar .named'); if (one) one.click(); return !!one }})()", "the chat's name to press")
     menu()
     pick("Pin")
     until("document.querySelector('.side-list h2')?.textContent === 'Pinned' && document.querySelector('.entry[data-value]').textContent.startsWith('Wood')", "a pinned chat at the top")
@@ -367,14 +379,14 @@ def desk():
     until("!document.querySelector('.naming')", "no field after Escape")
     want(title(session) == "Wood", "the old name stays", title(session))
     # One press archives, and for a moment another takes it back.
-    browser.run(f"document.querySelector('.entry[data-value=\"{levels_one}\"] .away').click()")
+    click(f"document.querySelector('.entry[data-value=\"{levels_one}\"] .away')")
     until("document.querySelector('.done')?.textContent === 'ArchivedUndo'", "what was done")
     until(f"!document.querySelector('.entry[data-value=\"{levels_one}\"]') && !!document.querySelector('.past')", "it is in the archive")
-    browser.run("document.querySelector('.done button').click()")
+    click("document.querySelector('.done button')")
     until(f"!!document.querySelector('.entry[data-value=\"{levels_one}\"]') && !document.querySelector('.done')", "it is back")
-    browser.run("document.querySelector('.hides').click()")
+    click("document.querySelector('.hides')")
     until("document.querySelector('.sidebar').offsetWidth === 52 && document.querySelectorAll('.entry[data-value] .tile').length > 2", "a slim list of creatures")
-    browser.run("document.querySelector('.hides').click()")
+    click("document.querySelector('.hides')")
 
     # Home: what a chat is at, by itself, and one creature that goes from its row to the bar.
     key("j", "KeyJ", cmd=True)
@@ -392,7 +404,7 @@ def desk():
         want(browser.run(rows) == before, "the list holds still while it is pointed at", (before, browser.run(rows)))
         time.sleep(0.1)
     until(f"{rows} !== {json.dumps(before)}", "and moves on after")
-    browser.run(f"document.querySelector('[key=\"{long_one}\"] a').click()")
+    click(f"document.querySelector('[key=\"{long_one}\"] a')")
     want(browser.run("!!document.querySelector('body > .tile')"), "its creature is on its way to the bar")
     until("!document.querySelector('body > .tile') && !!document.querySelector('.bar .tile')", "and there")
     key("j", "KeyJ", cmd=True)
@@ -424,7 +436,7 @@ def projects():
     browser.run(f"location.hash = '{shop}'")
     browser.run("(async () => { for (let n = 0; n < 200 && !document.querySelector('.bar a[href$=\"/-/place\"]'); n++) await new Promise((go) => setTimeout(go, 50)); document.querySelector('.bar a[href$=\"/-/place\"]').click() })()")
     until("document.querySelector('.holds h1')?.textContent === 'Shop'", "the settings of a project")
-    browser.run("[...document.querySelectorAll('.holds .row button')].find((b) => b.textContent.includes('New')).click()")
+    click("[...document.querySelectorAll('.holds .row button')].find((b) => b.textContent.includes('New'))")
     pick("Project")
     name("Till")
     until("document.querySelector('.bar-title')?.textContent.includes('Till')", "a new project opens")
@@ -466,36 +478,36 @@ def subagents():
     want(not browser.run("!!document.querySelector('.agents-chip')"), "no line without subagents")
     say(session, spawn("scout", 'RUN {"name":"bash","input":{"command":"sleep 40"}}') + "\n" + spawn("poet", "a rhyme"))
     until(f"{chip} === 'Subagents · 1 running'", "how many work")
-    browser.run("document.querySelector('.agents-chip').click()")
+    click("document.querySelector('.agents-chip')")
     until(f"{rows} === 'scout,poet'", "the list, with who works first")
     until("/^\\d+s$/.test(document.querySelector('.agent-row .time').textContent)", "how long it has been at it")
-    browser.run("document.querySelector('.agent-row a').click()")
+    click("document.querySelector('.agent-row a')")
     until(f"{AT} === '{session}/-/subagents/2' && {SHUT}", "a press closes the list and opens it")
     until(f"{beside}?.querySelector('.composer textarea')?.placeholder === 'Message scout…' && !!{beside}.querySelector('.stop')", "its chat, with its own box")
     want(browser.run("document.querySelector('.tabs .agent-tab').textContent") == "scout", "its name on the tab")
     # What is done there is done to that one, and the main chat stays as it is.
-    browser.run(f"{beside}.querySelector('.stop').click()")
+    click(f"{beside}.querySelector('.stop')")
     until(f"!{beside}.querySelector('.stop')", "it stops")
     until(f"{chip} === 'Subagents · 2'", "and the line says so")
     browser.run(f"{beside}.querySelector('#message').focus()")
     browser.write("and you")
-    browser.run(f"{beside}.querySelector('.send').click()")
+    click(f"{beside}.querySelector('.send')")
     until(f"[...{beside}.querySelectorAll('.reply')].some((r) => r.textContent.includes('Done: and you') && r.querySelector('[aria-label=Quote]'))", "its answer to a message from there")
     want(not browser.run("[...document.querySelectorAll('.half:not(.side) .turn')].some((t) => t.textContent.includes('and you'))"), "which the main chat doesn't show")
-    browser.run(f"[...{beside}.querySelectorAll('[aria-label=Quote]')].at(-1).click()")
+    click(f"[...{beside}.querySelectorAll('[aria-label=Quote]')].at(-1)")
     until(f"{beside}.querySelector('#message').value.startsWith('> Done: and you')", "a quote goes to the box beside it")
     want(browser.run("document.querySelector('.half:not(.side) #message').value === '' && document.activeElement === document.querySelector('.side #message')"), "and not to the other one")
     browser.run(f"(() => {{ const m = {beside}.querySelector('#message'); m.value = ''; m.dispatchEvent(new Event('input', {{ bubbles: true }})) }})()")
 
     # Put away, and taken back by a message.
-    browser.run("document.querySelector('.agents-chip').click()")
+    click("document.querySelector('.agents-chip')")
     until("document.querySelectorAll('.agent-row').length === 2", "the list again")
-    browser.run("document.querySelector('.agent-row [aria-label=\"Archive scout\"]').click()")
+    click("document.querySelector('.agent-row [aria-label=\"Archive scout\"]')")
     until(f"{rows} === 'poet'", "one is put away")
     until(f"{beside}.querySelector('#message').placeholder === 'Sending restores this subagent'", "its box says what a message does")
-    browser.run("document.querySelector('.agents-away').click()")
+    click("document.querySelector('.agents-away')")
     until(f"{rows} === 'poet,scout'", "it is under Archived")
-    browser.run("document.querySelector('[aria-label=\"Archive poet\"]').click()")
+    click("document.querySelector('[aria-label=\"Archive poet\"]')")
     until("document.querySelectorAll('.agents-rows [on-click=restore]').length === 2", "the list stays when all are put away")
     browser.run("document.querySelector('dialog[open]').close()")
     until("!document.querySelector('.agents')", "and the line goes with it")
@@ -581,7 +593,7 @@ def commands():
     found("Keyboard shortcuts")
     key("Enter", "Enter", text="\r")
     until(f"{AT} === '-/shortcuts' && !{MENU}", "places are in it too")
-    browser.run("document.querySelector('[on-click=add][data-value=\"chats/new\"]').click()")
+    click("document.querySelector('[on-click=add][data-value=\"chats/new\"]')")
     until("document.activeElement.matches('[on-chord]')", "a field for the keys")
     key("m", "KeyM", cmd=True)
     key("n", "KeyN", text="n")
@@ -595,7 +607,7 @@ def commands():
     until(f"{AT} === ''", "a key that came with a command")
     go("-/shortcuts")
     until("!!document.querySelector('[on-click=reset]')", "a way back")
-    browser.run("document.querySelector('[on-click=reset]').click()")
+    click("document.querySelector('[on-click=reset]')")
     until("!document.querySelector('li[key=\"chats/new\"] .key-of')", "it is as it came")
 
 
