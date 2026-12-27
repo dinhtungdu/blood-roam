@@ -1,0 +1,116 @@
+# What we learned
+
+Things that cost time, and the reasons behind the design. All of it is about Blood 0.0.22, on Linux.
+
+## Set up a machine
+
+    sudo apt-get install -y clang lld curl git jq
+    git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood /tmp/src/b22
+    sh /tmp/src/b22/tools/install/install.sh --version 0.0.22
+    export PATH=$HOME/.blood/bin:$PATH
+
+- Clone the tag. The code on Blood's `main` needs a newer compiler than the released one.
+- Cloning this repo needs Git 2.29 or newer, because it uses SHA-256 commit IDs.
+- `~/.blood/default/share/skill/std.sig` has every signature of the standard library. Search it instead of guessing a name.
+- `/tmp/src/b22/docs/guide` and `pkg/*/README.md` are the best docs. `blood guide TOPIC` prints the guides.
+- To compare, clone [Pi](https://github.com/earendil-works/pi). Roam is in `apps/roam`. The table in `README.md` compares with `cd9c7cd`.
+
+## Blood
+
+**Reading errors.** `[load]` is a parse or name error, `[check]` a type, and `[access]` who owns or borrows a value. Fix parse errors first. The unbound names below them are often only a result.
+
+| The compiler says, or you see | Do this |
+| --- | --- |
+| `let mut` was removed | `let`. A local can change without `mut` |
+| Trailing brace closure in a `for` or `if` header | Bind it first: `let all = shown.with { s => s.clone() }`, then `for one in all`. In an `if`, put it in parentheses |
+| `match` is a keyword | Name the field something else |
+| A closure is second-class | Don't store it. Pass it straight to a call, or write a named `fn`. The same goes for closures inside `fork` |
+| No `.push`, or no `.contains`, on `[T]` | Use `Vec<T>`. `[T]` is a view you can only read |
+| `view_escapes` | `.clone()` the slice before it leaves its scope |
+| Can't move out of a read parameter | `.clone()` it, or write `move` on the parameter |
+| Can't change a loop variable | `for one in mut all`, or change a clone |
+| A failure isn't handled | `?` with a `fails` row, `expr ?? other`, or `(try expr).ok()`. `text.find` can fail too |
+| `try` wraps exactly one failure | Handle one of the two inside |
+| A closure type can't name its failures | Use a generic `fails E`, and add `E` to the function |
+| `.None` has no expected type | `Option.None` |
+| A call needs a service | Add it to that function's `needs`. Every function names its own |
+| A linear value must be consumed | Do what can fail before you bind it, or `defer` its release. A `?` after the binding is a way out that skips it |
+| `return` can't leave a fork | Move the body into a named `fn`. Don't write `let _ = fork` |
+| A worker can't use this service | Work the value out before the fork. For the environment, copy it with `Env.snapshot()` |
+| `unsupported construct: layer_step` | A layer's `let` got a literal. Move it into a function |
+| Odd type errors about a name of the standard library | Your type hides it. We had a struct called `Shared` |
+| `external dependency needs blood pkg lock` | `blood pkg lock` |
+| A capability isn't granted | Put `caps` on the `Dep`. What a dependency's own dependency needs goes in a `Grant` in `workspace.blood`. For C code it is `ffi: Ffi {}`, never a cap |
+| A new package isn't found | Add it to `members`. `plugins/**` is all levels, `plugins/*` only one |
+
+- `Env.arg(0)` is the first argument, not the program's name.
+- `$name` in a text puts a value in. Write `$$` for a dollar sign, also in shell scripts inside Blood.
+- `write_out` adds no line break.
+- A crash inside a request handler ends the whole program. That is why every plugin is a program of its own.
+- `std.sys.Unix`, `std.sys.Env` and `sql.Db` can't be shared between workers. Tables open one connection per call.
+- A new kind of log event must be added in `agent/log.blood`, `agent/request.blood` and `agent/shorten.blood`.
+- Only one Blood build at a time in a folder. A `blood check` during a build can break it.
+- The first build is slow. After that a page plugin takes under a second or a few seconds, and a plugin with tables about 13.
+
+### WebAssembly
+
+- Name each export twice: `@export("part")` in the code and `symbols: ["part"]` in `package.blood`.
+- An export can't return a text. The page gives it room to write in, and asks again if that was too small.
+- Call `__wasm_call_ctors()` once. After a crash the memory can't be trusted, so make a new instance.
+- `dbg` prints nothing there.
+- `part` is already a property of every HTML element. An object put there turns into text.
+
+## Why it is built like this
+
+- **Page plugins are WebAssembly that returns HTML.** The browser keeps selecting, copying, mixed text and the keyboard working. The code can't reach files or the network, and a crash stays in one part.
+- **Page plugins keep no state.** `core.js` holds it and gives it to the new version, so a swap loses nothing. It changes only what differs in the page, so focus, scroll and typed text stay.
+- **Server sides are programs with a socket each.** Loading new code into the running server worked too, but one crash took the server down.
+- **A new version starts, then the old one ends.** The old one stops taking calls and finishes its own first, so the two never work side by side. If the new one crashes in its first seconds, the version before it comes back.
+- **Roam rebuilds itself from a copy** in `core/source`. The shipped code stays untouched, for `roam undo` and `/safe`. One measured swap was 0.12 seconds.
+- **The session's log is the truth.** A tool call is written before it runs, so after a crash the agent knows what was cut off and doesn't run a command twice. The server keeps no session in memory.
+- **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
+- **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
+- **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
+- **Every request is checked in the server.** A plugin that hides a button is no protection. What a person may not see answers 404.
+- **Anyone who may write to an agent can do what the owner can** on that computer. There is no sandbox. Pi Roam has the same limit.
+- **Only a person trusts another computer's host key.** A chat whose computer was removed is refused, so its work never lands on this one by mistake.
+- **Each terminal has its own program,** so it outlives restarts and crashes of Roam.
+- **HTTPS goes through `curl`.** Blood's own TLS has not been audited.
+
+## Models
+
+- Results of tool calls go back in the order of the calls.
+- A plugin can change the tools in the middle of a chat. Newer Claude models then refuse their old thinking, unless the request asks to drop it. `ai/anthropic.blood` does.
+- An agent that runs without the server waits 15 seconds for plugins with hooks. The tests write `run/prompt.failed` to skip that.
+- A cheap model copies what the guide says. When it got something wrong, the fix was nearly always a clearer line in `PLUGINS.md`.
+
+## Testing
+
+- Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
+- `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
+- The tests use the ports 8086, 8093 to 8096, 8098, 8793 to 8797, 2293 and 2294. A taken port looks like a broken model.
+- `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
+- In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
+- A phone should not get focus by itself, because that opens the keyboard.
+- Test what the person sees. A test that only looked at the request passed while the reply was an error.
+
+## What subagents can build on
+
+`host/sessions.blood` has `begin_session` (with `parent`, `call` and `key`), `say`, `signal`, `session_now` and `stop_session`. A tool waits with `host.wait`, and `hears: ["roam/settled"]` tells when a session ended its turn. A session that belongs to a tool call stays out of the sidebar, has a link under that call, and stops with its parent. Claude Haiku built a simple version from `PLUGINS.md` alone in 55 seconds.
+
+In Pi, a subagent's answer comes back as a message, also in the middle of a turn, so the main agent never asks again and again. `wait` makes the call itself wait for the answer. A Stop in the main chat doesn't reach the subagents. Here they stop with it, so that has to be settled.
+
+## Is a native app faster?
+
+We tried one chat screen with Blood's own screen library, `ui`. It has parts for desktop, iOS, Android and the browser. The numbers are the middle time on a 2.6 GHz server, without real fonts or graphics. **No phone was measured.**
+
+| | Native | WebAssembly in a browser engine (V8) | WebAssembly in an interpreter (wasm3) |
+| --- | --- | --- | --- |
+| Scroll a chat | 0.03 ms | 0.04 ms | 0.45 ms |
+| Press a button | 0.16 ms | 0.28 ms | 2.75 ms |
+
+- On an iPhone only Apple's browser engine may turn downloaded code into machine code. A small app around the page has that engine too. A native app has to use an interpreter for screens it downloads.
+- So the page stays, in the browser and in the later app. Native could still be smoother for very long chats and terminals.
+- `ui` in the browser squeezes long text onto one line. We found no ready way to mix bold, links and code in one paragraph, or to select text. Its iOS part has no pictures.
+- Apple's review rule 2.5.2 forbids downloaded code that changes what an app does. That matters only in the App Store.
+- The trial is on the branch `native-trial` of the private copy, not in this repo.

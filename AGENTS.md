@@ -1,0 +1,47 @@
+# Working on Blood Roam
+
+This is [Pi Roam](https://pi.dev/roam) rebuilt in Blood. The aim is everything a person can do in Pi Roam, with native speed, and software that can change itself while it runs.
+
+Read [README.md](README.md) for the parts, [TODO.md](TODO.md) for what is next, [LESSONS.md](LESSONS.md) before writing Blood, and [PLUGINS.md](PLUGINS.md) before touching a plugin.
+
+## Keep the to-do list up to date
+
+`TODO.md` says what is left. It is only useful when it is true, so this is part of every change:
+
+- Before you start, read it, and move what you take to "Now".
+- When something works and is tested, take it off the list in the same commit. If only a part works, write what is still missing.
+- When you find something that needs doing and don't do it now, add it.
+- When the owner decides something, write it under "Decided", and change what it contradicts.
+- Before you stop, make "Now" say where you are, so someone on another machine can go on.
+
+Also in the same commit: update the Pi Roam table in `README.md` when a feature changes, `PLUGINS.md` when plugins can do something new, and `LESSONS.md` when something cost you time. Change the old text. Don't add notes about changes.
+
+## Rules
+
+- **Plugins first.** The core is only what must work for the agent to repair the rest. Everything else is a plugin. When a plugin can't do something, give the core a small general piece that any plugin can use.
+- **Match Pi Roam's design**, and Chord and Durable below it. Read their source before you design something.
+- **Roam is for any software**, not only for coding.
+- **The simplest thing that fully works.** Ask the owner before adding much code for a rare race or an unlikely attack.
+- Write comments, commit messages and docs in plain English with short sentences.
+- The person decides from pictures, often on a phone. Check every screen at 390 and 1280 pixels, light and dark. Nothing may scroll sideways.
+
+## Build and test
+
+It needs Blood 0.0.22 and Linux. `LESSONS.md` says how to install them.
+
+    export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
+    blood check --all-errors        # all errors at once
+    blood test                      # unit tests
+    blood lint 2>&1 | grep warning  # two old silent_catch warnings in server/main.blood are known
+    ./build.sh --dev                # about a minute
+    for t in agent server people computers prompt roam; do test/$t.sh || break; done   # about 10 minutes
+
+The tests in `test/` use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs.
+
+To try it: `ROAM_DATA=/tmp/roam-try ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam 8801`. Use a cheap model. Before you call a feature for the agent done, let a real model use it once from a plain request. That found mistakes the tests did not.
+
+## Commits
+
+- Commit and push finished, tested work to `main`. Never force-push.
+- Work in a clone of https://github.com/dinhtungdu/blood-roam. It is public: no keys, no private notes, and only the owner's public email. In a new clone, first run `git config user.email dinhtungdu@gmail.com`.
+- There is also a private copy, `ampcode.com/@000/blood-roam`, with the same files and other commit IDs. **Never push its history to GitHub.** If you did work there, `tools/github_copy.sh` makes a copy that can be pushed.

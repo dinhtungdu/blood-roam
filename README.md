@@ -2,6 +2,8 @@
 
 [Pi Roam](https://pi.dev/roam), rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.22.
 
+To work on it, start with [AGENTS.md](AGENTS.md). [TODO.md](TODO.md) has what is left, and [LESSONS.md](LESSONS.md) what we learned.
+
     ./build.sh
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
