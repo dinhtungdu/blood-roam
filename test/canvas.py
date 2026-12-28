@@ -324,8 +324,12 @@ try:
             return False
     soon(looks_only, "no tools")
     was = k.run("board.camera")
-    k.stroke((200, 300), (220, 320), (260, 330))
-    want(k.run("board.camera") != was and not k.ids(), "a press moves the board")
+    def moves():
+        # A browser gives a frame that just came no presses for a moment.
+        k.stroke((200, 300), (220, 320), (260, 330))
+        return k.run("board.camera") != was
+    soon(moves, "a press moves the board")
+    want(not k.ids(), "and draws nothing")
 
     for name, page in (("the phone", one), ("the desk", two), ("the phone's board", a.frame), ("the desk's board", k.frame)):
         page.run("0")
