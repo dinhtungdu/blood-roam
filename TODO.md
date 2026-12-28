@@ -12,6 +12,7 @@ Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam
 
 Good to know:
 
+- A whole run is `blood run tools.check.main`, some 2 to 3 minutes on 4 cores. What is left to win there is mostly Blood itself: `inside` links one large program for the page, and checks all of the source first
 - Versions 1 to 5 of what plugins get are frozen. Version 6 is open until the owner's own Roam runs it. That one is off, on his Mac, and has version 5
 - With Blood 0.0.25 the server sides in a `--dev` build are twice as large as before, 199 MB for all. Nobody looked why
 

@@ -190,7 +190,11 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - `kit` and `inside` go in the `test_deps` of a package, with `allow_ffi: true`. The package needs their caps itself, so what it lacks goes in `test_caps`.
 - `ai.Wire` is how a chat's request gets to its provider. `ai.Wire.Curl` is the real one, and `kit.Model` answers in its place.
 - The pretend clock stands still. `std.sys.Clock.TestControl.advance` moves it, and so does whatever sleeps, so an agent's tries and waits take no time.
-- **Blood runs each test in a program of its own, and eight at a time.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that.
+- **Blood runs each test in a program of its own, and as many at a time as there are cores.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that. The real tests mostly wait for programs, so on 4 cores a single `blood test` leaves the computer idle. That is why `tools/check.blood` runs three beside each other.
+- **What takes long is seldom a test.** `blood test --slowest 20` lists them, and `blood --self-profile test ...` says where the rest goes: checking, linking, building. A whole run took 8 minutes, and most of that was for nothing.
+- **Blood compiles a C file each time anew when it could have the date in it,** and it takes QuickJS for one. With `SOURCE_DATE_EPOCH` set it keeps the object: 0.3 seconds in place of 17. The tools set it by themselves.
+- **Blood knows a workspace by its folder, and one that was made anew is a new one,** also at the same place. There it builds from nothing: 26 seconds for the server in place of 0.6. `BLOOD_DB` names a store that stays. One store is for one workspace, so another plugin in it is refused. `kit.start_for("NAME")` does that for a test that builds one plugin. With an older Blood it was slower.
+- What a test copies from Roam's source takes `bin` along, so that only what it changes is built.
 - While you break the code by hand, nothing else may test or build in the same folder. A whole run beside it failed for that reason alone.
 - **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.
 - Wait with `kit.soon { => ... }` for what should happen, and never sleep for it. It gives up after 20 seconds, and Blood ends a test after 30. A slower one gets `@timeout(secs: 120)`, and waits with `kit.within`.
@@ -201,6 +205,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 
 - `blood run measure.main` says how light and how fast the build in `bin/` is, and with a Chrome also how fast its page is. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
+- What you start by hand to look at something, end by its number when you are done, with the plugins it started. A Roam under `strace` ran for hours beside every measurement.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - Put `r.port` in the name of a program that a test starts and looks for, as in `sleep 77.${r.port}`. Otherwise it finds another test's.
 - The stand-in model calls a plugin's tool through a script, as a real one does. `RUN! ` in place of `RUN ` calls it directly. The log then has two results: the tool's, with `of`, and the script's.

@@ -1,0 +1,151 @@
+/// Builds, checks and tests Roam, as it has to be before a push: `blood run tools.check.main`. With `-- quick` only what needs no build, for while you work.
+///
+/// It can't hang and can't be in its own way: each step has a limit, and only one build or check runs in a folder. It says every 20 seconds that it goes on.
+/// What passed isn't run again until something changed. All that a step printed is in `bin/check/STEP.log`.
+namespace tools.check
+
+/// `limit` is in seconds, and several times of what it takes. One that needs longer hangs.
+struct Step { name: str, args: Vec<str>, limit: i64 }
+
+const SAYS_EVERY: i64 = 20
+
+/// What runs, one group after the other, and the steps of a group beside each other. Blood runs as many tests at a time as there are cores, and those that
+/// start programs mostly wait for them, so three runs of it take half as long as one.
+/// Two of them only read Blood's store, which `check` has brought up to date. Otherwise they wait until `inside` lets go of it.
+fn groups(quick: bool) -> Vec<Vec<Step>> {
+    let inside = Step { name: "inside", args: ["test", "--skip-tag", "real"], limit: 420 }
+    if quick { return [[inside]] }
+    [
+        [Step { name: "check", args: ["check", "--all-errors"], limit: 300 }]
+        // The first one takes many minutes.
+        [Step { name: "build", args: ["run", "tools.build.main", "--", "--dev", "--tests"], limit: 2_400 }]
+        [inside, Step { name: "real", args: ["--read-only-store", "test", "--tag", "real", "--skip-tag", "long"], limit: 420 }, Step { name: "long", args: ["--read-only-store", "test", "--tag", "long"], limit: 420 }]
+    ]
+}
+
+fn seconds() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000_000).to_i64() }
+
+/// Says what all of the source is now. What only people read doesn't count.
+fn now_of() -> str needs { std.sys.Fs, std.sys.Process } fails { tools.build.Failed, std.sys.IoError } {
+    let h = std.hash.Blake3.new()
+    for path in tools.build.run("git", ["ls-files", "-co", "--exclude-standard"])?.lines() {
+        if ["TODO.md", "PORTING.md", "LESSONS.md", "README.md", "AGENTS.md"].to_vec().contains(path) { continue }
+        h.update(std.bytes.of_str("$path\n"))
+        // One that was removed is still in Git's list.
+        if (try std.sys.Fs.read(path)) is .Ok(bytes) { h.update(bytes) }
+    }
+    std.enc.hex_str(h.finish())
+}
+
+/// A step that runs. `child` holds its program.
+struct Going { step: Step, child: std.sys.IoChild, began: i64, usual: str }
+
+fn begin(s: Step) -> Going needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let log = "bin/check/${s.name}.log"
+    let usual = (std.sys.Fs.read_text("bin/check/${s.name}.took") ?? "").trim().clone()
+    say("${s.name}: begins${if usual.is_empty() { "" } else { ", it took $usual s before" }}")
+    let cmd = std.sys.command("env")
+    for a in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "ROAM_LOCKED=1", "BLOOD_CALLS=off", "BLOOD_JOBSERVER_SLOTS=16", tools.build.SAME_DATE, "blood"] { std.sys.arg(mut cmd, a) }
+    for a in s.args { std.sys.arg(mut cmd, a) }
+    std.sys.write_text(log, "")?
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log, append: true }, own_group: true, reset_sigpipe: true })?
+    Going { step: s.clone(), child: move child, began: seconds(), usual }
+}
+
+/// Runs steps beside each other until all ended, and says how they go on. Answers whether all passed.
+fn go(steps: [Step], now: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let going: Vec<Going> = []
+    let well = true
+    for s in steps { match (try begin(s)) {
+        .Ok(g) => going.push(g)
+        .Err(e) => {
+            say("${s.name}: did not begin: ${e.kind} ${e.path}")
+            well = false
+        }
+    } }
+    let said = seconds()
+    while !going.is_empty() {
+        let i: u64 = 0
+        while i < going.len() {
+            let end = going[i].child.wait_within(200_000_000) ?? .None
+            let spent = seconds() - going[i].began
+            let late = spent > going[i].step.limit
+            if end is .None && !late { i += 1; continue }
+            let Going { step, child, .. } = going.swap_remove(i) ?? break
+            // With all that it started.
+            child.abort()
+            let log = std.sys.Fs.read_text("bin/check/${step.name}.log") ?? ""
+            if end is .Some(.Code { code: 0 }) {
+                std.sys.write_text("bin/check/${step.name}.took", "$spent") ?? ()
+                std.sys.write_text("bin/check/${step.name}.passed", now) ?? ()
+                say("${step.name}: ok after $spent s. ${last(log, 1)}")
+            } else {
+                well = false
+                say("${last(log, 40)}\n${step.name}: ${if end is .None { "stopped, because it did not end within ${step.limit} s" } else { "failed after $spent s" }}. All it said is in bin/check/${step.name}.log")
+            }
+        }
+        if !going.is_empty() && seconds() - said >= SAYS_EVERY {
+            said = seconds()
+            let all: Vec<str> = []
+            for g in going { all.push("${g.step.name} ${said - g.began}${if g.usual.is_empty() { "" } else { " of about ${g.usual}" }} s") }
+            say("goes on: ${std.text.join(all, ", ")}")
+        }
+    }
+    going.drain_with({ move g =>
+        let Going { child, .. } = move g
+        child.abort()
+    })
+    well
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+/// The last lines of a text.
+fn last(text: str, n: u64) -> str {
+    let all = text.trim().lines()
+    let from = if all.len() > n { all.len() - n } else { 0 }
+    let out: Vec<str> = []
+    for i in from..all.len() { out.push(all[i].clone()) }
+    std.text.join(out, "\n")
+}
+
+fn all(quick: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { tools.build.Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("bin/check")?
+    let began = seconds()
+    // One that someone left running takes time from the tests.
+    let own = std.path.resolve("bin")?
+    for line in tools.build.run("ps", ["-A", "-o", "pid=,args="])?.lines() { if line.contains(" $own/server ") || line.contains(" $own/roam ") { say("a Roam of this folder still runs, and slows all this down: ${line.trim()}") } }
+    let now = now_of()?
+    for g in groups(quick) {
+        let left = g.filter { s => !passed(s, now) }
+        if left.is_empty() { continue }
+        let well = go(left, now)
+        // What changed meanwhile wasn't tested.
+        if now_of()? != now {
+            for s in left { std.sys.Fs.remove("bin/check/${s.name}.passed") ?? () }
+            fail tools.build.Failed { why: "the source changed while this ran, so it doesn't count. Run it again" }
+        }
+        if !well { return 1 }
+    }
+    say("ok: all passed, after ${seconds() - began} s")
+    0
+}
+
+fn passed(s: Step, now: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if (std.sys.Fs.read_text("bin/check/${s.name}.passed") ?? "") != now { return false }
+    say("${s.name}: passed before, and nothing changed since")
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            tools.build.alone() { => all(std.os.args().contains("quick"))? }?
+        } catch {
+            tools.build.Failed { why } => tools.build.wrong(why)
+            std.sys.IoError { kind, path } => tools.build.wrong("$kind: $path")
+        }
+    }
+}
+
+test "the end of a text" { assert last("a\nb\nc\n", 2) == "b\nc" && last("a", 5) == "a" && last("", 2) == "" }

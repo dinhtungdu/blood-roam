@@ -6,9 +6,12 @@ fn about() -> roam.About { roam.About { methods: [roam.Method { name: "who", tak
 /// Its version, from the name of its file: `builds/turns/VERSION.server`.
 fn version() -> str needs { std.sys.Process } { (std.path.file_name(std.sys.Process.self_path() ?? "") ?? "").replace(".server", "") }
 
-/// Falls over right after it started, once, when there is a file `falls`.
-fn fall() needs { std.sys.Fs } {
-    if !(std.sys.Fs.exists("falls") ?? false) { return }
+/// Falls over right after it started, once, when there is a file `falls`. Otherwise `looked-VERSION` says that it looked, because it answers before that.
+fn fall() needs { std.sys.Fs, std.sys.Process } {
+    if !(std.sys.Fs.exists("falls") ?? false) {
+        std.sys.write_text("looked-${version()}", "") ?? ()
+        return
+    }
     std.sys.Fs.remove("falls") ?? ()
     let none: Vec<str> = []
     let _ = none[none.len()].clone()

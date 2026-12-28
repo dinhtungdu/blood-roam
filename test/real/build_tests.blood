@@ -1,11 +1,11 @@
-/// Plugins that are built while Roam runs, and new versions that take over. A build takes some ten seconds, so one test has all that needs one.
+/// Plugins that are built while Roam runs, and new versions that take over from old ones. A build takes some ten seconds, so one test has all that needs one.
 namespace real
 
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 300)
 test "an agent makes an app and uses it at once, and one that doesn't build or start changes nothing" {
     provide { kit.Real } {
-        let r = kit.start()?
+        let r = kit.start_for("app")?
         defer r.end()
         let owner = r.program()
         let c = r.new_chat()
@@ -46,6 +46,8 @@ test "a call ends on the old code while the new one comes in, and a version that
         }
         assert answers.0 == first && answers.1
         let second = id_in(owner.ask("roam", "turns/who", "0"))
+        // This one is done with looking for the file, so the next one finds it.
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/plugin-data/turns/looked-$second") ?? false }
         std.sys.write_text("${r.data}/plugin-data/turns/falls", "")?
         kit.plant(r.home, r.data, "turns", "turns")?
         assert kit.soon { => std.sys.Fs.exists("${r.data}/builds/turns/problem") ?? false } && kit.soon { => id_in(owner.ask("roam", "turns/who", "0")) == second }

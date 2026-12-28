@@ -183,7 +183,7 @@ test "a server at an address is spoken to in each way it knows, and one that can
     }
 }
 
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 240)
 test "servers that are slow, hang, break and lie are told apart, and hold up no other" {
     provide { kit.Real } {
@@ -197,7 +197,7 @@ test "servers that are slow, hang, break and lie are told apart, and hold up no 
         for bad in ["nojson", "deep", "flood", "silent"] { broken.push(server_in(r, c.id, bad, standin(r, bad))) }
         r.say(c, "hi")?
         assert c.request().contains("- mcp__silent (connecting: its tools are not listed yet")
-        for b in broken { assert comes(r, b, "failed 0 The server") }
+        for i in 0..3 { assert comes(r, broken[i], "failed 0 The server") }
         assert comes(r, server_in(r, c.id, "ended", standin(r, "exit")), "failed 0 The program ended before it answered. no config: token=none")
         assert comes(r, server_in(r, c.id, "lost", "{\"command\":\"no-such-program-${r.port}\"}"), "failed 0 The program wasn't found")
         assert comes(r, server_in(r, c.id, "nowhere", "{\"command\":\"cat\",\"folder\":\"/no/such\"}"), "failed")
@@ -215,6 +215,8 @@ test "servers that are slow, hang, break and lie are told apart, and hold up no 
         assert gives(r, two, "return (await tools.mcp__good__add({ a: 1, b: 1 })).structuredContent.sum", "2")? && !c.rests()
         let _ = r.post("/api/sessions/${c.id}/stop", "{}")
         assert c.is_done()
+        // One that never says a word gets 30 seconds, which went by meanwhile.
+        assert comes(r, broken[3], "failed 0 The server")
     }
 }
 

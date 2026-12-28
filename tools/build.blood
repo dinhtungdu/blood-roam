@@ -12,11 +12,23 @@ struct Pack { name: str, dir: str, deps: Vec<str>, program: bool }
 /// Everything a build has to know.
 struct Work { packs: std.Map<str, Pack>, options: Vec<str>, common: str, hashes: std.Map<str, str>, built: u64 = 0 }
 
+/// Blood compiles a C file each time anew when it could have the date of the build in it, unless that date is given. For QuickJS that is 17 seconds.
+pub const SAME_DATE: str = "SOURCE_DATE_EPOCH=1"
+
+/// Runs `act` while no other build or check runs in this folder, because two are in each other's way. `tools/check.blood` has the lock already for what it starts.
+pub fn alone(act: () -> u8 from { act } fails E) -> u8 needs { std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError, E } {
+    if std.sys.Env.var("ROAM_LOCKED") is .Some(_) { return act()? }
+    std.sys.Fs.make_dir_all("bin")?
+    let lock = std.sys.Fs.try_lock_path("bin/lock")? ?? fail Failed { why: "another build or check runs in this folder. Wait for it" }
+    defer lock.release()
+    act()?
+}
+
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
 
 /// Blood itself, in the version that `workspace.blood` names. `blood run` tells what it runs to stay with whatever `blood` is the usual one, so that is taken away.
 fn blood(args: [str]) -> str needs { std.sys.Process } fails { Failed, std.sys.IoError } {
-    let all: Vec<str> = ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "blood"]
+    let all: Vec<str> = ["-u", "BLOOD_TOOLCHAIN_ACTIVE", SAME_DATE, "blood"]
     for a in args { all.push(a.clone()) }
     run("env", all)?
 }
@@ -219,8 +231,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         try {
             if !std.sys.Fs.exists("workspace.blood")? { fail Failed { why: "run it in the folder of Roam's source" } }
-            build(std.os.args())?
-            0
+            alone() { =>
+                build(std.os.args())?
+                0
+            }?
         } catch {
             Failed { why } => wrong(why)
             std.sys.IoError { kind, path } => wrong("$kind: $path")

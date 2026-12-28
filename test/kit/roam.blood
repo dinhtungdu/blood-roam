@@ -99,6 +99,21 @@ pub fn start_with(plugins: [str]) -> Roam needs { Real } fails { Broke } { start
 /// Starts a Roam with plugins and with more in its environment, as "NAME=value". `@DIR@` in a value is the test's folder.
 pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } { start_from(home()?, plugins, vars)? }
 
+/// Starts a Roam for a test that builds plugins. What Blood built for it stays for the next time, under the test's `name`.
+pub fn start_for(name: str) -> Roam needs { Real } fails { Broke } { start_as([], store_for(name))? }
+
+/// Has Blood keep what a test builds in a place of its own. It takes a folder that was made anew for one it never saw, and begins from nothing there, which takes up to half a minute instead of one second.
+/// One store is for one workspace, so a test that builds two plugins can't have this. While another run uses it there is none.
+priv fn store_for(name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? return []}/.cache"
+    let dir = "$cache/blood-roam-tests/$name"
+    let pid = std.num.parse_u64((std.sys.Fs.read_text("$dir.pid") ?? "").trim()) ?? 0
+    if pid > 0 && (try std.sys.Process.kill(pid, 0)).is_ok() { return [] }
+    std.sys.Fs.make_dir_all(dir) ?? return []
+    std.sys.write_text("$dir.pid", "${std.sys.Process.pid()}") ?? return []
+    ["BLOOD_DB=$dir"]
+}
+
 /// The same with the programs in the `bin` of another folder.
 pub fn start_from(home: str, plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } {
     if !(std.sys.Fs.exists("$home/bin/server") ?? false) { fail broke("there is no bin/server. Build Roam first, as AGENTS.md says") }

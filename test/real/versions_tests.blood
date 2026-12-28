@@ -1,11 +1,11 @@
-/// Plugins that are built for real: a new one, and one from the first version of Roam's libraries. `plugin/contract_tests.blood` has what may go live.
+/// Plugins that are built for real. One from the first version of Roam's libraries is in `control_tests.blood`, and `plugin/contract_tests.blood` has what may go live.
 namespace real
 
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 300)
 test "a new plugin works from the start, also under a name with dots and dashes" {
     provide { kit.Real } {
-        let r = kit.start()?
+        let r = kit.start_for("new")?
         defer r.end()
         for name in ["Acme", "roam"] { assert r.bin("plugin", ["new", name.clone()]).contains("with dashes and dots between them") }
         assert r.bin("plugin", ["new", "acme.to-do"]).contains("It works as it is") && r.bin("plugin", ["apply", "acme.to-do"]).contains("acme.to-do is live")
@@ -17,29 +17,11 @@ test "a new plugin works from the start, also under a name with dots and dashes"
     }
 }
 
-@tag("real")
-@timeout(secs: 300)
-test "a plugin made for version 1 of Roam's libraries is built with those and with the Blood of then, and works" {
-    provide { kit.Real } {
-        let r = kit.start()?
-        defer r.end()
-        std.sys.Fs.make_dir_all("${r.data}/plugins")?
-        let _ = kit.ran("cp", ["-R", "${r.home}/test/old_plugin", "${r.data}/plugins/old"], [])
-        let said = r.bin("plugin", ["apply", "old"])
-        assert said.contains("old is live") && said.contains("made for version 1 of Roam's libraries")
-        assert kit.pick(std.sys.Fs.read_text("${r.data}/run/old.sock.about")?, "roam") == "1"
-        assert r.bin("plugin", ["ask", "old", "press"]) == "{\"count\":1}\n" && r.owner()?.ask("roam", "old/press", "null").text == "{\"count\":2}"
-        assert r.bin("plugin", ["ask", "old", "pairs", "{\"a\":1,\"b\":2}"]) == "2\n"
-        // It asks Roam in the words of version 1.
-        assert r.bin("plugin", ["ask", "old", "mine"]) == "true\n" && kit.each(r.get("/api/page").text, "name").contains("old")
-    }
-}
-
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 300)
 test "a copy of a built-in plugin with tables is built, and stays with what was kept" {
     provide { kit.Real } {
-        let r = kit.start()?
+        let r = kit.start_for("tables")?
         defer r.end()
         let was = r.ask("roam", "search/find", "{\"text\":\"a\"}")
         assert was.status == 200 && r.bin("plugin", ["edit", "search"]).contains("Change it") && r.bin("plugin", ["apply", "search"]).contains("search is live")

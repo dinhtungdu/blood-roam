@@ -31,15 +31,23 @@ In `PORTING.md`, change the mark of the line, the state after the plugin's name,
 
 It needs Blood 0.0.25, on a Mac with Apple Silicon or on Linux. `workspace.blood` names it, so whichever `blood` is the usual one on your computer runs that one, and gets it or says how when it isn't there. `LESSONS.md` says how to install it.
 
-    export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
-    blood pkg fetch                 # once in a new clone or worktree
-    blood check --all-errors        # all errors at once
-    blood test --skip-tag real      # everything that needs no build, in seconds
-    blood lint 2>&1 | grep warning  # an old silent_catch warning in server/main.blood is known
-    blood run tools.build.main -- --dev --tests   # into bin/, only what changed. The first time takes minutes
-    blood test                      # all, also what starts the programs in bin/, which has the tag "real"
+    export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off SOURCE_DATE_EPOCH=1; unset ROAM_DATA
+    blood pkg fetch                          # once in a new clone or worktree
+    blood test -k "WORDS"                    # while you work: the tests with these words in their name, in seconds
+    blood run tools.check.main -- quick      # everything that needs no build
+    blood run tools.check.main               # before a push: check, build and all tests, some minutes
+    blood run tools.build.main -- --dev --tests   # only the build, into bin/. The first time takes many minutes
 
-The tests use a stand-in model and need no key. Those with the tag `real` run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Each has a port and a data folder of its own, so they run side by side, also those of several worktrees.
+- **Use `tools.check.main` for a whole run, and not `blood test` by itself.** Each of its steps has a time limit, only one build or check runs in a folder at a time, and it says every 20 seconds how far it is. What passed isn't run again until the source changes, and what a step said is in `bin/check/STEP.log`.
+- Run it in the background with its output in a file, as in `nohup blood run tools.check.main > /tmp/check.log 2>&1 &`, and look at that file now and then. So nobody waits in front of a silent command.
+- Run it once when you are done, not after every change. When it fails, repeat only the test that failed.
+- Don't change the code while it runs. It notices, and the run doesn't count.
+- Give every command of your own a `timeout`, above all one with a loop, and end what you started. A Roam that is left running makes every later test slower.
+- Say before a long step what it is and how long it takes.
+- Before you write Blood or look for an option, read Blood's own skill, `~/.blood/toolchains/v0.0.25/share/skill/SKILL.md`, and `blood guide testing`.
+- `SOURCE_DATE_EPOCH=1` spares some 17 seconds each time QuickJS is linked. `LESSONS.md` says why.
+
+The tests use a stand-in model and need no key. Those with the tag `real` start what is in `bin/`, and those with `long` build programs or wait long. Each has a port and a data folder of its own, so they run side by side, also those of several worktrees.
 
 `LESSONS.md` says under "Testing" how to write one. Take the cheapest that can show the rule: a function by itself, then `test/inside` or `test/pretend` for the page, then a real program in `test/real`, and a browser in `test/chrome` last. Break the code once by hand to see that a new test can fail. `blood test -k "WORDS"` runs only the tests with these words in their name.
 

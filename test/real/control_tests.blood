@@ -57,11 +57,11 @@ priv fn git(repo: str, words: [str]) -> str needs { std.sys.Process } {
     kit.ran("git", all, []).trim().clone()
 }
 
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 600)
 test "a plugin of someone else is seen before it is built, installed, updated and taken away" {
     provide { kit.Real } {
-        let r = kit.start()?
+        let r = kit.start_for("other")?
         defer r.end()
         assert kit.soon { => std.sys.Fs.exists("${r.data}/run/control.sock") ?? false }
         // A repository with one, as `plugin new` makes it, and a link in it that points at the owner's secret.
@@ -116,9 +116,9 @@ test "a plugin of someone else is seen before it is built, installed, updated an
     }
 }
 
-@tag("real")
+@tag("real", "long")
 @timeout(secs: 400)
-test "a plugin for old libraries is updated to today's, and is told what they don't have any more" {
+test "a plugin made for version 1 of Roam's libraries works with those and the Blood of then, and is told what today's don't have any more" {
     provide { kit.Real } {
         let r = kit.start()?
         defer r.end()
@@ -131,7 +131,10 @@ test "a plugin for old libraries is updated to today's, and is told what they do
         let text = std.sys.Fs.read_text(source)?
         std.sys.write_text(source, text.replace("    if c.method == \"press\" {", "    let _ = host.keys_of(\".\", c.conversation) ?? []\n    if c.method == \"press\" {"))?
         let ticket = kit.pick(control(r, "look-up", "{\"source\":\"$folder\"}"), "ticket")
-        assert begins(r, "{\"what\":\"install\",\"name\":\"$ticket\"}").contains("old is live") && said_of(r, "old", "libraries") == "1"
+        assert begins(r, "{\"what\":\"install\",\"name\":\"$ticket\"}").contains("old is live") && said_of(r, "old", "libraries") == "1" && kit.pick(std.sys.Fs.read_text("${r.data}/run/old.sock.about")?, "roam") == "1"
+        assert r.bin("plugin", ["ask", "old", "pairs", "{\"a\":1,\"b\":2}"]) == "2\n" && kit.each(r.get("/api/page").text, "name").contains("old")
+        // It asks Roam in the words of version 1.
+        assert r.bin("plugin", ["ask", "old", "mine"]) == "true\n"
         let no = control(r, "update-libraries", "{\"name\":\"old\"}")
         assert no.contains("keys_of") && no.contains("the old version stays live") && r.bin("plugin", ["ask", "old", "press"]).contains("\"count\":1")
         // Its author takes out both that and what today's Blood refuses.

@@ -7,6 +7,7 @@ pub fn launched() -> Roam needs { Real } fails { Broke } {
     let dir = folder()?
     let (stand_in, model) = start_model(dir)?
     let env = env_for(dir, model)
+    for v in store_for("core") { env.push(v.clone()) }
     try {
         std.sys.Fs.make_dir_all("$dir/data/run")?
         std.sys.write_text("$dir/models.json", models(model))?
