@@ -4,12 +4,20 @@
 
 ## Now
 
-- [ ] **All tests and tools in Blood**, on branches of their own: no Python and no Bash left in `test/`, `tools/` and `build.sh`, and as little of a real browser as possible. The way of Blood's own apps: test from the inside with pretend files, clock and network, start a real program only where that is the point, and run `core.js` and `app.js` in our own QuickJS against a small pretend page
-- [ ] **Three things from [blood-web](https://github.com/anomalyco/blood-web)**, right after the tests, as the owner asked. We looked at `0cad9e7`. We take its ideas and keep our own page plugins, because their state is outside the code and they draw in each other's slots. In this order. Blood 0.0.25 is in, and an older plugin is built with the Blood it was made with.
-  1. Build the page plugins with `--opt z`. The sidebar went from 581 to 487 KB, and from 127 to 111 KB with Brotli. Measure with `tools/measure.py` or what replaces it whether pages get slower
-  2. A second way to write a page plugin: functions for elements that make every text safe by themselves, as `View` in blood-web's `pkg/web`. Today each plugin has to remember `roam.safe`. Plugins that answer HTML go on working, and the starter shows the new way
-  3. With that, work out in Blood what changed and send only that to the page. Measure before and after on a slow phone
-- [ ] Nothing is half done. Versions 1 to 5 of what plugins get are in use and frozen. Version 6 is open until the owner's Roam runs it
+Nothing is half done. On 2026-12-28 the owner moved the work from his Mac to Amp. There, first of all:
+
+- [ ] **Run it on Linux.** Nothing ran there since the Mac came first, and Amp is probably Linux. Set it up as `LESSONS.md` says, then `blood check --all-errors`, the build and the whole `blood test`. Look above all at the scripts of agents (the list of allowed calls in `codemode/sandbox/doors.c` never ran), how agents start and stop, SSH, and the news of changed files. Without a Chrome the four tests in `test/chrome` pass and only say that nothing was tested
+
+Then what the owner asked for, two ideas from [blood-web](https://github.com/anomalyco/blood-web), which we looked at as of `0cad9e7`. We keep our own page plugins, because their state is outside the code and they draw in each other's slots:
+
+- [ ] **A safe way to write a page plugin,** next to today's: functions for elements that make every text safe by themselves, as `View` in blood-web's `pkg/web`. Today each plugin has to remember `roam.safe`. Plugins that answer HTML go on working, and the starter shows the new way
+- [ ] **Send only what changed:** with that, work out in Blood what is different and send that to the page, in place of HTML that the browser reads and compares. Measure before and after with `blood run measure.main -- page long`
+
+Good to know:
+
+- Versions 1 to 5 of what plugins get are frozen. Version 6 is open until the owner's own Roam runs it. That one is off, on his Mac, and has version 5
+- With Blood 0.0.25 the server sides in a `--dev` build are twice as large as before, 199 MB for all. Nobody looked why
+
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
