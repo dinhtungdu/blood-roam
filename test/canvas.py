@@ -167,11 +167,12 @@ try:
     # How long it takes: from when the page hears of the finger until the stroke is drawn, and to Kim's page. A headless Chrome brings a finger to any page late, also to an
     # empty one, so that part can only be seen on a real phone.
     a.run("""(() => { globalThis.took = []; paper.addEventListener("pointermove", () => { const heard = performance.now(); requestAnimationFrame(() => took.push(performance.now() - heard)) }); paper.addEventListener("pointerup", () => (globalThis.lifted = Date.now())) })()""")
-    k.run("""(() => { let n = board.items.length; const look = () => { if (board.items.length !== n) { n = board.items.length; globalThis.came = Date.now() } requestAnimationFrame(look) }; look() })()""")
+    k.run("""(() => { let n = board.items.length; const look = () => { if (board.items.length !== n) { n = board.items.length; globalThis.came = Date.now(); globalThis.counted = n } requestAnimationFrame(look) }; look() })()""")
     there = []
     for n in range(8):
         a.stroke(*[(60 + 5 * i, 420 + 4 * n + (i % 5)) for i in range(30)])
         same("a stroke comes to Kim")
+        k.until("globalThis.counted === board.items.length", "a picture with it")
         there.append(k.run("came") - a.run("lifted"))
     took = sorted(a.run("took"))
     print(f"canvas: a move is drawn {took[len(took) // 2]:.1f} ms after the page hears of it, 95 of 100 within {took[len(took) * 95 // 100]:.1f} ms; a finished stroke is on the other page after {sorted(there)[4]} ms, at most {max(there)} ms")
