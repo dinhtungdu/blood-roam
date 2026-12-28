@@ -4,9 +4,9 @@
 
 ## Now
 
-One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
+The owner asked to stop here on 2026-12-28. Everything is merged and tested on the Mac, and his own Roam runs on the release build of it. To go on, take a line from here or from "Order of work" in `PORTING.md`.
 
-- [ ] Nothing is half done. Versions 1 to 4 of what plugins get are in use and frozen. New additions go in version 5
+- [ ] Nothing is half done. Versions 1 to 5 of what plugins get are in use and frozen. New additions go in version 6
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next

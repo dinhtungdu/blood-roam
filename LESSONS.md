@@ -178,7 +178,7 @@ Use what works on both, and don't ask which system it is.
 - Style rules of all plugins hold on the whole page, so two plugins with a class of the same name change each other. The chat's `.way` once took the icon out of the bar. The chat's `.inside` moved everything in a thing by 24 pixels. Look for a name in `plugins/*/page` before you take it.
 - What a parent draws can come as slots, so `.list > a` misses it. Use `.list a` where other plugins add rows.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
-- A program that was just built takes 0.3 seconds longer at its first start on a Mac, because macOS looks at it.
+- macOS looks at each program the first time it runs. All plugins of a new build are up after 3 to 7 seconds, longer on a busy Mac, and after 0.2 seconds from then on. So start a new build once on a folder of its own before you put it in use, as `roam apply` does, and don't trust a test that fails only right after a build.
 - A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
 - `test/browser.sh` uses the page in a headless Chrome with only Python. A press right after a redraw can miss, because the page still holds what was pressed in its place for 0.4 seconds. So it waits half a second there.
 - Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead. The test gives `visualViewport` another height for that, but only a real one shows how the page is pushed up.
