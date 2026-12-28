@@ -344,7 +344,7 @@ The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and
 **The engine.** `codemode/` runs one script, and `codemode/run_tests.blood` tests it with stand-in tools.
 
 - `codemode/sandbox` is a program for one script, `bin/codemode`: QuickJS-ng 0.19.0 from its C sources, and Pi's prelude word for word. So `tools`, `ALL_TOOLS`, `text`, `image`, `console`, `store`, `load`, `exit` and the errors are Pi's.
-- It has no files, no network, no environment, and can't start programs. macOS (`sandbox_init`) and Linux (seccomp) hold it to that. The Linux half compiles, but never ran.
+- It has no files, no network, no environment, and can't start programs. macOS (`sandbox_init`) and Linux (seccomp) hold it to that. The tests try both.
 - `codemode/run.blood` is for the agent: `open`, `next`, `answer`, `abort`, `close`. `codemode/lines.blood` has the lines between the two programs.
 - After a restart it does what Pi does, a replay. The script starts again from its first line, with the same clock, the same random numbers and the answers it had, in their order. A journal for each script has the calls and answers.
 - `codemode/source.blood` reads `// @options:`, for the time limit and the length of the output.

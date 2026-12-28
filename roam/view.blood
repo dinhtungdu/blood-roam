@@ -1,0 +1,118 @@
+/// HTML that is written one element after the other. Every text and every attribute in it is made safe on the way, so nobody has to remember it.
+///
+///     roam.view { v =>
+///         v.el("button") { v =>
+///             v.on("click", "add")
+///             v.text(name)
+///         }
+///     }
+///
+/// It comes to the same HTML that a plugin can also write by hand, so both can stand in one part.
+namespace roam
+
+/// `head` is where the attributes of the element that is written now end, and 0 outside of one. While it is `open`, its `>` isn't written yet.
+pub struct View { priv out: str = "", priv head: u64 = 0, priv open: bool = false }
+
+/// The HTML of what `body` writes.
+pub fn view(body: (mut View) -> ()) -> str {
+    let v = View {}
+    body(mut v)
+    v.out.clone()
+}
+
+/// An element, with all that `body` writes in it.
+pub fn View.el(mut v: View, tag: str, body: (mut View) -> ()) {
+    let name = if is_plain(tag) { tag } else { "div" }
+    v.inside()
+    let outer = v.head
+    v.out.push("<$name")
+    v.open = true
+    body(mut v)
+    v.inside()
+    if !VOID.contains(" $name ") { v.out.push("</$name>") }
+    v.head = outer
+}
+
+/// An element that holds only a text.
+pub fn View.say(mut v: View, tag: str, text: str) { v.el(tag) { v => v.text(text) } }
+
+/// A text, whatever is in it.
+pub fn View.text(mut v: View, text: str) {
+    v.inside()
+    v.out.push(safe(text))
+}
+
+/// HTML as it is, for what already is some: `roam.markdown`, `roam.icon`, `roam.slot`, `roam.creature`. The one place where a text of someone else can do harm.
+pub fn View.html(mut v: View, html: str) {
+    v.inside()
+    v.out.push(html)
+}
+
+/// An attribute of the element that is written now, also after something was put in it.
+pub fn View.attr(mut v: View, name: str, value: str) { v.add(name, "=\"${safe(value)}\"") }
+
+/// An attribute that is only there or not, such as `disabled`.
+pub fn View.has(mut v: View, name: str, yes: bool) { if yes { v.add(name, "") } }
+
+pub fn View.class(mut v: View, name: str) { v.attr("class", name) }
+
+/// What happens is told to the part under this name: `v.on("click", "add")` is `on-click="add"`.
+pub fn View.on(mut v: View, what: str, name: str) { v.attr("on-$what", name) }
+
+/// Ends the attributes, because something comes in the element.
+priv fn View.inside(mut v: View) {
+    if !v.open { return }
+    v.head = v.out.len()
+    v.open = false
+    v.out.push(">")
+}
+
+priv fn View.add(mut v: View, name: str, value: str) {
+    if !is_plain(name) { return }
+    if v.open { v.out.push(" $name$value") } else if v.head > 0 {
+        let more = " $name$value"
+        v.out = "${v.out[..v.head]}$more${v.out[v.head..]}"
+        v.head += more.len()
+    }
+}
+
+/// Elements that hold nothing and have no end.
+const VOID: str = " area base br col embed hr img input link meta source track wbr "
+
+/// Whether it can be the name of an element or an attribute, and nothing else.
+priv fn is_plain(name: str) -> bool {
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == ':') { return false } }
+    !name.is_empty()
+}
+
+test "elements stand in each other, and what is said of one goes in its own head" {
+    let html = view { v =>
+        v.attr("lost", "outside of any element")
+        v.el("ul") { v =>
+            for n in 1..3 { v.el("li") { v =>
+                v.has("hidden", n == 2)
+                v.on("click", "row $n")
+                v.say("b", "$n")
+                v.class("late")
+            } }
+            v.class("rows")
+        }
+        v.el("input") { v => v.attr("name", "a") }
+        v.html("<hr>")
+    }
+    assert html == "<ul class=\"rows\"><li on-click=\"row 1\" class=\"late\"><b>1</b></li><li hidden on-click=\"row 2\" class=\"late\"><b>2</b></li></ul><input name=\"a\"><hr>"
+}
+
+test "no text gets out of its place, wherever it is put" {
+    let bad = "\"><script>x</script>&"
+    let html = view { v => v.el(bad) { v =>
+        v.attr("title", bad)
+        v.attr(bad, "x")
+        v.has(bad, true)
+        v.class(bad)
+        v.on("click", bad)
+        v.text(bad)
+    } }
+    let made = "&quot;&gt;&lt;script&gt;x&lt;/script&gt;&amp;"
+    assert html == "<div title=\"$made\" class=\"$made\" on-click=\"$made\">$made</div>"
+}

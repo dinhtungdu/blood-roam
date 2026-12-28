@@ -15,10 +15,18 @@ fn answer(a: roam.Asked) -> roam.Answer {
     // Something was pressed. It goes to the server side, and the view is drawn again when the number there changed.
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "starter/${a.happened.name}" }] } }
     let kept = roam.data<Kept>(a, "starter/look") ?? return roam.Answer {}
-    // Text that someone wrote goes through `roam.safe` before it goes in here.
-    roam.Answer { html: roam.page("Starter", """
-<p style="font-size: 48px; line-height: 1.2; margin: 0 0 16px">${kept.count}</p><button class="primary" on-click="press">Add 1</button>
-""") }
+    // What `v.text` writes is safe, whoever wrote it.
+    roam.Answer { html: roam.page("Starter", roam.view { v =>
+        v.el("p") { v =>
+            v.attr("style", "font-size: 48px; line-height: 1.2; margin: 0 0 16px")
+            v.text("${kept.count}")
+        }
+        v.el("button") { v =>
+            v.class("primary")
+            v.on("click", "press")
+            v.text("Add 1")
+        }
+    }) }
 }
 
 @export("part")

@@ -6,9 +6,8 @@
 
 Since 2026-12-28 the work is on Linux, in an Amp Orb. The build and all of `blood test` pass there, on Debian 13 with Chromium.
 
-What the owner asked for, two ideas from [blood-web](https://github.com/anomalyco/blood-web), which we looked at as of `0cad9e7`. We keep our own page plugins, because their state is outside the code and they draw in each other's slots:
+What the owner asked for, an idea from [blood-web](https://github.com/anomalyco/blood-web), which we looked at as of `0cad9e7`. We keep our own page plugins, because their state is outside the code and they draw in each other's slots:
 
-- [ ] **A safe way to write a page plugin,** next to today's: functions for elements that make every text safe by themselves, as `View` in blood-web's `pkg/web`. Today each plugin has to remember `roam.safe`. Plugins that answer HTML go on working, and the starter shows the new way
 - [ ] **Send only what changed:** with that, work out in Blood what is different and send that to the page, in place of HTML that the browser reads and compares. Measure before and after with `blood run measure.main -- page long`
 
 Good to know:
@@ -47,6 +46,9 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] MCP: signing in to a real server. Three real ones were connected to, two at an address and one as a program, and one that asks for a sign-in was only seen to ask. Also a real model that adds one from a plain request
 - [ ] Stop in a chat doesn't tell a plugin, so a long call at an MCP server goes on there
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
+
+- [ ] A real model that writes a page plugin from a plain request, now that the guide shows `roam.view`. The Orb had no key to try it with
+- [ ] The built-in plugins still write HTML as text, all but `plugins/chats/page/defaults.blood`. Move one to `roam.view` when it changes anyway
 
 - [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
 

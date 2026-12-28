@@ -60,40 +60,84 @@ fn levels_of(all: [roam.Provider], model: str) -> Vec<str> {
     []
 }
 
-fn option(value: str, words: str, now: bool) -> str { "<option value=\"${roam.safe(value)}\"${if now { " selected" } else { "" }}>${roam.safe(words)}</option>" }
+fn option(mut v: roam.View, value: str, words: str, now: bool) {
+    v.el("option") { v =>
+        v.attr("value", value)
+        v.has("selected", now)
+        v.text(words)
+    }
+}
+
+/// A row with a choice: its words, its name on the page and what it is called when it changes.
+fn choice(mut v: roam.View, words: str, id: str, name: str, may: bool, options: (mut roam.View) -> ()) {
+    v.el("li") { v =>
+        label(mut v, words, id)
+        v.el("select") { v =>
+            v.attr("id", id)
+            v.on("change", name)
+            v.has("disabled", !may)
+            options(mut v)
+        }
+    }
+}
+
+fn label(mut v: roam.View, words: str, id: str) {
+    v.el("label") { v =>
+        v.class("grow")
+        v.attr("for", id)
+        v.text(words)
+    }
+}
 
 fn form(s: Starts, all: [roam.Provider], computers: [Computer], problem: str) -> str {
-    let off = if s.may { "" } else { " disabled" }
-    let models = ""
-    let known = s.own.model.is_empty()
-    for p in all {
-        models.push("<optgroup label=\"${roam.safe(p.id)}\">")
-        for m in p.models {
-            let full = "${p.id}/${m.id}"
-            if full == s.own.model { known = true }
-            models.push(option(full, m.name, full == s.own.model))
-        }
-        models.push("</optgroup>")
-    }
     // One whose key is gone is still what is set.
-    if !known { models.push(option(s.own.model, s.own.model, true)) }
+    let known = s.own.model.is_empty()
     let above = if s.now.model.is_empty() { "The one used last" } else { s.now.model.clone() }
-    for p in all { for m in p.models { if "${p.id}/${m.id}" == s.now.model { above = m.name.clone() } } }
+    for p in all { for m in p.models {
+        let full = "${p.id}/${m.id}"
+        if full == s.own.model { known = true }
+        if full == s.now.model { above = m.name.clone() }
+    } }
     if s.at != "roam" && !s.now.model.is_empty() { above.push(", from above") }
-    let rows = "<li><label class=\"grow\" for=\"default-model\">Model</label><select id=\"default-model\" on-change=\"model\"$off>${option("", if s.own.model.is_empty() { above } else if s.at == "roam" { "The one used last" } else { "As further up" }, s.own.model.is_empty())}$models</select></li>"
-    if !s.own.model.is_empty() {
-        let levels = ""
-        let has = levels_of(all, s.own.model)
-        if !has.contains(s.own.level) { has.push(s.own.level.clone()) }
-        for l in has { levels.push(option(l, l, l == s.own.level)) }
-        rows.push("<li><label class=\"grow\" for=\"default-level\">Thinking</label><select id=\"default-level\" on-change=\"level\"$off>$levels</select></li>")
-    }
     let hint = if s.now.cwd.is_empty() { "Your home folder" } else { "${s.now.cwd}${if s.on_name.is_empty() { "" } else { " at ${s.on_name}" }}" }
-    rows.push("<li><label class=\"grow\" for=\"default-folder\">Folder</label><input id=\"default-folder\" on-change=\"folder\" value=\"${roam.safe(s.own.cwd)}\" placeholder=\"${roam.safe(hint)}\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\"$off></li>")
-    if !computers.is_empty() && !s.own.cwd.is_empty() {
-        let far = option("", "This computer", s.own.on.is_empty())
-        for c in computers { far.push(option(c.id, c.name, c.id == s.own.on)) }
-        rows.push("<li><label class=\"grow\" for=\"default-computer\">Computer</label><select id=\"default-computer\" on-change=\"computer\"$off>$far</select></li>")
+    roam.view { v =>
+        v.el("ul") { v =>
+            v.class("rows")
+            choice(mut v, "Model", "default-model", "model", s.may) { v =>
+                option(mut v, "", if s.own.model.is_empty() { above } else if s.at == "roam" { "The one used last" } else { "As further up" }, s.own.model.is_empty())
+                for p in all { v.el("optgroup") { v =>
+                    v.attr("label", p.id)
+                    for m in p.models { option(mut v, "${p.id}/${m.id}", m.name, "${p.id}/${m.id}" == s.own.model) }
+                } }
+                if !known { option(mut v, s.own.model, s.own.model, true) }
+            }
+            if !s.own.model.is_empty() { choice(mut v, "Thinking", "default-level", "level", s.may) { v =>
+                let has = levels_of(all, s.own.model)
+                if !has.contains(s.own.level) { has.push(s.own.level.clone()) }
+                for l in has { option(mut v, l, l, l == s.own.level) }
+            } }
+            v.el("li") { v =>
+                label(mut v, "Folder", "default-folder")
+                v.el("input") { v =>
+                    v.attr("id", "default-folder")
+                    v.on("change", "folder")
+                    v.attr("value", s.own.cwd)
+                    v.attr("placeholder", hint)
+                    v.attr("autocapitalize", "none")
+                    v.attr("autocomplete", "off")
+                    v.attr("spellcheck", "false")
+                    v.has("disabled", !s.may)
+                }
+            }
+            if !computers.is_empty() && !s.own.cwd.is_empty() { choice(mut v, "Computer", "default-computer", "computer", s.may) { v =>
+                option(mut v, "", "This computer", s.own.on.is_empty())
+                for c in computers { option(mut v, c.id, c.name, c.id == s.own.on) }
+            } }
+        }
+        if !problem.is_empty() { v.el("p") { v =>
+            v.class("error group")
+            v.attr("role", "alert")
+            v.text(problem)
+        } }
     }
-    "<ul class=\"rows\">$rows</ul>${if problem.is_empty() { "" } else { "<p class=\"error group\" role=\"alert\">${roam.safe(problem)}</p>" }}"
 }

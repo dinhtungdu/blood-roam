@@ -101,9 +101,19 @@ fn answer(a: roam.Asked) -> roam.Answer {
     // Both get the item from their slot. Say what happened before drawing: it is asked with the same `a.part`.
     let item = roam.from<roam.Item>(a.given) ?? return roam.Answer {}
     if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "roam/copy", args: roam.json(Copy { text: item.text.clone() }) }] } }
-    roam.Answer { html: if a.part == "copy" { "<div class=\"item\"><button on-click=\"copy\">Copy</button></div>" } else {
-        "<div class=\"item user\" style=\"background: var(--semantic-color-background-fill-secondary-negative)\">${roam.safe(item.text)}</div>"
-    } }
+    roam.Answer { html: roam.view { v => v.el("div") { v =>
+        if a.part == "copy" {
+            v.class("item")
+            v.el("button") { v =>
+                v.on("click", "copy")
+                v.text("Copy")
+            }
+        } else {
+            v.class("item user")
+            v.attr("style", "background: var(--semantic-color-background-fill-secondary-negative)")
+            v.text(item.text)
+        }
+    } } }
 }
 
 @export("part")
@@ -116,7 +126,18 @@ A part that is not on the page may only be waiting for its place, such as a view
 The code keeps nothing between two questions. What must stay goes in the state, which outlives new versions of the code and
 a reload of the page. Read it with `roam.from<T>(a.state) ?? T {}`, so an older shape can't break it. Never keep a password in it.
 
-Always put text through `roam.safe` before it goes in HTML, or through `roam.markdown`, which makes it safe too. A link in Markdown can also go to a place in Roam: `[costs](#-/costs)`.
+Write HTML with `roam.view { v => ... }`, which makes every text safe by itself, also in an attribute:
+
+| In a `roam.view` | It writes |
+| --- | --- |
+| `v.el("li") { v => ... }` | an element, with what is written in the braces inside it. Conditions, loops and functions of your own that take `mut v: roam.View` go in there too. Call those with `row(mut v, item)` |
+| `v.say("small", text)` | an element that holds only a text |
+| `v.text(text)` | a text |
+| `v.class("name")`, `v.attr("href", to)`, `v.has("disabled", !may)` | an attribute of the element they stand in. `has` writes it only when it is true |
+| `v.on("click", "add")` | `on-click="add"`, and so for every name in the table below that begins with `on-` |
+| `v.html(...)` | HTML as it is, for what `roam.icon`, `roam.creature`, `roam.slot` and `roam.markdown` give. Never for a text that someone wrote |
+
+HTML can also be a text of your own, as most built-in plugins still have it. Then every text goes through `roam.safe` first. `roam.markdown` makes a text safe too. A link in Markdown can also go to a place in Roam: `[costs](#-/costs)`.
 Scripts and `onclick` don't run on the page. Use these attributes instead:
 
 | Attribute | Meaning |

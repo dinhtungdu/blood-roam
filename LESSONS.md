@@ -126,6 +126,7 @@ Use what works on both, and don't ask which system it is.
 ## Why it is built like this
 
 - **Page plugins are WebAssembly that returns HTML.** The browser keeps selecting, copying, mixed text and the keyboard working. The code can't reach files or the network, and a crash stays in one part.
+- **`roam.view` writes text, not a tree.** It is a safer way to write the same HTML, so a part can mix both, and moving a plugin over changes nothing on the page. For the settings of new chats it came to the same bytes, with 5 kB more code, and took 1.3 ms instead of 1.1 for 15 kB of HTML.
 - **Page plugins keep no state.** `core.js` holds it and gives it to the new version, so a swap loses nothing. It changes only what differs in the page, so focus, scroll and typed text stay.
 - **Server sides are programs with a socket each.** Loading new code into the running server worked too, but one crash took the server down.
 - **A new version starts, then the old one ends.** The old one stops taking calls and finishes its own first, so the two never work side by side. If the new one crashes in its first seconds, the version before it comes back.
