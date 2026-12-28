@@ -49,6 +49,25 @@ test "an agent that was cut off goes on, and does nothing twice that could do ha
     }
 }
 
+test "a tool that a plugin must be asked about doesn't run while that plugin is down" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        for dir in ["/home/bin/side", "/data/run"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("/work/a.txt", "hello")?
+        std.sys.write_text("/home/bin/side/guard", "")?
+        std.sys.write_text("/home/bin/side/guard.about", std.json.encode(roam.About { hooks: ["before_tool"], must_ask: ["write"] }))?
+        std.sys.write_text("/data/run/guard.failed", "it fell over")?
+        // What it doesn't name still runs, so the agent can repair it.
+        say(c, kit.steps([kit.run("write", r#"{"path":"b.txt","content":"x"}"#), kit.run("read", r#"{"path":"a.txt"}"#)]))
+        assert c.results()[0].starts_with("write did not run, because the plugin guard has to be asked first") && c.results()[1] == "hello" && !std.sys.Fs.exists("/work/b.txt")?
+        // One that is turned off asks for nothing.
+        std.sys.Fs.make_dir_all("/data/off")?
+        std.sys.write_text("/data/off/guard", "")?
+        say(c, kit.run("write", r#"{"path":"b.txt","content":"x"}"#))
+        assert std.sys.Fs.read_text("/work/b.txt")? == "x"
+    }
+}
+
 test "a second agent finds nothing left to do" {
     provide { Pretend, kit.Model } {
         let c = new_chat()?

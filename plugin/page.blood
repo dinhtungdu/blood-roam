@@ -217,6 +217,16 @@ pub fn additions(root: str, home: str) -> Vec<(str, roam.About)> needs { std.sys
     out
 }
 
+/// The tools that may not run before a plugin was asked, by the plugin's name, also while it is down. One that is turned off asks for nothing.
+pub fn guards(root: str, home: str) -> Vec<(str, Vec<str>)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(str, Vec<str>)> = []
+    for w in wanted(root, home)? {
+        let about = std.json.decode<roam.About>(std.sys.Fs.read_text("${w.program.replace(".server", "")}.about") ?? "") ?? continue
+        if !about.must_ask.is_empty() { out.push((w.name.clone(), about.must_ask.clone())) }
+    }
+    out
+}
+
 test "a plugin that crashed adds nothing until it listens again" {
     provide { std.sys.MemFs } {
         for dir in ["/r/run", "/h/bin/side"] { std.sys.Fs.make_dir_all(dir)? }

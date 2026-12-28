@@ -16,7 +16,7 @@ fn about() -> roam.About {
         roam.Method { name: "now", takes: roam.shape<str>(), people: "viewer" }
         roam.Method { name: "ended", people: "viewer" }
     ]
-    roam.About { methods, hooks: ["before_tool"], hears: ["roam@1/settled"] }
+    roam.About { methods, hooks: ["before_tool"], must_ask: ["bash"], hears: ["roam@1/settled"] }
 }
 
 fn open_asked() -> std.sync.Mutex<Asked> { std.sync.Mutex.new(Asked {}) }

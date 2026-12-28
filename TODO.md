@@ -28,7 +28,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The test "a command that is ended here ends there, with all it started" failed once in a whole run on a busy Mac, and passed 6 of 6 alone. If it comes back, look whether a command can outlive its end on another computer
-- [ ] **A hook that guards is gone while its plugin is down.** A plugin that crashed adds nothing until it is up again, so an agent whose turn begins in that second runs a careful command without the yes that `before_tool` asks for. For the owner to decide: refuse tools meanwhile, which also stops the agent from repairing that plugin, or let a hook say that it must be asked
+- [ ] The test "a role reaches the plugins too, in its place and nowhere else" failed once in five whole runs on Linux, where a participant is refused at first, and passed 6 of 6 alone
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
@@ -80,6 +80,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 - Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
 - A plugin keeps working when another plugin or the core changes. So contracts have versions as in Pi: an older reader is served through a mapping that the provider keeps, or refused with a clear reason, never broken without a word.
 - macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. All of `test/` passes on both, so look at the other one too when something depends on the system.
+- A plugin that is down leaves its hooks out, so the agent can repair it. Only the tools that it names in `must_ask` are refused meanwhile.
 - Not wanted: plugins from npm, Radius, and sign-ins that use another program's app ID.
 - Left out until someone wants them: Mac and Windows apps, and other languages.
 - Sharing and other computers follow Pi Roam's design.

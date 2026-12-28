@@ -51,7 +51,7 @@ with a part that `replaces` it. Use `edit` when most of a built-in plugin must c
 | helpers that work next to you | nothing: use your `subagents` tools |
 | an app that has an agent do something | a conversation started by the server side |
 | you to know something, or to work in some way, in every chat | nothing: write it down as instructions, as your own instructions say. A guide for one kind of task is a skill: a folder with a `SKILL.md` in `~/.agents/skills` |
-| you to always or never do something, whatever you are told | a hook on the server side |
+| you to always or never do something, whatever you are told | a hook on the server side, with `must_ask` when nothing may get past it |
 | something to happen to what they write before you read it, such as a short name that stands for more | the hook `message`, with a list of the names in `composer.menu` |
 | something of yours to be named with `@` in a message | an entry in the place `mentions@1/types`, as described under "Names in a message" |
 | another way of storing sessions, calling models or starting you | a change to the core, with `roam edit` |
@@ -576,6 +576,7 @@ A session can work on another computer, which Roam reaches over SSH. `s.on` has 
 - `prompt`: words for the agent's instructions, always the same. They are in every request, so what is only about the tools belongs in `how`.
 - `hooks`: what the agent asks this plugin while it works. `"prompt"` is asked before every answer, for words that change, such as the open tasks. `"before_tool"` and `"after_tool"` get a
   `roam.ToolCall`, with the tool's full name, and answer a `roam.Hooked`: refuse the call, change what it gets, or change what the agent reads. Answer `{}` to leave it as it is.
+  While the plugin is down its hooks are left out, so a broken one can't stop you from repairing it. When a tool must never run without `"before_tool"`, name it in `must_ask`, as in `must_ask: ["bash"]`: it is refused then. Name only those, because what you need for the repair has to stay.
   `"message"` gets a `roam.Message` once for each message of a person, and answers in `text` what you read instead. The chat still shows what they wrote, and under it what you read. `plugins/prompt/server` uses it for saved prompts and skills.
   `mentions` is what the message names and `files` has the paths of the attached ones. What you should read after the message goes in `pieces`, each a text or a picture in the session's folder of pictures. `plugins/mentions/server` does that.
   `"before_shorten"` gets a `roam.ToShorten` when a conversation gets too long for the model: answer a summary of your own as `text`, refuse, or `{}` for the usual one. `focus` has what a person wants kept in it, when they asked for it.
@@ -698,7 +699,7 @@ With `steps: true` there is also what each request to the model had and cost, as
 
 People can switch each tool off in a place, or all tools of a plugin, and then no agent there has it. It says so when one calls it all the same.
 
-New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing.
+New tools and hooks are there from the agent's next step on. A plugin that isn't running adds nothing, but the tools in its `must_ask` are refused then.
 
 ### Asking another plugin
 

@@ -9,8 +9,8 @@ struct Tool { name: str, words: str, takes: str, answers: std.json.Value = std.j
 /// What it is switched and given by besides its own name: its group, or its plugin.
 fn Tool.set(t: Tool) -> str { if t.group.is_empty() { t.plugin.clone() } else { t.group.clone() } }
 
-/// `groups` are the namespaces of the plugins' tools in scripts.
-struct Added { tools: Vec<Tool>, groups: Vec<codemode.Group> = [], prompt: str, message: Vec<str>, before: Vec<str>, after: Vec<str>, shorten: Vec<str> }
+/// `groups` are the namespaces of the plugins' tools in scripts. `guards` are the plugins that must be asked before some tools, with those, also when they are down.
+struct Added { tools: Vec<Tool>, groups: Vec<codemode.Group> = [], prompt: str, message: Vec<str>, before: Vec<str>, guards: Vec<(str, Vec<str>)> = [], after: Vec<str>, shorten: Vec<str> }
 
 fn Added.find(a: Added, name: str) -> Option<Tool> {
     for t in a.tools { if t.name == name { return .Some(t.clone()) } }
@@ -27,6 +27,13 @@ fn Added.offered(a: Added) -> Vec<ai.Tool> {
 /// The agents of a session as the ones who ask. All its conversations have the same role.
 priv fn myself(s: Settings) -> roam.Who { roam.Who { kind: "agent", id: s.session() } }
 
+/// The plugins that are asked before a tool runs. One that must be is asked also when it is down, which says no.
+fn Added.before_tool(a: Added, tool: str) -> Vec<str> {
+    let out = a.before.clone()
+    for g in a.guards { if g.1.contains(tool) && !out.contains(g.0) { out.push(g.0.clone()) } }
+    out
+}
+
 /// Asks a plugin something. It also gets the folder the agent works in and the session's id.
 priv fn ask_plugin(s: Settings, name: str, method: str, input: str, o: Open) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { ToolFailed } { ask_plugin_for(s, name, method, input, o, 600)? }
 
@@ -40,7 +47,7 @@ priv fn ask_plugin_for(s: Settings, name: str, method: str, input: str, o: Open,
 /// The tools the agent has, Roam's own first. A plugin's are called PLUGIN__METHOD. Those that are switched off in its place aren't there, and a conversation that was given only some has no others.
 /// Without `words` nobody is asked for the instructions.
 priv fn from_plugins(s: Settings, words: bool) -> Added needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError } {
-    let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], after: [], shorten: [] }
+    let out = Added { tools: tools(!s.on.is_empty()), prompt: "", message: [], before: [], guards: plugin.guards(ai.data_dir(), s.home)?, after: [], shorten: [] }
     // Without Roam's server no plugin can answer either, and then the agent has only its own tools.
     let places = host.places_of("${ai.data_dir()}/run", s.session()) ?? []
     let main = s.conversation() == host.conversation_id(s.session())
@@ -171,8 +178,10 @@ priv fn run_call(s: Settings, added: Added, o: Open) -> Event needs { std.os.Lib
     let input = if let_through { kept.input.clone() } else { "" }
     let now = roam.ToolCall { tool: c.name.clone(), input: std.json.Value.parse(if input.is_empty() { c.input.clone() } else { input.clone() }) ?? std.json.Value.Null }
     let out = try {
-        if !let_through { for name in added.before {
-            let said = ask_hook(s, name, "before_tool", now, if name == kept.gate { o } else { new })?
+        if !let_through { for name in added.before_tool(c.name) {
+            let said = ask_hook(s, name, "before_tool", now, if name == kept.gate { o } else { new }) catch {
+                ToolFailed { message } => fail ToolFailed { message: "${c.name} did not run, because the plugin $name has to be asked first and gave no answer: $message" }
+            }
             if !said.refuse.is_empty() { fail ToolFailed { message: said.refuse.clone() } }
             if said.wait is .Some(w) {
                 let out = waiting(w)

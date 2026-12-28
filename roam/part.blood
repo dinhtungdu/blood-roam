@@ -206,6 +206,7 @@ pub struct ToolAnswer { pub text: str = "", pub data: std.json.Value = std.json.
 
 /// What a plugin's server side has and adds: its methods, of which some are the agent's tools, words for the agent's instructions, and hooks.
 /// `hooks` names what the agent asks this plugin while it works: "prompt", "message", "before_tool", "after_tool" and "before_shorten".
+/// `must_ask` names tools, as "bash", that may not run without its "before_tool". While the plugin is down they are refused. Without it a tool runs then as if the plugin weren't there.
 /// With "tools" and "tool" it has tools that come and go while it runs, see `ToolGroup`.
 /// `tools` says in one line what its tools are for, which each of the agent's requests has. Without it the line has their names. `how` is what to know before using
 /// them, which the agent reads when it looks them up.
@@ -215,7 +216,7 @@ pub struct ToolAnswer { pub text: str = "", pub data: std.json.Value = std.json.
 /// `version` is the one of its contract, once other plugins use it, and `oldest` the oldest one it still answers. See `roam/contract.blood`.
 /// `roam` is the version of these libraries it was built with, which `host.run` writes in.
 @derive(std.Json, Shape)
-pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", @std.Json(omit_empty: true) pub tools: str = "", @std.Json(omit_empty: true) pub how: str = "", pub hooks: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [], pub kinds: Vec<Kind> = [], pub steps: Vec<str> = [] }
+pub struct About { pub version: u64 = 0, pub oldest: u64 = 1, pub roam: u64 = 0, pub events: Vec<Value> = [], pub offers: Vec<Value> = [], pub methods: Vec<Method> = [], pub prompt: str = "", @std.Json(omit_empty: true) pub tools: str = "", @std.Json(omit_empty: true) pub how: str = "", pub hooks: Vec<str> = [], @std.Json(omit_empty: true) pub must_ask: Vec<str> = [], pub follows: Vec<str> = [], pub hears: Vec<str> = [], pub jobs: Vec<Job> = [], pub adds: Vec<Add> = [], pub kinds: Vec<Kind> = [], pub steps: Vec<str> = [] }
 
 /// Tools that a plugin finds only while it runs, such as those of a server it speaks with. The hook "tools" answers a list of these for the place that it is asked from.
 /// Each group is a namespace of its own in scripts, and has a switch of its own: the group "docs" of the plugin mcp is `mcp__docs`, and its tool "search" `mcp__docs__search`.

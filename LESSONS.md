@@ -191,6 +191,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - `ai.Wire` is how a chat's request gets to its provider. `ai.Wire.Curl` is the real one, and `kit.Model` answers in its place.
 - The pretend clock stands still. `std.sys.Clock.TestControl.advance` moves it, and so does whatever sleeps, so an agent's tries and waits take no time.
 - **Blood runs each test in a program of its own, and eight at a time.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that.
+- While you break the code by hand, nothing else may test or build in the same folder. A whole run beside it failed for that reason alone.
 - **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.
 - Wait with `kit.soon { => ... }` for what should happen, and never sleep for it. It gives up after 20 seconds, and Blood ends a test after 30. A slower one gets `@timeout(secs: 120)`, and waits with `kit.within`.
 - To show that several things run at the same time, let each make a file and wait for the files of the others. That needs no clock, and a slow computer changes nothing.

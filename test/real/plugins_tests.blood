@@ -136,6 +136,10 @@ test "a tool waits for a person's yes or answer, also while its plugin crashes" 
         let _ = owner.say(c.id, kit.bash("echo careful"))
         assert kit.soon { => c.log().contains("\"text\":\"for a yes\"") } && kit.soon { => owner.get("/api/sessions").pick("0.state") == "needs-you" }
         kill(r, "helper")
+        // A command that comes while it is down is refused, or asked about once it is up again.
+        let d = r.new_chat()
+        let _ = owner.say(d.id, kit.bash("echo careful"))
+        assert kit.soon { => d.ends(1) == "waiting" || d.result().contains("the plugin helper has to be asked first") }
         assert kit.soon { => owner.ask("roam", "helper/now", kit.quoted(c.id)).text.contains("\"how\"") } && c.ends(1) == "waiting"
         let _ = owner.post("/api/sessions/${c.id}/stop", "{}")
         for yes in ["true", "false"] {
