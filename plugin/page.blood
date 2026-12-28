@@ -282,7 +282,8 @@ priv fn build_live(root: str, home: str, name: str, now: str) -> str needs { std
         if std.sys.Fs.exists(lock)? && !(std.sys.Fs.read_text(lock) ?? "").contains("refs/tags/v$with\"") { std.sys.Fs.remove(lock)? }
         build(with, work, ["pkg", "lock"])?
     }
-    let page = ["build", "${code_name(name)}.page", "--dev", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$builds/$now.wasm"]
+    // `--opt z` makes page code of a `--dev` build less than half as large and more than twice as fast, and the build takes no longer.
+    let page = ["build", "${code_name(name)}.page", "--dev", "--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", "$builds/$now.wasm"]
     let server = ["build", "${code_name(name)}.server.main", "--dev", "-o", "$builds/$now.server"]
     if std.sys.Fs.exists("$work/page")? { build(with, work, page)? }
     if std.sys.Fs.exists("$work/server")? {

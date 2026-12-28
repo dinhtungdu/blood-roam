@@ -125,7 +125,8 @@ fn make(mut w: Work, name: str, entry: str, more: [str], to: str) -> bool needs 
     true
 }
 
-const PAGE: [str; 4] = ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
+/// Page code is built to be small. A third less has to come over the line, and drawing takes a third longer, which is some milliseconds. LESSONS.md has the numbers.
+const PAGE: [str; 6] = ["--opt", "z", "--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
 
 /// Removes what belongs to a plugin that is gone from the source. That comes last, so a running Roam never misses the others.
 fn tidy(dir: str, part: str) needs { std.sys.Fs } fails { std.sys.IoError } {
