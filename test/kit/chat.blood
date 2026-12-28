@@ -1,0 +1,95 @@
+/// A chat as a test looks at it: what it says of itself in its files, whether its agent is a program or runs inside the test.
+namespace kit
+
+/// An event of a log, as far as tests look at it. `line` is all of it.
+@derive(std.Json)
+pub struct Event { pub kind: str, pub text: str = "", pub tool: str = "", pub call_id: str = "", pub of: str = "", pub key: str = "", pub entry: str = "", pub model: str = "", pub failed: bool = false, pub images: Vec<str> = [], pub line: str = "" }
+
+/// `data` is Roam's folder, and `id` a session or, as "5.2", one conversation of it.
+pub struct Chat { pub data: str, pub id: str }
+
+/// The folder of the conversation.
+pub fn Chat.dir(c: Chat) -> str {
+    let parts = c.id.split(".")
+    "${c.data}/sessions/${parts[0]}/${parts.get_cloned(1) ?? "1"}"
+}
+
+/// Makes the folder of a chat that no server knows, for an agent inside the test.
+pub fn chat_in(data: str) -> Chat needs { std.sys.Fs } fails { Broke } {
+    let c = Chat { data: data.clone(), id: "1" }
+    try {
+        std.sys.Fs.make_dir_all(c.dir())?
+        std.sys.Fs.make_dir_all("$data/run")?
+        // So that the agent doesn't wait for a server.
+        std.sys.write_text("$data/run/roam.failed", "there is no server here")?
+        std.sys.write_text("$data/models.json", models(0))?
+    } catch { std.sys.IoError { kind, path } => fail broke("$kind: $path") }
+    c
+}
+
+/// Writes a line into the log, as the server does it for a message or a choice.
+pub fn Chat.write(c: Chat, json: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open("${c.dir()}/log.jsonl", .Append) ?? return
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$json\n")) ?? ()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Says something to an agent that no server starts.
+pub fn Chat.say(c: Chat, text: str) needs { std.sys.Fs } { c.write("{\"kind\":\"user\",\"text\":${quoted(text)}}") }
+
+pub fn Chat.log(c: Chat) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${c.dir()}/log.jsonl") ?? "" }
+
+/// The events that say something, without the pieces of a reply, what a command prints, and what is only noted.
+pub fn Chat.events(c: Chat) -> Vec<Event> needs { std.sys.Fs } {
+    let out: Vec<Event> = []
+    for line in c.log().lines() {
+        let e = std.json.decode<Event>(line) ?? continue
+        if ["delta", "thinking", "call", "output", "asking", "prompt"].to_vec().contains(e.kind) { continue }
+        e.line = line.clone()
+        out.push(e)
+    }
+    out
+}
+
+/// The kinds of the last events: `chat.ends(2) == "assistant done"`.
+pub fn Chat.ends(c: Chat, n: u64) -> str needs { std.sys.Fs } {
+    let all = c.events()
+    let out: Vec<str> = []
+    for i in (if all.len() > n { all.len() - n } else { 0 })..all.len() { out.push(all[i].kind.clone()) }
+    std.text.join(out, " ")
+}
+
+/// How many events of a kind there are.
+pub fn Chat.count(c: Chat, kind: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for line in c.log().lines() { if pick(line, "kind") == kind { n += 1 } }
+    n
+}
+
+/// What the agent said last, in words.
+pub fn Chat.answer(c: Chat) -> str needs { std.sys.Fs } {
+    let out = ""
+    for e in c.events() { if e.kind == "assistant" { out = "" ; for i in 0..20 { out.push(pick(e.line, "blocks.$i.text")) } } }
+    out.trim().clone()
+}
+
+/// What came of the model's calls, the newest last. Those that a script made are not there.
+pub fn Chat.results(c: Chat) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in c.events() { if e.kind == "result" && e.of.is_empty() { out.push(e.text.clone()) } }
+    out
+}
+
+pub fn Chat.result(c: Chat) -> str needs { std.sys.Fs } {
+    let all = c.results()
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+
+/// What the model was asked last, as JSON.
+pub fn Chat.request(c: Chat) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${c.dir()}/request.json") ?? "" }
+
+/// Whether its agent has nothing left to do and waits for nothing.
+pub fn Chat.rests(c: Chat) -> bool needs { std.sys.Fs } { !(std.sys.Fs.exists("${c.dir()}/working") ?? true) }
+
+/// Waits until the agent is done, and answers whether it is.
+pub fn Chat.is_done(c: Chat) -> bool needs { std.sys.Clock, std.sys.Fs } { soon({ => c.rests() }) }

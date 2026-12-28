@@ -1,0 +1,16 @@
+namespace kit
+
+@tag("real")
+test "a real Roam starts, answers and ends" {
+    provide { Real } {
+        let r = start()?
+        defer r.end()
+        let owner = r.owner()?
+        assert owner.get("/api/sessions").text == "[]" && Person { port: r.port }.get("/api/sessions").status == 401
+        let c = r.new_chat()
+        r.say(c, bash("echo from-tool"))?
+        assert c.result() == "from-tool\n" && c.ends(1) == "done"
+        r.restart()?
+        assert r.owner()?.get("/api/sessions").pick("0.id") == c.id
+    }
+}

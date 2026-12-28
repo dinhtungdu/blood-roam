@@ -1,0 +1,198 @@
+/// A stand-in for the Anthropic API and for OpenRouter's image and classifier APIs.
+///
+/// It asks for the tool calls written in the last message after "RUN ", one JSON object per line, then says it is done.
+/// To "HOW MANY" it says how many messages it was given. A line "THEN" starts the calls of its next answer. Like a real model, it can only call the tools it was given then.
+/// A tool that only scripts can call is called by a script that answers what the tool did. After "RUN! " it is called directly.
+/// The first message with BUSY in it gets an "overloaded" error once, and one with TOOLONG is too long until the chat was shortened.
+///
+/// `model_answer` is all of it. `kit.Model` puts it in place of curl for an agent in the test itself, and `kit.start()` has it at an address for real ones.
+namespace kit
+
+/// A request, as far as the stand-in looks at it. `key` is what stands in the header with the key.
+pub struct Question { pub path: str, pub key: str = "", pub body: str }
+
+pub struct Said { pub status: u16 = 200, pub body: str }
+
+/// The key that the stand-in takes, and the one for pictures and classifiers.
+pub const KEY: str = "test-key"
+pub const MEDIA_KEY: str = "media-key"
+
+@derive(std.Json)
+struct Block { @std.Json(rename: "type") pub kind: str = "", pub text: str = "", pub id: str = "", pub tool_use_id: str = "" }
+
+@derive(std.Json)
+struct Message { pub role: str, pub content: Vec<Block> = [] }
+
+@derive(std.Json)
+struct Given { pub name: str }
+
+@derive(std.Json)
+struct Request { pub messages: Vec<Message> = [], pub tools: Vec<Given> = [] }
+
+@derive(std.Json)
+struct Call { pub name: str, pub input: std.json.Value }
+
+fn wrong(status: u16, kind: str, message: str) -> Said { Said { status, body: "{\"type\":\"error\",\"error\":{\"type\":${quoted(kind)},\"message\":${quoted(message)}}}" } }
+
+/// `was_busy` is whether it said "overloaded" already.
+pub fn model_answer(q: Question, mut was_busy: bool) -> Said {
+    if q.path.ends_with("/images") || q.path.ends_with("/systemone") { return media(q) }
+    if q.key != KEY { return wrong(401, "authentication_error", "bad key") }
+    let r = std.json.decode<Request>(q.body) catch { std.json.Bad { .. } => return wrong(400, "invalid_request_error", "that is no request") }
+    if r.messages.is_empty() { return wrong(400, "invalid_request_error", "there is no message") }
+    // The real API wants the results first in the message right after the calls, so this does too.
+    let open: Vec<str> = []
+    for m in r.messages {
+        for i in 0..open.len() { if m.content.get_cloned(i).map({ move b => b.tool_use_id }) != .Some(open[i].clone()) { return wrong(400, "invalid_request_error", "tool call without a result") } }
+        open = []
+        for b in m.content { if b.kind == "tool_use" { open.push(b.id.clone()) } }
+    }
+    if !open.is_empty() { return wrong(400, "invalid_request_error", "tool call without a result") }
+    let whole = std.json.Value.parse(q.body) ?? .Null
+    let all = (whole.get("messages") ?? .Null).encode()
+    let last = ((whole.get("messages") ?? .Null).at(r.messages.len() - 1) ?? .Null).encode()
+    if last.contains("TOOLONG") && !all.contains("<summary>") && !all.contains("<conversation>") { return wrong(400, "invalid_request_error", "prompt is too long: 213462 tokens > 200000 maximum") }
+    let end = r.messages[r.messages.len() - 1].content
+    let text = if end.is_empty() { "" } else { end[end.len() - 1].text.clone() }
+    if text.contains("BUSY") && !was_busy {
+        was_busy = true
+        return wrong(529, "overloaded_error", "Overloaded")
+    }
+    answer_to(r, whole, text)
+}
+
+priv fn answer_to(r: Request, whole: std.json.Value, text: str) -> Said {
+    // How often it answered since that message says which of its steps comes now.
+    let step: u64 = 0
+    let now = ""
+    for i in 0..r.messages.len() {
+        let m = r.messages[r.messages.len() - 1 - i]
+        if m.role == "assistant" { step += 1 }
+        if m.role == "user" && !m.content.is_empty() && m.content[m.content.len() - 1].kind == "text" {
+            now = m.content[m.content.len() - 1].text.split("\nTHEN\n").get_cloned(step) ?? ""
+            break
+        }
+    }
+    let given: Vec<str> = []
+    for t in r.tools { given.push(t.name.clone()) }
+    let calls: Vec<Call> = []
+    let lacks: Vec<str> = []
+    let sums_up = text.starts_with("<conversation>")
+    if !sums_up { for line in now.lines() {
+        let direct = line.starts_with("RUN! ")
+        if !direct && !line.starts_with("RUN ") { continue }
+        let c = std.json.decode<Call>(line[(if direct { 5 } else { 4 })..line.len()]) catch { std.json.Bad { .. } => return wrong(400, "invalid_request_error", "the test wrote a call that can't be read: $line") }
+        if !direct && c.name.contains("__") && !given.contains(c.name) && given.contains("codemode") {
+            c = Call { name: "codemode", input: std.json.Value.parse("{\"code\":${quoted("return await tools.${c.name}(${c.input.encode()})")}}") ?? .Null }
+        }
+        if !direct && step > 0 && !given.contains(c.name) { lacks.push(c.name.clone()) }
+        calls.push(c)
+    } }
+    if !lacks.is_empty() { return wrong(400, "invalid_request_error", "the model was not given ${std.text.join(lacks, ", ")}") }
+    let say = if sums_up { "SUMMARY of ${text.split("[User]").len() - 1} messages, ${text.split("[Earlier summary]").len() - 1} earlier." } else if text.ends_with("HOW MANY") || text.ends_with("HOW MANY\n</handoff>") { "I was given ${r.messages.len()}." } else if !calls.is_empty() { "On it." } else {
+        // The end of what it got last: words, or what came of a call.
+        let blocks = ((whole.get("messages") ?? .Null).at(r.messages.len() - 1) ?? .Null).get("content") ?? .Null
+        let end = blocks.at(blocks.len() - 1) ?? .Null
+        let got = if (try end.get("content")).is_ok() { (end.get("content") ?? .Null).encode() } else { text.clone() }
+        "Done: ${got[got.floor_char_boundary(if got.len() > 200 { got.len() - 200 } else { 0 })..got.len()]}"
+    }
+    Said { body: stream(say, calls, r.messages.len()) }
+}
+
+/// An answer as the API streams it: in small pieces, also of a call's input.
+priv fn stream(say: str, calls: [Call], nth: u64) -> str {
+    let out = ""
+    let send = "event: x\ndata: "
+    out.push("$send{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1000,\"output_tokens\":1}}}\n\n")
+    out.push("$send{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+    for word in say.split(" ") { out.push("$send{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":${quoted("$word ")}}}\n\n") }
+    let i: u64 = 0
+    for c in calls {
+        i += 1
+        out.push("$send{\"type\":\"content_block_start\",\"index\":$i,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t${nth}_$i\",\"name\":${quoted(c.name)},\"input\":{}}}\n\n")
+        let raw = c.input.encode()
+        let at: u64 = 0
+        while at < raw.len() {
+            let to = if at + 7 >= raw.len() { raw.len() } else { raw.floor_char_boundary(at + 7) }
+            out.push("$send{\"type\":\"content_block_delta\",\"index\":$i,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":${quoted(raw[at..to])}}}\n\n")
+            at = to
+        }
+    }
+    out.push("$send{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${if calls.is_empty() { "end_turn" } else { "tool_use" }}\"},\"usage\":{\"output_tokens\":200}}\n\n")
+    out
+}
+
+/// A blue PNG of one pixel, and an SVG with a program in it.
+pub const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SVG: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" width="120" height="120"><script>parent.hacked=1</script><circle cx="4.5" cy="4.5" r="4" fill="#a3222e"/></svg>"##
+
+/// Draws two pictures, or answers yes to every question. What it was asked is in the answer's words or numbers.
+priv fn media(q: Question) -> Said {
+    if q.key != "Bearer $MEDIA_KEY" { return Said { status: 401, body: "{\"error\":{\"message\":\"bad media key\"}}" } }
+    let body = std.json.Value.parse(q.body) ?? .Null
+    if q.path.ends_with("/images") {
+        if pick(q.body, "prompt").contains("forbidden") { return Said { body: "{\"error\":{\"message\":\"that prompt is not allowed\"},\"usage\":{\"cost\":0.01}}" } }
+        let svg = std.enc.base64_str(std.bytes.of_str(SVG), .Standard)
+        return Said { body: "{\"data\":[{\"b64_json\":\"$PNG\",\"media_type\":\"image/png\"},{\"b64_json\":\"$svg\",\"media_type\":\"image/svg+xml\"}],\"usage\":{\"cost\":0.04}}" }
+    }
+    let state = body.get("state") ?? .Null
+    let pictures = if state.is_array() { state.len() - 1 } else { 0 }
+    let out: Vec<str> = []
+    if (body.get("questions") ?? .Null) is .Object { keys, .. } { for i in 0..keys.len() { out.push("${quoted(keys.get(i))}:{\"type\":\"noul\",\"noul\":${0.5 + pictures.to_f64() / 4.0}}") } }
+    Said { body: "{\"answers\":{${std.text.join(out, ",")}},\"usage\":{\"input_tokens\":1000,\"output_tokens\":0}}" }
+}
+
+// ---- In place of curl
+
+/// What an agent tells curl, read as the stand-in needs it.
+priv fn question_in(settings: str) -> Question needs { std.sys.Fs } {
+    let out = Question { path: "", body: "" }
+    for line in settings.lines() {
+        let at = line.find(" = ") ?? continue
+        let value = std.json.decode<str>(line[at + 3..line.len()]) ?? continue
+        match line[0..at].clone() {
+            "url" => out.path = value.clone()
+            "data-binary" => out.body = std.sys.Fs.read_text(after(value, "@")) ?? ""
+            "header" => if value.starts_with("x-api-key: ") { out.key = after(value, "x-api-key: ") } else if value.starts_with("authorization: ") { out.key = after(value, "authorization: ") }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// The stand-in on the agent's wire: no program and no network.
+pub layer Model: ai.Wire needs { std.sys.Fs } {
+    let busy: std.sync.Atomic<bool> = not_busy()
+
+    fn send(settings: str, hear: ([u8]) -> ()) -> str fails { std.sys.IoError } {
+        let was_busy = busy.load(.Acquire)
+        let said = model_answer(question_in(settings), mut was_busy)
+        busy.store(was_busy, .Release)
+        hear(std.bytes.of_str(said.body))
+        hear(std.bytes.of_str("\n:status ${said.status}\n"))
+        ""
+    }
+}
+
+priv fn not_busy() -> std.sync.Atomic<bool> { std.sync.Atomic.new(false) }
+
+/// A wire that leads nowhere.
+pub layer NoModel: ai.Wire { fn send(_settings: str, _hear: ([u8]) -> ()) -> str fails { std.sys.IoError } { "could not reach the model: no route" } }
+
+/// The list of models that belongs to it, as the file that `ROAM_MODELS` names. `port` is where the stand-in listens, if it does.
+pub fn models(port: u16) -> str {
+    let one = "\"baseUrl\":\"http://127.0.0.1:$port\",\"input\":[\"text\",\"image\"]"
+    let chat = "\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"reasoning\":false,\"cost\":{\"input\":1,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0},$one"
+    "{\"anthropic\":[{\"id\":\"test\",\"name\":\"Test\",\"contextWindow\":200000,\"maxTokens\":16000,$chat},{\"id\":\"small\",\"name\":\"Small\",\"contextWindow\":40000,\"maxTokens\":4000,$chat}],\"openrouter\":[{\"id\":\"lab/painter\",\"name\":\"Painter\",\"type\":\"image\",\"api\":\"openrouter-images\",\"output\":[\"image\"],\"cost\":{\"imageOutput\":30},\"provider\":\"openrouter\",$one},{\"id\":\"lab/judge\",\"name\":\"Judge\",\"type\":\"classifier\",\"api\":\"typesafe-system-one\",\"cost\":{\"input\":1},\"provider\":\"openrouter\",$one}]}"
+}
+
+test "the stand-in calls what it is told to, one step after the other" {
+    let busy = false
+    let ask = "{\"tools\":[{\"name\":\"bash\"},{\"name\":\"codemode\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${quoted(steps([bash("ls"), run("things__list", "{}")]))}}]}"
+    let first = model_answer(Question { path: "/v1/messages", key: KEY.clone(), body: "$ask]}" }, mut busy)
+    assert first.status == 200 && first.body.contains("\"name\":\"bash\"") && !first.body.contains("codemode")
+    let called = "$ask,{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1_1\",\"name\":\"bash\",\"input\":{}}]}"
+    assert model_answer(Question { path: "/", key: KEY.clone(), body: "$called]}" }, mut busy).body.contains("without a result")
+    let second = model_answer(Question { path: "/", key: KEY.clone(), body: "$called,{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1_1\",\"content\":[]}]}]}" }, mut busy)
+    assert second.body.contains("\"name\":\"codemode\"") && model_answer(Question { path: "/", body: "{}" }, mut busy).status == 401
+}

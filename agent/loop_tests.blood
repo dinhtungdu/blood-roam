@@ -1,0 +1,27 @@
+/// The agent's whole loop with the stand-in model, inside the test: files in memory and a clock that jumps, so that nothing waits.
+namespace agent
+
+/// What an agent needs of the system, all of it pretend but for what only a socket's name is looked up with.
+bundle Pretend = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.os.Libc }
+
+/// A chat whose agent works in `/work`.
+priv fn chat() -> kit.Chat needs { std.sys.Fs, std.sys.Env.TestControl } fails { kit.Broke, std.sys.IoError } {
+    std.sys.Env.TestControl.set("ROAM_DATA", "/data")
+    std.sys.Env.TestControl.set("ROAM_MODELS", "/data/models.json")
+    std.sys.Env.TestControl.set("ROAM_MODEL", "anthropic/test")
+    std.sys.Env.TestControl.set("ANTHROPIC_API_KEY", kit.KEY)
+    std.sys.Fs.make_dir_all("/work")?
+    kit.chat_in("/data")?
+}
+
+test "a reply's calls run one step after the other, and what it costs is kept" {
+    provide { Pretend, kit.Model } {
+        let c = chat()?
+        c.say(kit.steps(["Make a file\n${kit.run("write", r#"{"path":"a.txt","content":"héllo \"x\"\n"}"#)}", kit.run("read", r#"{"path":"a.txt"}"#)]))
+        assert attend(c.dir(), "/work", "/home") == 0
+        assert std.sys.Fs.read_text("/work/a.txt")? == "héllo \"x\"\n" && c.result() == "héllo \"x\"\n"
+        assert c.ends(6) == "user assistant result assistant result assistant" || c.ends(1) == "done"
+        // 1000 tokens at $$1 a million and 200 at $$5.
+        assert kit.pick(c.events()[1].line, "usage.cost") == "0.002" && c.rests()
+    }
+}

@@ -164,6 +164,26 @@ Use what works on both, and don't ask which system it is.
 
 ## Testing
 
+Start with the cheapest test that can show a rule. Most show in milliseconds.
+
+| What it is about | How |
+| --- | --- |
+| One function | A `test` next to it |
+| The server's answers, roles, chats, what an agent does | `test/inside`: `provide { inside.Roam } { let owner = inside.open()? ... }`. The server's own handler, its agents and the stand-in model run in the test, with files and people in memory |
+| The agent's loop alone | `agent/loop_tests.blood`: `attend` with `kit.Model` as the wire |
+| A plugin's server side | `inside.be_plugin("NAME", about())` makes the test that plugin's program, and Roam answers it. Then ask its layer |
+| A crash, a restart, Stop, a build, plugins that ask each other | `let r = kit.start()?` and `defer r.end()`, with `@tag("real")`. It runs `bin/`, so build first |
+
+- `kit` and `inside` go in the `test_deps` of a package, with `allow_ffi: true`. The package needs their caps itself, so what it lacks goes in `test_caps`.
+- `ai.Wire` is how a chat's request gets to its provider. `ai.Wire.Curl` is the real one, and `kit.Model` answers in its place.
+- The pretend clock stands still. `std.sys.Clock.TestControl.advance` moves it, and so does whatever sleeps, so an agent's tries and waits take no time.
+- **Blood runs each test in a program of its own, and eight at a time.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that.
+- **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.
+- Wait with `kit.soon { => ... }` for what should happen, and never sleep for it.
+- `Process.Test` can't start a program that is read from, so `bash` needs the real `std.sys.Host`. Two calls in one reply run as programs too, so inside a test put them in two `kit.steps`.
+- A layer may only need shareable services when its own service is shareable. `std.sys.Env` isn't. Give such a layer the environment as an `EnvMap`.
+- A bundle takes no layers with arguments. Wrap one in a layer without.
+
 - `python3 tools/measure.py` says how light and how fast the build in `bin/` is. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.

@@ -1,0 +1,251 @@
+/// The built server, as people run it, with the stand-in model. It needs `bin/`.
+namespace kit
+
+/// What the standard library lacks of the system.
+pub shareable extern service System {
+    fn fork() -> i32 = "fork";
+    fn getppid() -> i32 = "getppid";
+    fn exit_now(code: i32) = "_exit";
+    fn getsid(pid: i32) -> i32 = "getsid";
+    fn chdir(dir: std.ffi.CStr) -> i32 = "chdir";
+}
+
+/// Makes a folder the one that this program works in, as `.`.
+pub fn work_in(dir: str) -> bool needs { System } { provide { std.mem.Arena } { System.chdir(std.ffi.CStr.from_str(dir) ?? return false) == 0 } }
+
+/// `dir` is a folder of this test alone, with Roam's own in `data`. `server` and `model` are what runs.
+pub linear struct Roam { pub dir: str, pub data: str, pub home: str, pub token: str, pub port: u16, pub url: str, pub model: u16, pub env: Vec<str>, server: std.sys.IoChild, stand_in: i32 }
+
+/// The folder of the source, where `bin` is.
+pub fn home() -> str needs { std.sys.Fs } fails { Broke } {
+    let at = std.path.resolve(".") catch { e => fail trouble(e) }
+    while at.len() > 1 {
+        if std.sys.Fs.exists("$at/workspace.blood") ?? false { return at }
+        at = std.path.parent(at) ?? ""
+    }
+    fail broke("this isn't in Roam's source")
+}
+
+/// Folders of tests that fell over begin like this, with the number of the test's program after it.
+const PREFIX: str = "roam-test-"
+
+/// A new folder for this test. Those that a failed test left go now, with all that still ran in them.
+pub fn folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, System } fails { Broke } {
+    try {
+        // Without links, as programs see themselves. A socket's whole path has to be short.
+        let base = std.path.resolve("/tmp")?
+        for d in std.sys.Fs.list(base)? {
+            if !d.name.starts_with(PREFIX) { continue }
+            let pid = std.num.parse_u64(after(d.name, PREFIX).split("-").get_cloned(0) ?? "") ?? continue
+            if (try std.sys.Process.kill(pid, 0)).is_err() { sweep("$base/${d.name}") }
+        }
+        let n = std.enc.hex_str(std.sys.Random.bytes(3)?)
+        let dir = "$base/$PREFIX${std.sys.Process.pid()}-$n"
+        std.sys.Fs.make_dir_all(dir)?
+        dir
+    } catch { std.sys.IoError { kind, path } => fail broke("$kind: $path"), std.os.Errno { .. } => fail broke("there are no random numbers") }
+}
+
+/// Ends what still runs for a folder, and removes it.
+pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
+    // Agents and terminals outlive a server. What an agent started is in its session of the system.
+    let leaders: Vec<i32> = []
+    for s in std.sys.Fs.list("$dir/data/sessions") ?? [] { for c in std.sys.Fs.list("$dir/data/sessions/${s.name}") ?? [] {
+        let pid = std.num.parse_i64((std.sys.Fs.read_text("$dir/data/sessions/${s.name}/${c.name}/pid") ?? "").trim()) ?? continue
+        leaders.push(pid.to_i32())
+    } }
+    let ps = std.sys.command("ps")
+    for a in ["-A", "-o", "pid=,args="] { std.sys.arg(mut ps, a) }
+    let all = (try std.sys.Process.run_status(ps)).ok().map({ move o => o.stdout }) ?? ""
+    for line in all.lines() {
+        let words = line.trim()
+        let pid = std.num.parse_u64(words.split(" ").get_cloned(0) ?? "") ?? continue
+        // An old number can be another program's by now, so it also has to be about this folder.
+        let ours = words.contains("$dir/")
+        if ours || leaders.contains(System.getsid(pid.to_i32())) { std.sys.Process.kill(pid, 9) ?? () }
+    }
+    // Something may write its last file just now.
+    for _ in 0..3 { if (try std.sys.Fs.remove_tree(dir)).is_ok() { return } }
+}
+
+/// The environment of the programs under test: this one's, without anything of a real Roam or a real key.
+priv fn env_for(dir: str, model: u16) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = ["ROAM_DATA=$dir/data", "ANTHROPIC_BASE_URL=http://127.0.0.1:$model", "ANTHROPIC_API_KEY=$KEY", "OPENROUTER_API_KEY=$MEDIA_KEY", "ROAM_MODELS=$dir/models.json", "ROAM_MODEL=anthropic/test"]
+    for v in std.sys.Env.vars() { if !v.0.starts_with("ROAM_") && !v.0.starts_with("ANTHROPIC_") && !v.0.ends_with("_API_KEY") && !v.0.ends_with("_TOKEN") { out.push("${v.0}=${v.1}") } }
+    out
+}
+
+pub fn start() -> Roam needs { Real } fails { Broke } { start_with([])? }
+
+/// Starts a Roam with more in its environment, as "NAME=value".
+pub fn start_with(vars: [str]) -> Roam needs { Real } fails { Broke } {
+    let home = home()?
+    if !(std.sys.Fs.exists("$home/bin/server") ?? false) { fail broke("there is no bin/server. Build Roam first, as AGENTS.md says") }
+    let dir = folder()?
+    let (stand_in, model) = start_model(dir)?
+    let env = env_for(dir, model)
+    for v in vars { env.push(v.clone()) }
+    try {
+        std.sys.Fs.make_dir_all("$dir/data/run")?
+        std.sys.write_text("$dir/models.json", models(model))?
+    } catch { e => fail trouble(e) }
+    let server = spawn(home, dir, env)?
+    let port = port_of(dir)
+    if port == 0 {
+        server.abort()
+        fail broke("the server did not start: ${std.sys.Fs.read_text("$dir/err") ?? ""}")
+    }
+    Roam { data: "$dir/data", home, token: (std.sys.Fs.read_text("$dir/data/token") ?? "").trim().clone(), port, url: "http://localhost:$port", model, env, server: move server, stand_in, dir }
+}
+
+/// It ends when its stdin closes, so it goes with the test, however that ends.
+priv fn spawn(home: str, dir: str, env: [str]) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { Broke } {
+    std.sys.Fs.remove("$dir/data/run/server") ?? ()
+    let cmd = std.sys.command("$home/bin/server")
+    for a in ["0", home.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(env.to_vec())
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .File { path: "$dir/err", append: true }, own_group: true, reset_sigpipe: true }) catch { e => fail trouble(e) }
+}
+
+/// Waits until a server says where it is.
+priv fn port_of(dir: str) -> u16 needs { std.sys.Clock, std.sys.Fs } {
+    let up = "$dir/data/run/server"
+    if !soon({ => std.sys.Fs.exists(up) ?? false }) { return 0 }
+    (std.num.parse_u64((std.sys.Fs.read_text(up) ?? "").trim().split("\n").get_cloned(1) ?? "") ?? 0).to_u16()
+}
+
+priv fn started_again(mut r: Roam) needs { Real } fails { Broke } {
+    let old = std.mem.replace(mut r.server, spawn(r.home, r.dir, r.env)?)
+    old.abort()
+    r.port = port_of(r.dir)
+    r.url = "http://localhost:${r.port}"
+    if r.port == 0 { fail broke("the server did not start again: ${r.said()}") }
+}
+
+/// Ends the server as Roam does and starts it again. It has another port then, so ask `owner` anew.
+pub fn Roam.restart(mut r: Roam) needs { Real } fails { Broke } {
+    r.server.close_stdin()
+    let _ = r.server.wait_within(15_000_000_000) ?? .None
+    started_again(mut r)?
+}
+
+/// Ends the server at once, as a crash does. `restart` starts it again.
+pub fn Roam.crash(mut r: Roam) needs { std.sys.Process } {
+    std.sys.Process.kill(r.server.pid().to_u64(), 9) ?? ()
+    let _ = r.server.wait_within(5_000_000_000) ?? .None
+}
+
+/// Ends all of it and removes its folder. `defer r.end()` right after `kit.start()`. After an assert that fails nothing runs any more: then the programs end by themselves, and the next test removes the folder.
+pub fn Roam.end(move r: Roam) needs { std.sys.Fs, std.sys.Process, System } {
+    let Roam { dir, server, stand_in, .. } = move r
+    server.close_stdin()
+    if (server.wait_within(8_000_000_000) ?? .None).is_none() { std.sys.Process.kill(server.pid().to_u64(), 9) ?? () }
+    server.abort()
+    std.sys.Process.kill(stand_in.to_u64(), 9) ?? ()
+    sweep(dir)
+}
+
+/// What the server wrote on stderr.
+pub fn Roam.said(r: Roam) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.dir}/err") ?? "" }
+
+/// The owner in a browser.
+pub fn Roam.owner(r: Roam) -> Person needs { Door } fails { Broke } { owner(r.port, r.token)? }
+
+/// The owner's own token, as programs on this computer use it.
+pub fn Roam.program(r: Roam) -> Person { Person { port: r.port, cookie: r.token.clone() } }
+
+/// Asks a plugin as the owner: `r.ask("roam", "things/list", "{}")`.
+pub fn Roam.ask(r: Roam, at: str, what: str, json: str) -> Answer needs { Door } { r.program().ask(at, what, json) }
+
+pub fn Roam.get(r: Roam, path: str) -> Answer needs { Door } { r.program().get(path) }
+
+pub fn Roam.post(r: Roam, path: str, json: str) -> Answer needs { Door } { r.program().post(path, json) }
+
+/// A new chat of the owner's in the test's folder.
+pub fn Roam.new_chat(r: Roam) -> Chat needs { Door } { r.chat(r.program().new_chat(r.dir)) }
+
+pub fn Roam.chat(r: Roam, id: str) -> Chat { Chat { data: r.data.clone(), id: id.clone() } }
+
+/// Says something in a chat as the owner, and waits until its agent is done.
+pub fn Roam.say(r: Roam, c: Chat, text: str) needs { Real } fails { Broke } {
+    let a = r.program().say(c.id, text)
+    if a.status != 204 { fail broke("it was not said: ${a.status} ${a.text}") }
+    if !c.is_done() { fail broke("the agent did not end:\n${c.log()}") }
+}
+
+/// Runs one of the programs in `bin` and answers what it printed: `r.bin("plugin", ["list"])`.
+pub fn Roam.bin(r: Roam, program: str, args: [str]) -> str needs { std.sys.Process } { ran("${r.home}/bin/$program", args, r.env) }
+
+/// Runs a program and answers all that it printed.
+pub fn ran(program: str, args: [str], env: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if !env.is_empty() { cmd.env = .Some(env.to_vec()) }
+    let out = std.sys.Process.run_status(cmd) ?? return "$program could not be started"
+    "${out.stdout}${out.stderr}"
+}
+
+/// Whether a program runs whose command holds these words. Put `r.port` in them, so that it is not another test's.
+pub fn runs(words: str) -> bool needs { std.sys.Process } {
+    for line in ran("ps", ["-A", "-o", "args="], []).lines() { if line.contains(words) { return true } }
+    false
+}
+
+// ---- The stand-in model at an address
+
+/// Starts the stand-in as a program of its own, which is a copy of this one, and answers its number and its port. It ends with the test.
+pub fn start_model(dir: str) -> (i32, u16) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, System } fails { Broke } {
+    try {
+        let listener = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let parent = System.fork()
+        if parent == 0 {
+            answer_all(listener, System.getppid())
+            System.exit_now(0)
+        }
+        (parent, port)
+    } catch { e => fail trouble(e) }
+}
+
+priv fn answer_all(listener: std.os.Fd, parent: i32) needs { std.sys.Net, std.sys.Poll, System } {
+    let was_busy = false
+    let poller = std.sys.Poll.open() ?? return
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
+    while System.getppid() == parent {
+        let seen: Vec<std.sys.PollEvent> = []
+        if (std.sys.Poll.wait(mut poller, mut seen, .Some(200_000_000)) ?? 0) == 0 { continue }
+        let fd = std.sys.Net.accept(listener) ?? continue
+        answer_one(fd, mut was_busy) ?? ()
+        std.sys.Net.close_quiet(move fd)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn answer_one(fd: std.os.Fd, mut was_busy: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let q = Question { path: "", body: "" }
+    let from: u64 = 0
+    let length: u64 = 0
+    while from == 0 || got.len() < from + length {
+        if std.sys.Net.recv_upto(fd, mut got, 1_000_000)? == 0 { return }
+        if from > 0 { continue }
+        let head = std.text.from_utf8_lossy(got.view_of())
+        let end = head.find("\r\n\r\n") ?? continue
+        from = end + 4
+        for line in head[0..end].clone().split("\r\n") {
+            if q.path.is_empty() { q.path = line.split(" ").get_cloned(1) ?? "" }
+            let colon = line.find(": ") ?? continue
+            let value = line[colon + 2..line.len()].clone()
+            match std.text.lower(line[0..colon]) {
+                "content-length" => length = std.num.parse_u64(value) ?? 0
+                "x-api-key" | "authorization" => q.key = value
+                "expect" => std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n"))?
+                _ => ()
+            }
+        }
+    }
+    q.body = std.text.from_utf8_lossy(got.view_of()[from..from + length])
+    let said = model_answer(q, mut was_busy)
+    std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 ${said.status} x\r\nContent-Type: text/event-stream\r\nContent-Length: ${said.body.len()}\r\nConnection: close\r\n\r\n${said.body}"))?
+}

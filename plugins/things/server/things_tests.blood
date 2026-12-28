@@ -1,0 +1,18 @@
+namespace things.server
+
+/// What the owner is told, from a place.
+priv fn owner(at: str, method: str, input: str) -> str needs { host.Plugin } {
+    let c = inside.asked(method, input)
+    c.at = at.clone()
+    host.Plugin.call(c) catch { host.Refused { message } => message.clone() }
+}
+
+test "projects are made, named and put in the archive" {
+    provide { kit.Real, host.Posix, Things } {
+        let dir = inside.be_plugin("things", about())?
+        defer kit.sweep(dir)
+        let shop = kit.pick(owner("roam", "make", r#"{"kind":"chats/project","name":"Shop","at":"roam"}"#), "")
+        assert owner(shop, "rename", "{\"thing\":\"$shop\",\"name\":\"Store\"}") == "\"renamed\""
+        assert kit.each(owner("roam", "list", "{}"), "name") == "Store" && owner("roam", "move", "{\"thing\":\"$shop\",\"to\":\"$shop\"}").contains("can't go into itself")
+    }
+}

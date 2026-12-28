@@ -54,7 +54,7 @@ priv fn asked_to_shorten(events: [Event]) -> Option<u64> {
 }
 
 /// Shortens because someone asked. When it doesn't work the chat goes on as it was, and says why.
-priv fn shorten_by_hand(s: Settings, log: str, added: Added, events: [Event], asked: u64, model: ai.Model, access: ai.Access, level: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+priv fn shorten_by_hand(s: Settings, log: str, added: Added, events: [Event], asked: u64, model: ai.Model, access: ai.Access, level: str) needs { ai.Wire, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let tries: u64 = 0
     for i in asked..events.len() { if events[i].kind == "shortening" { tries += 1 } }
     if tries > MOST_RESUMES { return append(log, Event { kind: "kept", text: "it was cut off too often" })? }
@@ -228,7 +228,7 @@ enum Shortened { Done, Failed, Refused }
 
 /// Sums up what comes before `cut` and writes that down. A plugin with the hook `before_shorten` can do that itself, or refuse.
 /// `by_hand` has the words of someone who asked for it, which can be empty.
-priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str, by_hand: Option<str>) -> Shortened needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, model: ai.Model, access: ai.Access, level: str, by_hand: Option<str>) -> Shortened needs { ai.Wire, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let old = view_of(events)
     let next = view_from(events, cut, "")
     let lines = written(between(events, s.files, View { summary: "", cut: old.cut, sent: old.sent }, cut, next.sent))
@@ -253,7 +253,7 @@ priv fn shorten(s: Settings, log: str, added: Added, events: [Event], cut: u64, 
         let ask = ai.Ask { system: SUM_UP_SYSTEM.trim(), messages: [ai.Message { role: "user", blocks: [ai.text_block("<conversation>\n$before$piece</conversation>\n\n$how")] }], level: level.clone(), session: s.conversation() }
         let tries: u64 = 0
         loop {
-            let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { _ => () })?
+            let reply = ai.send_over(model, ask, access, std.path.join(s.dir, "request.json"), { _ => () })?
             usage.input += reply.usage.input
             usage.output += reply.usage.output
             usage.cache_read += reply.usage.cache_read

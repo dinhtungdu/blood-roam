@@ -121,42 +121,72 @@ priv fn settings(m: Model, req: Request, a: Ask, access: Access, body_file: str)
     config
 }
 
-/// Reads curl's output to the end and hands each new piece of the reply to `show`.
-priv fn receive(mut child: std.sys.IoChild, config: str, api: str, mut reply: Reply, show: (Piece) -> ()) needs { std.sys.Process } fails { std.sys.IoError } {
-    child.write_all(std.bytes.of_str(config))?
-    child.close_stdin()
-    let pending: Vec<u8> = []
-    let other = ""
-    let chunk = std.bytes.Bytes.new()
-    loop {
-        chunk.clear()
-        if child.read_stdout_some(mut chunk)? == 0 { break }
-        for b in chunk.view_of() {
-            // A binary frame starts with its length, whose first byte is always 0. No line starts like that.
-            if b == 0 && pending.is_empty() || !pending.is_empty() && pending[0] == 0 {
-                pending.push(b)
-                if pending.len() == frame_len(pending.view_of()) {
-                    let piece = reply.frame(pending.view_of())
-                    if !piece.text.is_empty() { show(piece) }
-                    pending.clear()
-                }
-                continue
+/// The bytes of a reply that aren't a whole line or frame yet, and the lines that weren't of the stream.
+struct Heard { pending: Vec<u8> = [], other: str = "" }
+
+/// Takes in what came and hands each new piece of the reply to `show`.
+priv fn take_in(mut h: Heard, chunk: [u8], api: str, mut reply: Reply, show: (Piece) -> ()) {
+    for b in chunk {
+        // A binary frame starts with its length, whose first byte is always 0. No line starts like that.
+        if b == 0 && h.pending.is_empty() || !h.pending.is_empty() && h.pending[0] == 0 {
+            h.pending.push(b)
+            if h.pending.len() == frame_len(h.pending.view_of()) {
+                let piece = reply.frame(h.pending.view_of())
+                if !piece.text.is_empty() { show(piece) }
+                h.pending.clear()
             }
-            if b != '\n' {
-                pending.push(b)
-                continue
-            }
-            let line = std.bytes.to_str(pending.view_of()) ?? ""
-            pending.clear()
-            for piece in reply.line(api, line.trim(), mut other) { if !piece.text.is_empty() { show(piece) } }
+            continue
         }
+        if b != '\n' {
+            h.pending.push(b)
+            continue
+        }
+        let line = std.bytes.to_str(h.pending.view_of()) ?? ""
+        h.pending.clear()
+        for piece in reply.line(api, line.trim(), mut h.other) { if !piece.text.is_empty() { show(piece) } }
     }
-    let _ = reply.line(api, (std.bytes.to_str(pending.view_of()) ?? "").trim(), mut other)
+}
+
+/// How a chat's request gets to its provider. Roam does it with curl. A test has a stand-in for the provider here, so the agent's whole loop runs in it without a network.
+pub shareable service Wire {
+    /// Sends what `settings` says, which are curl's, and gives `hear` the answer as it comes. Its last line is ":status " and a number. Answers what went wrong on the way, or nothing.
+    fn send(settings: str, hear: ([u8]) -> ()) -> str fails { std.sys.IoError }
+}
+
+/// curl does the HTTPS, because Blood's own encryption hasn't been audited.
+pub layer Wire.Curl: Wire needs { std.sys.Process } {
+    fn send(settings: str, hear: ([u8]) -> ()) -> str fails { std.sys.IoError } {
+        let cmd = std.sys.command("curl")
+        for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
+        // The settings, with the key, go through stdin so other programs can't see them in the process list.
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let chunk = std.bytes.Bytes.new()
+        if (try child.write_all(std.bytes.of_str(settings))) is .Err(e) {
+            std.sys.IoChild.abort(move child)
+            fail e.clone()
+        }
+        child.close_stdin()
+        loop {
+            chunk.clear()
+            match (try child.read_stdout_some(mut chunk)) {
+                .Ok(n) => if n == 0 { break }
+                .Err(e) => {
+                    std.sys.IoChild.abort(move child)
+                    fail e.clone()
+                }
+            }
+            hear(chunk.view_of())
+        }
+        let end = std.sys.IoChild.close(move child)?
+        if end.status is std.sys.Exit.Code { code: 0 } { "" } else { "could not reach the model: ${end.stderr.trim()}" }
+    }
 }
 
 /// Asks the model and waits for the whole reply. `body_file` holds the request while curl reads it.
-/// curl does the HTTPS, because Blood's own encryption hasn't been audited.
-pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> ()) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> ()) -> Reply needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } { provide { Wire.Curl } { send_over(m, a, access, body_file, show)? } }
+
+/// The same over the wire that is there.
+pub fn send_over(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> ()) -> Reply needs { Wire, std.sys.Fs } fails { std.sys.IoError } {
     let reply = Reply {}
     let req = match request(m, a) {
         .Some(r) => r.clone()
@@ -166,17 +196,10 @@ pub fn send(m: Model, a: Ask, access: Access, body_file: str, show: (Piece) -> (
         }
     }
     std.sys.write_text(body_file, req.body)?
-    let cmd = std.sys.command("curl")
-    for arg in ["-sSN", "--connect-timeout", "20", "--max-time", "1800", "-K", "-"] { std.sys.arg(mut cmd, arg) }
-    // The settings, with the key, go through stdin so other programs can't see them in the process list.
-    let config = settings(m, req, a, access, body_file)
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    if (try receive(mut child, config, m.api, mut reply, show)) is .Err(e) {
-        std.sys.IoChild.abort(move child)
-        fail e.clone()
-    }
-    let end = std.sys.IoChild.close(move child)?
-    if !(end.status is std.sys.Exit.Code { code: 0 }) && reply.error.is_empty() { reply.error = "could not reach the model: ${end.stderr.trim()}" }
+    let heard = Heard {}
+    let problem = Wire.send(settings(m, req, a, access, body_file), { chunk => take_in(mut heard, chunk, m.api, mut reply, show) })?
+    let _ = reply.line(m.api, (std.bytes.to_str(heard.pending.view_of()) ?? "").trim(), mut heard.other)
+    if reply.error.is_empty() { reply.error = problem }
     if reply.stop.is_empty() && reply.error.is_empty() { reply.error = CUT_SHORT.clone() }
     if !reply.error.is_empty() { reply.stop = "error" }
     // A call without arguments arrives empty, and a broken one would spoil every later request.

@@ -34,12 +34,14 @@ It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` say
     export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
     blood pkg fetch                 # once in a new clone or worktree
     blood check --all-errors        # all errors at once
-    blood test                      # unit tests
+    blood test --skip-tag real      # everything that needs no build, in seconds. LESSONS.md, "Testing", says how to write one
     blood lint 2>&1 | grep warning  # two old silent_catch warnings in server/main.blood are known
     ./build.sh --dev                # about a minute
     for t in agent server people things computers prompt contract subagents documents widgets canvas mcp browser roam codemode scripts inbox control search context; do test/$t.sh || break; done   # about 10 minutes
 
-The tests in `test/` use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Every run has ports and a data folder of its own, so tests of several worktrees can run at the same time.
+    blood test --tag real           # what starts the programs in `bin/`
+
+The tests use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Every run has ports and a data folder of its own, so tests of several worktrees can run at the same time.
 
 What runs in a shell must work on both systems: a Mac has Bash 3.2 and other options for `stat`, `sed -i`, `find` and `base64`. `LESSONS.md` has the list.
 

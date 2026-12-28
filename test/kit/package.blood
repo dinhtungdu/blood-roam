@@ -1,0 +1,10 @@
+Package {
+    name: "kit"
+    ffi: Ffi { symbols: ["fork", "getppid", "_exit", "getsid", "chdir"] }
+    deps: [
+        Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }
+        Dep { name: "roam", caps: [] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

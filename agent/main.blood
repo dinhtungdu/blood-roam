@@ -33,7 +33,7 @@ fn Settings.look(mut s: Settings) needs { host.Reach, std.sys.Env } {
 /// Waits before each new try of a request that failed for a passing reason.
 const WAITS: [i64; 3] = [2, 4, 8]
 
-priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed, Newer } {
+priv fn turn(mut s: Settings, log: str) needs { ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed, Newer } {
     let tries: u64 = 0
     let refused: u64 = 0
     loop {
@@ -92,7 +92,7 @@ priv fn turn(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.
         if !claim(s, events)? { continue }
         tell_prompt(s, events, ask)?
         // A lost piece only shows late: the whole reply follows.
-        let reply = ai.send(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
+        let reply = ai.send_over(model, ask, access, std.path.join(s.dir, "request.json"), { p =>
             append(log, Event { kind: if p.kind == "thinking" { "thinking" } else { "delta" }, text: p.text.clone() }) ?? ()
         })?
         if !reply.error.is_empty() {
@@ -145,6 +145,7 @@ priv fn tell_prompt(s: Settings, events: [Event], ask: ai.Ask) needs { std.sys.C
 /// Runs the calls of a reply at the same time, as Pi does, each in a program of its own when there are several. Each is written down before it runs, so a later agent
 /// knows that it may have done something. The results come in the order in which they are done, and the model gets them in the order of its calls.
 priv fn run_calls(s: Settings, log: str, added: Added, calls: [Open]) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    if calls.is_empty() { return }
     if calls.len() == 1 {
         begin_call(log, calls[0])?
         return end_call(log, calls[0], run_call(s, added, calls[0]))?
@@ -182,7 +183,7 @@ priv fn run_together(log: str, calls: [Open], mut hands: Hands) needs { std.sys.
 const MOST_RESUMES: u64 = 3
 
 /// Works until nothing is left that can be done now. What waits is left to the server, which starts an agent again when it is time.
-priv fn work(mut s: Settings, log: str) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed, Newer } {
+priv fn work(mut s: Settings, log: str) needs { ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.Malformed, Newer } {
     let working = std.path.join(s.dir, "working")
     let go = resume(s, log)?
     loop {
@@ -241,6 +242,36 @@ Run `blood guide std` for Blood's standard library and `blood guide` for the lan
 """.trim()
 }
 
+/// Answers what is left to answer in a conversation: all that this program does. `home` is the folder of the Roam it belongs to. Answers the exit code.
+fn attend(dir: str, cwd: str, home: str) -> u8 needs { ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let log = std.path.join(dir, "log.jsonl")
+    let s = Settings { models: ai.models(), home: home.clone(), dir: dir.clone(), files: std.path.parent(dir) ?? "", cwd: cwd.clone() }
+    s.look()
+    try {
+        // One agent per conversation at a time. A second one waits, then exits if nothing is left to answer.
+        std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {
+            std.sys.write_text(std.path.join(s.dir, "pid"), "${std.sys.Process.pid()}")?
+            // Roam starts another agent as long as this file is there and no agent runs.
+            std.sys.write_text(std.path.join(s.dir, "working"), "")?
+            work(mut s, log)?
+        }?
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            append(log, Event { kind: "error", text: "$kind: $path" }) ?? ()
+            1
+        }
+        std.Malformed { .. } => {
+            append(log, Event { kind: "error", text: "the session log is damaged" }) ?? ()
+            1
+        }
+        Newer { version } => {
+            std.sys.Stdio.eprintln("this chat was written by a newer Roam, in version $version of its format. This one knows $LOG_VERSION")
+            1
+        }
+    }
+}
+
 /// Starts the agent as the leader of a session of the system, which is how Stop finds all it started. Because this program ends,
 /// the agent belongs to nobody and outlives the server.
 priv fn leave(dir: str, cwd: str) needs { std.sys.Process } fails { std.sys.IoError } {
@@ -259,7 +290,7 @@ priv fn leave(dir: str, cwd: str) needs { std.sys.Process } fails { std.sys.IoEr
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, ai.Wire.Curl } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "start" {
             return try {
@@ -281,33 +312,6 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("usage: agent CONVERSATION_DIR WORK_DIR")
             return 2
         }
-        let log = std.path.join(args[0], "log.jsonl")
-        let home = std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ""
-        let files = std.path.parent(args[0]) ?? ""
-        let s = Settings { models: ai.models(), home: home.clone(), dir: args[0].clone(), files, cwd: args[1].clone() }
-        s.look()
-        try {
-            // One agent per conversation at a time. A second one waits, then exits if nothing is left to answer.
-            std.sys.Fs.with_lock(std.path.join(s.dir, "lock"), .Exclusive) {
-                std.sys.write_text(std.path.join(s.dir, "pid"), "${std.sys.Process.pid()}")?
-                // Roam starts another agent as long as this file is there and no agent runs.
-                std.sys.write_text(std.path.join(s.dir, "working"), "")?
-                work(mut s, log)?
-            }?
-            0
-        } catch {
-            std.sys.IoError { kind, path } => {
-                append(log, Event { kind: "error", text: "$kind: $path" }) ?? ()
-                1
-            }
-            std.Malformed { .. } => {
-                append(log, Event { kind: "error", text: "the session log is damaged" }) ?? ()
-                1
-            }
-            Newer { version } => {
-                std.sys.Stdio.eprintln("this chat was written by a newer Roam, in version $version of its format. This one knows $LOG_VERSION")
-                1
-            }
-        }
+        attend(args[0], args[1], std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? "")
     }
 }

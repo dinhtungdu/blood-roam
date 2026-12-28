@@ -1,0 +1,88 @@
+/// What Roam's tests share. A test names it as `kit` in the `test_deps` of its package.
+///
+/// There are two ways to use it. **Inside**: the test calls the server's or the agent's own functions, with pretend files, a pretend clock and `kit.Model` in place of a provider.
+/// That takes milliseconds, so nearly everything belongs there. **Real**: `kit.start()` runs the built server with a folder and a port of its own. That is for what only programs show:
+/// a crash, a restart, Stop, plugins that ask each other. Such a test has `@tag("real")`, and `blood test --skip-tag real` leaves it out.
+///
+/// A person asks both in the same way, as `owner.get("/api/sessions")`, over the `Door` that is there.
+namespace kit
+
+/// What went wrong with the test itself, and not with what it tests.
+@derive(Show)
+pub struct Broke { pub why: str }
+
+fn broke(why: str) -> Broke { Broke { why: why.clone() } }
+
+fn trouble(e: std.sys.IoError) -> Broke { broke("${e.kind}: ${e.path}") }
+
+/// All that a real test needs.
+pub bundle Real = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live, std.tasks.PoolTasks, std.os.Libc, System, Door.Real }
+
+// ---- Words
+
+/// One thing out of a JSON text: `pick(text, "0.models.1.id")`. A text is given as it is and anything else as JSON. Empty when there is none.
+pub fn pick(json: str, way: str) -> str {
+    let at = std.json.Value.parse(json) ?? return ""
+    for step in way.split(".") {
+        if step.is_empty() { continue }
+        let next: Option<std.json.Value> = if at.is_array() { (try at.at(std.num.parse_u64(step) ?? 999_999)).ok() } else { (try at.get(step)).ok() }
+        at = next ?? return ""
+    }
+    at.as_str() ?? at.encode()
+}
+
+/// The same of each in a list, with a space between: `each(text, "name")`.
+pub fn each(json: str, way: str) -> str {
+    let all = std.json.Value.parse(json) ?? return ""
+    let out: Vec<str> = []
+    for i in 0..all.len() { out.push(pick((all.at(i) ?? .Null).encode(), way)) }
+    std.text.join(out, " ")
+}
+
+/// A text as JSON, to put into a longer one.
+pub fn quoted(text: str) -> str { std.json.encode(text.clone()) }
+
+/// What comes after a beginning that the text has.
+fn after(text: str, start: str) -> str { text[start.len()..text.len()].clone() }
+
+// ---- What the stand-in model is told to do
+
+/// Has the model call a tool: `chat.say(kit.run("read", "{\"path\":\"a.txt\"}"))`. Several with a line break between run together.
+pub fn run(tool: str, input: str) -> str { "RUN {\"name\":${quoted(tool)},\"input\":$input}" }
+
+pub fn bash(command: str) -> str { run("bash", "{\"command\":${quoted(command)}}") }
+
+/// Each step waits for what came of the one before it.
+pub fn steps(all: [str]) -> str { std.text.join(all.to_vec(), "\nTHEN\n") }
+
+// ---- Waiting
+
+/// How long something may take on a busy computer.
+const PATIENCE_MS: i64 = 60_000
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Waits until something is so, and answers whether it came: `assert kit.soon { => chat.log().contains("done") }`. Look for what should happen with it and never sleep for it.
+pub fn soon(is_so: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = now_ms() + PATIENCE_MS
+    loop {
+        if is_so() { return true }
+        if now_ms() > until { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Whether something stays so for a while. Only for what should not happen.
+pub fn stays(ms: i64, is_so: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = now_ms() + ms
+    while now_ms() < until {
+        if !is_so() { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+test "one thing is picked out of JSON" {
+    let text = r#"[{"id":"a","n":1,"in":{"x":["y"]}},{"id":"b"}]"#
+    assert pick(text, "0.id") == "a" && pick(text, "0.n") == "1" && pick(text, "0.in.x.0") == "y" && pick(text, "0.in") == r#"{"x":["y"]}"# && pick(text, "2.id").is_empty() && each(text, "id") == "a b"
+}

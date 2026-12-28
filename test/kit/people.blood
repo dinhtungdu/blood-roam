@@ -1,0 +1,126 @@
+/// People who ask Roam for something, as a browser does.
+namespace kit
+
+/// A request. `port` is the server's, and 0 for the one inside the test.
+pub struct Req { pub port: u16 = 0, pub method: http.Method = .Get, pub path: str, pub headers: Vec<(str, str)> = [], pub body: Vec<u8> = [] }
+
+pub struct Answer { pub status: u16, pub text: str = "", pub bytes: Vec<u8> = [], pub headers: Vec<(str, str)> = [] }
+
+/// A header by its name in lowercase letters. Empty when there is none.
+pub fn Answer.header(a: Answer, name: str) -> str {
+    for h in a.headers { if std.text.lower(h.0) == name { return h.1.clone() } }
+    ""
+}
+
+/// One thing out of its JSON, as `kit.pick`.
+pub fn Answer.pick(a: Answer, way: str) -> str { pick(a.text, way) }
+
+/// How a request gets to the server: through a real one's port, or straight into the server's own handler.
+pub service Door { fn send(r: Req) -> Answer }
+
+/// Someone who asks. `cookie` is their sign-in, and empty for somebody who isn't signed in.
+pub struct Person { pub port: u16 = 0, pub cookie: str = "", pub host: str = "localhost" }
+
+/// Sends any request with their sign-in, and nothing else that a page would add.
+pub fn Person.send(p: Person, move r: Req) -> Answer needs { Door } {
+    r.port = p.port
+    r.headers.push(("Host", p.host.clone()))
+    if !p.cookie.is_empty() { r.headers.push(("Cookie", "roam=${p.cookie}")) }
+    Door.send(r)
+}
+
+/// Asks as Roam's own page does. Without `X-Roam` it would be a request from another site.
+pub fn Person.get(p: Person, path: str) -> Answer needs { Door } { p.send(Req { path: path.clone(), headers: [("X-Roam", "1")] }) }
+
+pub fn Person.post(p: Person, path: str, json: str) -> Answer needs { Door } { p.send(Req { method: .Post, path: path.clone(), headers: [("X-Roam", "1"), ("Content-Type", "application/json")], body: std.bytes.of_str(json) }) }
+
+/// Asks a plugin from a place: `owner.ask("roam", "things/list", "{}")`. The answer is the plugin's, or why there is none.
+pub fn Person.ask(p: Person, at: str, what: str, json: str) -> Answer needs { Door } { p.send(Req { method: .Post, path: "/api/ask/$what", headers: [("X-Roam", "1"), ("X-Roam-At", at.clone())], body: std.bytes.of_str(json) }) }
+
+/// Someone new, with what they got from the server.
+priv fn signed_in(p: Person, a: Answer) -> Person fails { Broke } {
+    let given = a.header("set-cookie")
+    if !given.starts_with("roam=") { fail broke("nobody was signed in: ${a.status} ${a.text}") }
+    Person { port: p.port, host: p.host.clone(), cookie: after(given, "roam=").split(";").get_cloned(0) ?? "" }
+}
+
+/// Opens the owner's link in a browser.
+pub fn owner(port: u16, token: str) -> Person needs { Door } fails { Broke } {
+    let nobody = Person { port }
+    signed_in(nobody, nobody.send(Req { path: "/?token=$token", headers: [("User-Agent", "Firefox/1 Linux")] }))?
+}
+
+/// The answer to someone who opens an invite or a device link, `/join#ID.SECRET`, and says a name.
+pub fn Person.open_link(p: Person, link: str, name: str) -> Answer needs { Door } {
+    let both = link.split("#").get_cloned(1) ?? ""
+    let id = both.split(".").get_cloned(0) ?? ""
+    p.post("/api/join", "{\"id\":${quoted(id)},\"secret\":${quoted(both.split(".").get_cloned(1) ?? "")},\"name\":${quoted(name)}}")
+}
+
+/// Makes an invite that works once.
+pub fn Person.invite(p: Person, at: str, role: str) -> str needs { Door } { p.post("/api/people/invite", "{\"at\":${quoted(at)},\"role\":${quoted(role)},\"uses\":1}").pick("path") }
+
+/// Lets someone new into a place, with a browser of their own.
+pub fn Person.let_in(p: Person, name: str, at: str, role: str) -> Person needs { Door } fails { Broke } {
+    let nobody = Person { port: p.port, host: p.host.clone() }
+    signed_in(nobody, nobody.open_link(p.invite(at, role), name))?
+}
+
+/// Their id.
+pub fn Person.id(p: Person) -> str needs { Door } { p.post("/api/people/me", "{}").pick("id") }
+
+/// Gives someone, as "person/2" or "group/3", a role in a place.
+pub fn Person.give_role(p: Person, who: str, at: str, role: str) -> Answer needs { Door } { p.post("/api/people/role", "{\"at\":${quoted(at)},\"who\":${quoted(who)},\"role\":${quoted(role)}}") }
+
+/// Starts a chat that works in a folder, and answers its id.
+pub fn Person.new_chat(p: Person, cwd: str, at: str = "roam") -> str needs { Door } { p.post("/api/sessions", "{\"cwd\":${quoted(cwd)},\"at\":${quoted(at)}}").pick("id") }
+
+pub fn Person.say(p: Person, chat: str, text: str) -> Answer needs { Door } { p.post("/api/sessions/$chat/say", "{\"text\":${quoted(text)}}") }
+
+// ---- The door of the server inside
+
+/// Goes straight into the server's own handler, with all of its rules and no socket. What the server gives to its workers has to be in the `Exchange` too.
+pub layer Door.Inside: Door needs { http.Exchange } {
+    fn send(r: Req) -> Answer {
+        let q = http.TestReq.new(r.method, r.path).body_bytes(r.body)
+        for h in r.headers { q = if h.0 == "Host" { q.host(h.1) } else { q.header(h.0, h.1) } }
+        let server = http.TestServer.new(http.Config { max_body: 64_000_000 }) ?? return Answer { status: 0, text: "two addresses clash" }
+        let a = server.call(q)
+        Answer { status: a.status, text: std.text.from_utf8_lossy(a.body), bytes: a.body.clone(), headers: a.headers.clone() }
+    }
+}
+
+// ---- The door of a real one
+
+/// Reads all of an answer. The server closes after it, because it is asked to.
+priv fn over_net(r: Req) -> Answer needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(.localhost(r.port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = "${if r.method is .Post { "POST" } else { "GET" }} ${r.path} HTTP/1.1\r\nConnection: close\r\nContent-Length: ${r.body.len()}\r\n"
+    for h in r.headers { head.push("${h.0}: ${h.1}\r\n") }
+    std.sys.Net.send(fd, std.bytes.of_str("$head\r\n"))?
+    // One that is too large is answered before all of it was sent.
+    std.sys.Net.send(fd, r.body) ?? ()
+    let got = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut got, 1_000_000) ?? 0) > 0 { }
+    read_answer(got.view_of())
+}
+
+priv fn read_answer(all: [u8]) -> Answer {
+    let out = Answer { status: 0 }
+    let at: u64 = 0
+    while at + 4 <= all.len() && !(all[at] == '\r' && all[at + 1] == '\n' && all[at + 2] == '\r' && all[at + 3] == '\n') { at += 1 }
+    if at + 4 > all.len() { return out }
+    let lines = std.text.from_utf8_lossy(all[0..at]).split("\r\n")
+    out.status = (std.num.parse_u64(lines[0].split(" ").get_cloned(1) ?? "") ?? 0).to_u16()
+    for line in lines { let colon = line.find(": ") ?? continue
+        out.headers.push((line[0..colon].clone(), line[colon + 2..line.len()].clone()))
+    }
+    out.bytes = all[at + 4..].to_vec()
+    out.text = std.text.from_utf8_lossy(out.bytes)
+    out
+}
+
+pub layer Door.Real: Door needs { std.sys.Net } {
+    fn send(r: Req) -> Answer { over_net(r) catch { std.sys.IoError { kind, .. } => Answer { status: 0, text: "nothing answers at port ${r.port}: $kind" } } }
+}

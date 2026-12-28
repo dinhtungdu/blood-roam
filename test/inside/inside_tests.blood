@@ -1,0 +1,11 @@
+namespace inside
+
+test "a message goes through the server to an agent and back" {
+    provide { Roam } {
+        let owner = open()?
+        assert kit.Person {}.get("/api/sessions").status == 401 && owner.get("/api/sessions").text == "[]"
+        let c = chat(owner.new_chat(WORK))
+        assert owner.say(c.id, kit.run("write", r#"{"path":"a","content":"b"}"#)).status == 204
+        assert c.result() == "wrote /work/a" && c.ends(1) == "done" && owner.get("/api/sessions").pick("0.title").starts_with("RUN")
+    }
+}

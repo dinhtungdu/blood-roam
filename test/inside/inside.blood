@@ -1,0 +1,139 @@
+/// Roam's server and its agent inside a test: files and people in memory, a clock that jumps, and the stand-in model. A request goes through the server's own handler, with every rule
+/// it has. When the server starts an agent, that runs right there, so the answer to a message is in the log once `say` is back.
+///
+///     provide { inside.Roam } {
+///         let owner = inside.open()?
+///         assert owner.get("/api/sessions").text == "[]"
+///     }
+///
+/// No plugin runs here, so what a page asks of one belongs in a real test, or in one of the plugin's own functions. An agent that calls two tools in one reply starts programs
+/// for them, so here it calls them one after the other, with `kit.steps`.
+namespace inside
+
+pub const DATA: str = "/data"
+pub const HOME: str = "/roam"
+/// The folder that chats work in.
+pub const WORK: str = "/work"
+pub const TOKEN: str = "the-token"
+
+/// What takes the place of the system. The clock stands still until a test moves it with `std.sys.Clock.TestControl.advance`, or something sleeps.
+pub bundle Pretend = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.os.Libc, host.Posix }
+
+/// All of it: the server with its table in memory, its agents, and the way to them.
+pub bundle Roam = { Pretend, kit.Model, Agents, People, http.SseHub.None, server.Ears.Open, Files, Server, kit.Door.Inside }
+
+const VARS: [(str, str); 6] = [("ROAM_DATA", DATA), ("ROAM_MODELS", "$DATA/models.json"), ("ROAM_MODEL", "anthropic/test"), ("ANTHROPIC_API_KEY", kit.KEY), ("OPENROUTER_API_KEY", kit.MEDIA_KEY), ("HOME", "/home")]
+
+/// The environment as the server and the agents have it.
+pub fn env() -> std.sys.EnvMap { std.sys.EnvMap.from(VARS) ?? std.sys.EnvMap.empty() }
+
+pub fn setup() -> server.Setup { server.Setup { data: DATA.clone(), home: HOME.clone(), token: TOKEN.clone(), host: "roam.example", agent: "$HOME/bin/agent", shipped: HOME.clone() } }
+
+priv fn projects() -> roam.About { roam.About { kinds: [roam.Kind { name: "project", place: true }] } }
+
+/// A new Roam with its owner, in which there can be projects.
+priv fn table() -> world.Table {
+    let t = world.new_table()
+    t.learn([("chats", projects())])
+    t
+}
+
+/// Makes the folders and signs the owner in.
+pub fn open() -> kit.Person needs { std.sys.Fs, std.sys.Clock.TestControl, std.sys.Env.TestControl, kit.Door } fails { kit.Broke, std.sys.IoError } {
+    for v in VARS { std.sys.Env.TestControl.set(v.0, v.1) }
+    // A time that isn't 0, because 0 means never.
+    std.sys.Clock.TestControl.advance(std.time.seconds(1_000_000))
+    for d in ["$DATA/sessions", "$DATA/run", WORK, "/home", "$HOME/server/web"] { std.sys.Fs.make_dir_all(d)? }
+    std.sys.write_text("$DATA/models.json", kit.models(0))?
+    // Agents don't wait for a server that they can't reach here.
+    std.sys.write_text("$DATA/run/roam.failed", "there are no plugins here")?
+    kit.owner(0, TOKEN)?
+}
+
+/// A chat with its files.
+pub fn chat(id: str) -> kit.Chat { kit.Chat { data: DATA.clone(), id: id.clone() } }
+
+/// Runs an agent at once and to its end where the server would start a program.
+pub layer Agents: std.sys.Process needs { std.sys.Process, ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "$HOME/bin/agent" && cmd.args.len() == 3 {
+            provide { std.sys.Env.Fixed(env()) } { let _ = agent.attend(cmd.args[1], cmd.args[2], HOME) }
+            return std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        std.sys.Process.run_status(cmd)?
+    }
+    ..
+}
+
+priv fn held() -> std.sync.Mutex<world.Table> { std.sync.Mutex.new(table()) }
+
+/// Everyone and everything, kept by nobody.
+pub layer People: world.World {
+    let all: std.sync.Mutex<world.Table> = held()
+
+    fn read(body: (world.Table) -> ()) { all.with { mut t => body(t) } }
+
+    fn edit(body: (mut world.Table) -> ()) -> str {
+        all.with { mut t => body(mut t) }
+        ""
+    }
+}
+
+/// What the files of a session say, read each time.
+pub layer Files: server.Files needs { std.sys.Fs } { fn of(session: str) -> server.Filed { provide { server.Files.Kept(DATA) } { server.Files.of(session) } } }
+
+/// The server's own handler. What it has its workers do is done here one after the other.
+pub layer Server: http.Exchange needs { world.World, server.Ears, server.Files, http.SseHub, host.Posix, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { provide { server.Roam(setup()) } { http.Exchange.routes(mut b)? } }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.body_plan is .Worker { .. } { return provide { server.Slow(setup(), env()) } { http.WorkerHandler.handle(meta, mut req, body) } }
+        provide { server.Roam(setup()) } { http.Exchange.handle(meta, mut req, body) }
+    }
+}
+
+// ---- A plugin's server side
+
+/// Lets this test be the program of the plugin `name`: Roam answers it over a socket as always, from a program of its own beside the test, and the test works in the plugin's folder.
+/// Then its layer can be asked directly, as `provide { kit.Real, host.Posix, Things } { let dir = inside.be_plugin("things", about())? ... host.Plugin.call(inside.asked("list", "{}")) }`.
+/// All is real here but the server, the people and the models. Things of the plugin's own kinds and projects are made without asking anyone, so call the layer's `make` and `step` yourself.
+/// Answers the folder of this test, which has Roam's in `data`. Remove it with `defer kit.sweep(dir)`.
+pub fn be_plugin(name: str, about: roam.About) -> str needs { kit.Real, host.Posix } fails { kit.Broke } {
+    let dir = kit.folder()?
+    let data = "$dir/data"
+    try { for d in ["$data/run", "$data/sessions", "$data/plugin-data/$name"] { std.sys.Fs.make_dir_all(d)? } } catch { std.sys.IoError { kind, path } => fail kit.Broke { why: "$kind: $path" } }
+    let parent = std.sys.Process.pid().to_i32()
+    if kit.System.fork() == 0 {
+        provide { People, Core(data) } {
+            world.change<()>({ mut t => .Ok(t.learn([("chats", projects()), (name.clone(), about.clone())])) }) ?? ()
+            world.serve_core(data, { => wait_for(parent) }) ?? ()
+        }
+        kit.System.exit_now(0)
+    }
+    for one in ["chats", name.clone()] {
+        if kit.System.fork() != 0 { continue }
+        provide { Willing } { host.serve_at("$data/run/$one.sock", roam.About {}, { => wait_for(parent) }) ?? () }
+        kit.System.exit_now(0)
+    }
+    let is_up = kit.soon { => (std.sys.Fs.exists("$data/run/roam.sock") ?? false) && (std.sys.Fs.exists("$data/run/chats.sock") ?? false) && (std.sys.Fs.exists("$data/run/$name.sock") ?? false) }
+    if !is_up || !kit.work_in("$data/plugin-data/$name") { fail kit.Broke { why: "Roam does not answer the plugin" } }
+    dir
+}
+
+priv fn wait_for(parent: i32) needs { kit.System, std.sys.Clock } { while kit.System.getppid() == parent { std.sys.Clock.sleep(std.time.millis(100)) } }
+
+/// A plugin that has nothing against any thing.
+layer Willing: host.Plugin {
+    fn call(_c: host.Call) -> str fails { host.Refused } { "null" }
+
+    fn work() -> Option<i64> { .None }
+}
+
+layer Core(root: str): host.Plugin needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
+    fn call(c: host.Call) -> str fails { host.Refused } { world.answer_plugin_call(root, c)? }
+
+    fn work() -> Option<i64> { .None }
+}
+
+/// A question to a plugin by the owner, from all of Roam. Change what should be otherwise, such as `by` and `at`.
+pub fn asked(method: str, input: str) -> host.Call { host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "person", id: world.OWNER.clone(), name: "Owner" } } }
