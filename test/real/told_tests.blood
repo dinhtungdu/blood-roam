@@ -1,0 +1,86 @@
+/// What an agent is told, what it has in its head, and what it asks people for.
+namespace real
+
+/// The instructions of a chat's last request.
+priv fn system(c: kit.Chat) -> str needs { std.sys.Fs } { kit.each(kit.pick(c.request(), "system"), "text") }
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent reads what people wrote for it, and writes it itself once it may" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        std.sys.Fs.make_dir_all("${r.dir}/.pi/prompts")?
+        std.sys.write_text("${r.dir}/.pi/prompts/review.md", "NEAR review of $$1.")?
+        let c = r.new_chat()
+        assert r.ask("roam", "prompt/write", r#"{"at":"roam","text":"FOR-ALL"}"#).text == "null"
+        r.say(c, "/review 'a b.txt'")?
+        assert system(c).contains("FOR-ALL") && c.request().contains("NEAR review of a b.txt.") && c.heard()[0] == "Owner: /review 'a b.txt'"
+        // Kim may only write there. What was said before stays as the agent was given it.
+        let kim = r.owner()?.let_in("Kim", c.id, "participant")?
+        assert kim.say(c.id, "/review kims.txt").status == 204 && c.is_done()
+        assert c.request().contains("NEAR review of kims.txt.") && c.request().contains("NEAR review of a b.txt.")
+        let keep = kit.run("prompt__write", r#"{"at":"roam","text":"FROM-AGENT"}"#)
+        r.say(c, keep)?
+        assert c.result().contains("prompt has no such method for you") && !system(c).contains("FROM-AGENT")
+        assert r.post("/api/people/role", "{\"at\":\"roam\",\"who\":\"agent/${c.id}\",\"role\":\"admin\"}").status == 200
+        // It has it from its next step on.
+        r.say(c, keep)?
+        assert system(c).contains("FROM-AGENT") && !system(c).contains("FOR-ALL")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent finds what was left out of its context, and starts afresh when it is asked to" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        r.say(c, "The secret word is Zanzibar")?
+        r.say(c, "And the till is red")?
+        assert r.ask(c.id, "context/shorten", "{}").text.contains("shortened") && kit.soon { => c.ends(2) == "shortening summary" && c.rests() }
+        r.say(c, kit.run("context__search", r#"{"text":"zanzibar"}"#))?
+        let found = script_answer(c)
+        // The question itself has the word too. The newest comes first.
+        let n = kit.pick(found, "hits.${kit.each(kit.pick(found, "hits"), "message").split(" ").len() - 1}.message")
+        assert found.contains(r#""from":"person","who":"Owner""#) && !n.is_empty()
+        r.say(c, kit.run("context__read", "{\"mode\":\"items\",\"messages\":[$n]}"))?
+        assert kit.pick(script_answer(c), "messages.0.text") == "The secret word is Zanzibar"
+        r.say(c, kit.run("context__read", r#"{"mode":"tail","limit":1}"#))?
+        assert kit.pick(script_answer(c), "messages.0.text").contains("till is red")
+        // What it does in the same step still counts, and the old work isn't gone on with.
+        r.say(c, kit.steps(["Hand off, please.\n${kit.run("context__handoff", r#"{"text":"Go on with the till. HOW MANY"}"#)}", kit.bash("echo never")]))?
+        assert c.answer() == "I was given 1." && !c.log().contains("never\\n") && c.log().contains("Zanzibar")
+        let f = r.ask(c.id, "context/figures", "{}")
+        let steps = r.ask(c.id, "debug/steps", r#"{"limit":500}"#)
+        assert f.pick("asks") == "${c.count("assistant")}" && kit.each(steps.pick("steps"), "kind").split(" ").filter({ k => k == "ask" }).len() == c.count("assistant")
+        r.say(c, kit.run("context__figures", "{}"))?
+        assert kit.pick(script_answer(c), "window") == "200000"
+    }
+}
+
+/// What the last script answered, without the lines on how it went.
+priv fn script_answer(c: kit.Chat) -> str needs { std.sys.Fs } { c.result().split("Output:\n").get_cloned(1) ?? "" }
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent waits for a person over a crash, and has what it asked for from its next step on" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let shop = kit.pick(r.ask("roam", "chats/make-project", r#"{"name":"Shop","at":"roam"}"#).text, "")
+        let c = r.chat(r.program().new_chat(r.dir, shop))
+        let _ = r.program().say(c.id, kit.steps([kit.run("things__ask_admin", r#"{"at":"project","why":"For the house rules."}"#), kit.run("prompt__write", "{\"at\":\"$shop\",\"text\":\"Always say please.\"}")]))
+        assert kit.soon { => r.get("/api/requests").text.contains("Let the agent manage “Shop”?") }
+        r.crash()
+        r.restart()?
+        assert r.get("/api/requests").text.contains("Let the agent manage “Shop”?") && press(r, c, asking(r), "5") == 409 && press(r, c, asking(r), "3600000") == 204
+        assert c.is_done() && c.results()[0].contains("you are admin of “Shop” for a while") && r.ask(shop, "prompt/here", "null").pick("told.0.text") == "Always say please."
+        // A key is for the person to give. The agent goes on once it is there, and never sees it.
+        let _ = r.program().say(c.id, kit.run("things__request", r#"{"kind":"keys/key","why":"To ask a model."}"#))
+        assert kit.soon { => r.get("/api/requests").pick("0.ask.question") == "Add a key for all of Roam?" }
+        assert r.ask("roam", "keys/save", r#"{"at":"roam","provider":"openrouter","key":"sk-secret"}"#).text == "null" && c.is_done()
+        assert c.result().contains("made it") && !c.log().contains("sk-secret")
+    }
+}

@@ -1,0 +1,30 @@
+namespace subagents.server
+
+test "who starts a subagent gives it a name, a folder, a model and tools that are there" {
+    provide { kit.Real, host.Posix } {
+        let lists = kit.folder()?
+        defer kit.sweep(lists)
+        std.sys.write_text("$lists/models.json", kit.models(0))?
+        provide { Subagents(std.sys.EnvMap.from([("ROAM_MODELS", "$lists/models.json"), ("ANTHROPIC_API_KEY", kit.KEY)]) ?? std.sys.EnvMap.empty()) } {
+            let dir = inside.run_plugin("subagents", about())?
+            defer kit.sweep(dir)
+            let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone(), model: "anthropic/test" })?)
+            let main = inside.agents(chat)
+            assert inside.ask(main, chat, "subagents/spawn", r#"{"name":"one","task":"x"}"#).contains("\"conversation\":\"$chat.2\"")
+            for bad in [(r#""name":"one""#, "There is a one already"), (r#""name":"main""#, "main is the main agent's"), (r#""name":"a","tools":["reed"]"#, "There is no tool reed to give"), (r#""name":"a","location":{"folder":"/no/such"}"#, "There is no folder /no/such"), (r#""name":"a","model":"anthropic/none""#, "There is no chat model called anthropic/none")] {
+                assert inside.ask(main, chat, "subagents/spawn", "{\"task\":\"x\",${bad.0}}").contains(bad.1)
+            }
+            assert inside.ask(main, chat, "subagents/update", "{\"name\":\"one\",\"location\":{\"folder\":\"$lists\"},\"tools\":[\"bash\"]}").contains("It counts from its next request")
+            assert inside.ask(main, chat, "subagents/update", r#"{"name":"one","model":"anthropic/none"}"#).contains("There is no chat model called anthropic/none")
+            let all = inside.ask(main, chat, "subagents/list", "{}")
+            assert kit.pick(all, "agents.0.folder") == lists && kit.pick(all, "agents.0.tools.0") == "bash" && kit.each(kit.pick(all, "tools"), "name") == "read write edit bash wait"
+            // Null is as the main agent has it.
+            let _ = inside.ask(main, chat, "subagents/update", r#"{"name":"one","location":null}"#)
+            assert kit.pick(inside.ask(main, chat, "subagents/list", "{}"), "agents.0.folder") == dir
+            // Another subagent can't bring back one that was put away, and the chat itself isn't one.
+            assert inside.ask(main, chat, "subagents/spawn", r#"{"name":"two","task":"x"}"#).contains("\"name\":\"two\"") && inside.ask(main, chat, "subagents/stop", r#"{"name":"one","archive":true}"#).contains("archived")
+            assert inside.ask(main, "$chat.3", "subagents/send", r#"{"to":"one","message":"hello"}"#).contains("one is archived. Ask main.")
+            assert inside.ask(inside.owner(), chat, "subagents/archive", "{\"conversations\":[\"$chat.1\"],\"archived\":true}").contains("There is no such subagent")
+        }
+    }
+}

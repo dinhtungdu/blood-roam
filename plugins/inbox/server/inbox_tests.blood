@@ -1,0 +1,14 @@
+namespace inbox.server
+
+test "an agent reads what was asked in its chat, and what the answer was" {
+    provide { kit.Real, host.Posix, Inbox } {
+        let dir = inside.run_plugin("inbox", about())?
+        defer kit.sweep(dir)
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+        let c = kit.Chat { data: "$dir/data", id: chat.clone() }
+        c.write("{\"kind\":\"waiting\",\"call_id\":\"1\",\"waits\":${std.json.encode(roam.Wait { person: true, ask: .Some(roam.Question { question: "Paint it red?", answers: [roam.Reply { label: "Red" }] }) })}}")
+        c.write(r#"{"kind":"signal","call_id":"1","text":"\"Red\"","by":{"kind":"person","id":"1","name":"Owner"}}"#)
+        let past = inside.ask(inside.agents(chat), chat, "inbox/list", r#"{"past":true}"#)
+        assert kit.pick(past, "0.ask.question") == "Paint it red?" && kit.pick(past, "0.answered") == "Red" && inside.ask(inside.agents(chat), chat, "inbox/list", "{}") == "[]"
+    }
+}

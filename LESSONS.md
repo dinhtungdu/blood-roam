@@ -172,6 +172,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 | The server's answers, roles, chats, what an agent does | `test/inside`: `provide { inside.Roam } { let owner = inside.open()? ... }`. The server's own handler, its agents and the stand-in model run in the test, with files and people in memory |
 | The agent's loop alone | `agent/loop_tests.blood`: `attend` with `kit.Model` as the wire |
 | A plugin's server side | `inside.be_plugin("NAME", about())` makes the test that plugin's program, and Roam answers it. Then ask its layer |
+| The same with roles, things of its own, and what Roam does by itself | `inside.run_plugin("NAME", about())` also has the layer in a program beside the test. `inside.ask(inside.kim(), at, "NAME/METHOD", json)` asks it as a person does, with every check |
 | A crash, a restart, Stop, a build, plugins that ask each other | `let r = kit.start()?` and `defer r.end()` in `test/real`, with `@tag("real")` and a longer `@timeout`. It runs `bin/`, so build first |
 | Something that needs a plugin made for it | One in `test/plugins`, which `kit.start_with(["pages"])` puts in as if it was applied. Nothing is built during the test. `kit.plant` puts in another version while Roam runs |
 
@@ -183,6 +184,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - **Blood runs each test in a program of its own, and eight at a time.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that.
 - **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.
 - Wait with `kit.soon { => ... }` for what should happen, and never sleep for it. It gives up after 20 seconds, and Blood ends a test after 30. A slower one gets `@timeout(secs: 120)`, and waits with `kit.within`.
+- To show that several things run at the same time, let each make a file and wait for the files of the others. That needs no clock, and a slow computer changes nothing.
 - `Process.Test` can't start a program that is read from, so `bash` needs the real `std.sys.Host`. Two calls in one reply run as programs too, so inside a test put them in two `kit.steps`.
 - A layer may only need shareable services when its own service is shareable. `std.sys.Env` isn't. Give such a layer the environment as an `EnvMap`.
 - A bundle takes no layers with arguments. Wrap one in a layer without.

@@ -1,0 +1,182 @@
+/// Scripts in a built Roam: their programs, a crash, a restart, Stop, and people they wait for. `codemode/` tests the engine that runs them.
+namespace real
+
+/// What the model writes to run a script.
+priv fn js(code: str) -> str { kit.run("codemode", "{\"code\":${kit.quoted(code)}}") }
+
+/// Runs a script to its end, and answers what the model got for it.
+priv fn after(r: kit.Roam, c: kit.Chat, code: str) -> str needs { kit.Real } fails { kit.Broke } {
+    r.say(c, js(code))?
+    c.result()
+}
+
+/// Its output alone, without how it went.
+priv fn out_of(said: str) -> str { said.split("Output:\n").get_cloned(1) ?? "" }
+
+/// The results of the calls that scripts of this chat made.
+priv fn calls_of(c: kit.Chat) -> Vec<kit.Event> needs { std.sys.Fs } { c.events().filter { e => e.kind == "result" && !e.of.is_empty() } }
+
+/// Whether nothing runs any more of an agent and all it started.
+priv fn is_gone(leader: str) -> bool needs { std.sys.Process, kit.System } { in_session(leader).is_empty() }
+
+priv fn in_session(leader: str) -> Vec<u64> needs { std.sys.Process, kit.System } {
+    let out: Vec<u64> = []
+    let id = std.num.parse_i64(leader.trim()) ?? return out
+    for line in kit.ran("ps", ["-A", "-o", "pid="], []).lines() {
+        let pid = std.num.parse_u64(line.trim()) ?? continue
+        if kit.System.getsid(pid.to_i32()).to_i64() == id { out.push(pid) }
+    }
+    out
+}
+
+priv fn leader(c: kit.Chat) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${c.dir()}/pid") ?? "" }
+
+/// Whether the last script waits for its calls, and no program runs for it.
+priv fn waits_alone(c: kit.Chat) -> bool needs { std.sys.Fs, std.sys.Process, kit.System } {
+    let all = c.events()
+    if all.is_empty() { return false }
+    let last = all[all.len() - 1]
+    last.kind == "waiting" && last.of.is_empty() && last.text == "for its calls" && is_gone(leader(c))
+}
+
+/// A question to the person, with Yes and No.
+const GO_ON: str = "tools.chat.ask({ question: 'Go on?', answers: [{ label: 'Yes' }, { label: 'No' }] })"
+
+/// The call that asks now, and the owner's answer to one.
+priv fn asking(r: kit.Roam) -> str needs { kit.Door } { r.get("/api/requests").pick("0.call") }
+
+priv fn press(r: kit.Roam, c: kit.Chat, call: str, value: str) -> u16 needs { kit.Door } { r.post("/api/sessions/${c.id}/answer", "{\"call\":${kit.quoted(call)},\"value\":$value}").status }
+
+@tag("real")
+@timeout(secs: 120)
+test "the model has Roam's own tools, and a script has those of every app" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        r.say(c, "hi")?
+        let told = kit.each(kit.pick(c.request(), "system"), "text")
+        assert kit.each(kit.pick(c.request(), "tools"), "name") == "read write edit bash wait codemode" && told.contains("- chat: Ask the person something")
+        assert told.contains("<codemode>\nIn scripts, the tools you are offered resolve to text, except: `tools.write()`, `tools.edit()` to `{ path }`; `tools.bash()` to `{ output, code }`")
+        // What it gets: a text, data also of a command that failed, and what a plugin answers.
+        std.sys.write_text("${r.dir}/a.txt", "one line\n")?
+        let all = after(r, c, "const t = await tools.read({ path: 'a.txt' }); const ran = await tools.bash({ command: 'echo out; exit 3' }); text('shown'); return [t, ran.code, ran.output, (await tools.things.list({})).length >= 0];")?
+        assert all.starts_with("Script completed\nWall time 0.") && out_of(all) == "==> text 1/2 <==\nshown\n==> text 2/2 <==\n[\"one line\\n\",3,\"out\\n\",true]"
+        // Its calls are in the log, and the model hears nothing of them.
+        let made = calls_of(c)
+        assert made[0].tool == "read" && !made[0].failed && made[0].text == "one line\n" && made[1].tool == "bash" && made[1].failed && made[1].text.contains("command failed: code(3)")
+        let heard = kit.pick(c.request(), "messages")
+        assert heard.contains(r#""name":"codemode""#) && !heard.contains(r#""name":"read""#) && !heard.contains(r#""name":"bash""#)
+        // What goes wrong: a tool's own failure, an input that doesn't fit, a plugin's refusal, and a tool that isn't there.
+        let wrong = after(r, c, "const all = await Promise.allSettled([tools.read({ path: 'nope' }), tools.things.rename({ name: 'x' }), tools.chat__ask({ question: '', answers: [] })]); return all.map((r) => r.reason.message)")?
+        assert wrong.contains("[\"could not read ") && wrong.contains("the input needs the field `thing`") && wrong.contains("a question needs words")
+        assert after(r, c, "return await tools.computers__trust({ id: '1' })")?.contains("there is no tool computers__trust now")
+        r.say(c, r#"RUN! {"name":"things__list","input":{}}"#)?
+        assert c.result().contains("call it from a codemode script, as `await tools.things__list(args)`")
+        let looked = after(r, c, "text(await api('chat')); return await searchTools('rename a chat', { limit: 1 })")?
+        assert looked.contains("tools.chat__ask(args: { question: string /* One sentence */;") && looked.contains(r#"[{"name":"things__rename""#)
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a script's long output and its pictures are files, and what it stores is there for the next one" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let long = after(r, c, "return 'x'.repeat(100000)")?
+        let file = (long.split("[Full output: ").get_cloned(1) ?? "").split(" (read with offset/limit)]")[0].clone()
+        assert long.contains("tokens truncated…") && std.sys.Fs.stat(file)?.len == 100_000
+        // The script itself gets more than the model would.
+        assert out_of(after(r, c, "return (await tools.bash({ command: 'head -c 300000 /dev/zero | tr \"\\\\0\" a' })).output.length")?) == "300000"
+        let drawn = after(r, c, "image('data:image/png;base64,${kit.PNG}')")?
+        let picture = (drawn.split("[Picture saved to ").get_cloned(1) ?? "").split(" (image")[0].clone()
+        assert picture.starts_with("${r.data}/sessions/${c.id}/images/") && std.sys.Fs.exists(picture)? && kit.pick(c.request(), "messages").contains(r#""type":"image""#)
+        let _ = after(r, c, "store('n', 4)")?
+        assert out_of(after(r, c, "return load('n') + 1")?) == "5"
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "calls of a script run beside each other, and end with it" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        // Each of the four goes on only once all are there.
+        assert out_of(after(r, c, "const r = await Promise.all([1, 2, 3, 4].map((n) => tools.bash({ command: `touch at-$${n}; until [ -e at-1 ] && [ -e at-2 ] && [ -e at-3 ] && [ -e at-4 ]; do sleep 0.02; done; echo $${n}`, timeout: 60 }))); return r.map((x) => x.output.trim()).join('')")?) == "1234"
+        // More than there are hands for.
+        assert out_of(after(r, c, "const r = await Promise.all(Array.from({ length: 40 }, (_, n) => tools.bash({ command: `echo $${n}` }))); return r.reduce((all, x) => all + Number(x.output), 0)")?) == "780"
+        assert out_of(after(r, c, "const r = await Promise.all(['a', 'b'].map((name) => tools.subagents__spawn({ name, task: 'Say ' + name, wait: true }))); return r.map((x) => x.text.trim())")?) == r#"["Done: Say a","Done: Say b"]"#
+        let late = after(r, c, "// @options: {\"timeout_ms\": 1500}\nawait tools.bash({ command: 'sleep 59.${r.port}' })")?
+        let made = calls_of(c)
+        assert late.contains("Script timed out: It ran longer than its 1500 ms.") && late.contains("bash (cancelled)") && made[made.len() - 1].text == "The script ended before this was done." && !kit.runs("sleep 59.${r.port}")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a script that was cut off goes on, and does nothing twice" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, js("const a = (await tools.bash({ command: 'echo a >> did; echo a' })).output; const b = await tools.bash({ command: 'echo b >> did; sleep 58.${r.port}' }).catch((e) => e.message); return a + b"))
+        assert kit.soon { => kit.runs("sleep 58.${r.port}") }
+        let old = leader(c)
+        std.sys.Process.kill(std.num.parse_u64(old.trim())?, 9)?
+        kit.end_session(old)
+        assert c.is_done() && c.count("resumed") == 1 && out_of(c.result()).starts_with("a\nYou were cut off while this ran") && std.sys.Fs.read_text("${r.dir}/did")? == "a\nb\n"
+        for f in std.sys.Fs.list("${c.dir()}/scripts")? { assert !f.name.ends_with(".jsonl") }
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a script waits for a person without a program, also over a restart" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, js("const before = (await tools.bash({ command: 'echo x >> once; echo x' })).output.trim(); const said = await $GO_ON; return [before, said, (await tools.bash({ command: 'echo after' })).output.trim()]"))
+        assert kit.soon { => waits_alone(c) } && r.get("/api/sessions").pick("0.state") == "needs-you"
+        r.restart()?
+        assert press(r, c, asking(r), "\"Yes\"") == 204 && c.is_done() && out_of(c.result()) == r#"["x","Yes","after"]"# && std.sys.Fs.read_text("${r.dir}/once")? == "x\n"
+        // Of two that wait one goes on by its time, and the other waits on.
+        let _ = r.program().say(c.id, js("const r = await Promise.all([$GO_ON, tools.wait({ seconds: 1, reason: 'for a test' })]); return [r[0], r[1].left]"))
+        assert kit.soon { => c.log().contains("The time is up") && waits_alone(c) }
+        assert press(r, c, asking(r), "\"No\"") == 204 && c.is_done() && out_of(c.result()) == r#"["No",0]"#
+        // A message ends the question, and the agent reads it.
+        let _ = r.program().say(c.id, js("return await $GO_ON"))
+        assert kit.soon { => waits_alone(c) }
+        r.say(c, "something else")?
+        assert c.result().contains("They wrote a message instead") && c.answer() == "Done: something else"
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a script that waits ends by its time limit or by Stop, and an answer comes too late" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, js("// @options: {\"timeout_ms\": 6000}\nreturn await $GO_ON"))
+        assert kit.soon { => waits_alone(c) }
+        let call = asking(r)
+        assert c.is_done() && c.result().contains("Script timed out") && press(r, c, call, "\"Yes\"") == 409
+        let _ = r.program().say(c.id, js("return await $GO_ON"))
+        assert kit.soon { => waits_alone(c) }
+        call = asking(r)
+        assert r.post("/api/sessions/${c.id}/stop", "").status == 204 && press(r, c, call, "\"Yes\"") == 409 && c.ends(1) == "stopped" && c.rests()
+        // Stop also ends what runs, and a script that never comes to an end.
+        let _ = r.program().say(c.id, js("await Promise.all([1, 2].map(() => tools.bash({ command: 'sleep 57.${r.port}' }))); while (true) {}"))
+        assert kit.soon { => kit.runs("sleep 57.${r.port}") }
+        let old = leader(c)
+        assert r.post("/api/sessions/${c.id}/stop", "").status == 204 && kit.soon { => is_gone(old) && !kit.runs("sleep 57.${r.port}") } && c.ends(1) == "stopped"
+        r.say(c, "still there?")?
+        assert c.answer() == "Done: still there?"
+    }
+}

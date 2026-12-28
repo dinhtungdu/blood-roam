@@ -1,0 +1,158 @@
+namespace prompt.server
+
+/// Makes a file with the folders around it.
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+/// A home folder of the test's own and a repository, with files of every kind around `REPO/app`. Answers that folder.
+priv fn files_in(dir: str) -> str needs { std.sys.Fs, kit.System } fails { std.sys.IoError } {
+    let home = "$dir/home"
+    let repo = "$dir/it's a repo"
+    let _ = kit.set_env("HOME", home)
+    std.sys.Fs.make_dir_all("$repo/.git")?
+    put("$home/.config/pi/AGENTS.md", "HOME-RULES")?
+    put("$repo/AGENTS.md", "TOP-RULES é")?
+    put("$repo/CLAUDE.md", "SECOND-RULES")?
+    put("$repo/app/CLAUDE.md", "APP-RULES")?
+    put("$repo/.agents/skills/release/SKILL.md", "---\nname: release\ndescription: Cut a release\n---\nSTEP-ONE\n")?
+    put("$dir/.agents/skills/outside/SKILL.md", "---\ndescription: OUTSIDE-SKILL\n---\nx\n")?
+    put("$home/.agents/skills/tidy/SKILL.md", "---\ndescription: Tidy up\ndisable-model-invocation: true\n---\nTIDY-STEPS\n")?
+    put("$repo/app/.pi/prompts/review.md", "---\ndescription: Review a file\nargument-hint: FILE\n---\nNEAR review of $$1.\n")?
+    put("$home/.config/pi/prompts/review.md", "far review")?
+    "$repo/app"
+}
+
+/// Whether the words stand in a text in this order.
+priv fn in_order(text: str, words: [str]) -> bool {
+    let from: u64 = 0
+    for w in words { from = text.find_from(w, from) ?? return false }
+    true
+}
+
+test "the files around a folder count, the nearest first, and nothing from above the repository" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let at = files_in(dir)?
+        let all = look(.None, at, [])?
+        let words = told([], ["roam", "1"], all, [])
+        assert in_order(words, ["HOME-RULES", "TOP-RULES é", "APP-RULES"]) && !words.contains("SECOND-RULES")
+        // A skill is named with where it is, and its text is only read when it is needed.
+        assert words.contains("<description>Cut a release</description>") && words.contains("it's a repo/.agents/skills/release/SKILL.md</location>") && !words.contains("STEP-ONE")
+        assert !words.contains("Tidy up") && !words.contains("OUTSIDE-SKILL")
+        assert filled(all, "/review 'a b.txt'") == "NEAR review of a b.txt."
+        let named = filled(all, "Please @tidy, now.")
+        assert named.starts_with("Please @tidy, now.") && named.contains("TIDY-STEPS")
+        let without = look(.None, at, ["template project", "agents project"])?
+        assert filled(without, "/review x").contains("far review") && !told([], ["roam"], without, []).contains("TOP-RULES")
+    }
+}
+
+/// What the agents of a chat are told by this plugin.
+priv fn told_in(chat: str) -> str needs { host.Plugin, host.Reach } {
+    let c = inside.from(inside.agents(chat), chat)
+    c.method = "prompt"
+    host.Plugin.call(c) catch { host.Refused { message } => message.clone() }
+}
+
+/// What a message of a person becomes.
+priv fn said_in(chat: str, text: str) -> str needs { host.Plugin, host.Reach } {
+    let c = inside.from(inside.owner(), chat)
+    c.method = "message"
+    c.input = std.json.encode(roam.Message { text: text.clone() })
+    kit.pick(host.Plugin.call(c) ?? "", "text")
+}
+
+priv fn write_in(by: roam.Who, at: str, text: str) -> str needs { host.Reach } { inside.ask(by, at, "prompt/write", std.json.encode(Write { at: at.clone(), text: text.clone() })) }
+
+/// All texts that a place is told, with a space between.
+priv fn texts(at: str) -> str needs { host.Reach } { kit.each(kit.pick(inside.ask(inside.owner(), at, "prompt/here", "null"), "told"), "text") }
+
+test "instructions hold in their place and below, and add up" {
+    provide { kit.Real, host.Posix, Prompt } {
+        let dir = inside.run_plugin("prompt", about())?
+        defer kit.sweep(dir)
+        let one = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        let two = host.begin_conversation(host.Begin { text: "b", cwd: dir.clone() })?
+        assert write_in(inside.owner(), "roam", "FOR-ALL") == "null" && write_in(inside.owner(), one, "FOR-ONE") == "null"
+        assert in_order(told_in(one), ["FOR-ALL", "FOR-ONE"]) && told_in(two).contains("FOR-ALL") && !told_in(two).contains("FOR-ONE")
+        assert write_in(inside.owner(), "77", "x").contains("nothing here")
+        // A place can have several, and any of them can be disabled further down.
+        let house = kit.pick(inside.ask(inside.owner(), "roam", "prompt/make-instructions", r#"{"at":"roam","name":"House","input":{"text":"SECOND-TEXT"}}"#), "")
+        assert told_in(one).contains("for=\"all chats\" name=\"House\"") && texts(one) == "FOR-ALL SECOND-TEXT FOR-ONE"
+        let me = inside.from(inside.owner(), "roam")
+        host.change(me, "hide", house, host.session_of(one))?
+        assert !told_in(one).contains("SECOND-TEXT") && told_in(two).contains("SECOND-TEXT")
+        // An agent of a chat below reads one by its id.
+        assert inside.ask(inside.agents(two), two, "prompt/text", "{\"thing\":\"$house\"}") == r#"{"text":"SECOND-TEXT"}"#
+        // One that is written again is still the same, and an empty text deletes it.
+        assert write_in(inside.owner(), one, "ONE-MORE") == "null" && texts(one) == "FOR-ALL ONE-MORE"
+        assert inside.ask(inside.owner(), "roam", "prompt/write", "{\"at\":\"roam\",\"thing\":\"$house\",\"text\":\"\"}") == "null" && texts(two) == "FOR-ALL"
+    }
+}
+
+test "who may change what agents are told" {
+    provide { kit.Real, host.Posix, Prompt } {
+        let dir = inside.run_plugin("prompt", about())?
+        defer kit.sweep(dir)
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+        let me = inside.from(inside.owner(), "roam")
+        // An editor of one chat can change it there, and not for all.
+        let _ = host.people(me, "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"participant\"}")?
+        assert write_in(inside.kim(), chat, "KIM").contains("role")
+        let _ = host.people(me, "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"editor\"}")?
+        assert write_in(inside.kim(), "roam", "KIM").contains("nothing here") && write_in(inside.kim(), chat, "KIM") == "null"
+        // An agent is an editor of its chat, and that isn't enough. Once it is admin its chat is private, for as long as that lasts.
+        let agent = inside.agents(chat)
+        assert !(write_in(agent, chat, "AGENT") == "null") && told_in(chat).contains("You can't write there yourself")
+        let _ = host.people(me, "role", "{\"at\":\"roam\",\"who\":\"agent/$chat\",\"role\":\"admin\"}")?
+        assert write_in(agent, "roam", "FROM-AGENT") == "null" && in_order(told_in(chat), ["FROM-AGENT", "KIM", "- \"roam\" for all chats"])
+        let shared = host.people(me, "shared", "{\"at\":\"$chat\"}")?
+        assert kit.pick(shared, "private") == "true" && kit.each(kit.pick(shared, "people"), "who").contains("agent/$chat")
+        assert ((try host.people(me, "private", "{\"at\":\"$chat\",\"on\":false}")).err().map({ move e => e.message }) ?? "").contains("stays private")
+    }
+}
+
+/// Who says how files of a kind are used in a chat, and how: "roam true true".
+priv fn used_in(chat: str, what: str) -> str needs { host.Reach } {
+    let here = inside.ask(inside.owner(), chat, "prompt/here", "null")
+    for i in 0..3 { if kit.pick(here, "used.$i.what") == what { return "${kit.pick(here, "used.$i.at")} ${kit.pick(here, "used.$i.home")} ${kit.pick(here, "used.$i.project")}" } }
+    ""
+}
+
+/// The setting that says so.
+priv fn setting_in(chat: str, what: str) -> str needs { host.Reach } {
+    let here = inside.ask(inside.owner(), chat, "prompt/here", "null")
+    for i in 0..3 { if kit.pick(here, "used.$i.what") == what { return kit.pick(here, "used.$i.thing") } }
+    ""
+}
+
+priv fn use(at: str, what: str, home: bool, project: bool) -> str needs { host.Reach } { inside.ask(inside.owner(), at, "prompt/set", std.json.encode(Set { what: what.clone(), at: at.clone(), home, project })) }
+
+test "a place says which files are used, and a nearer one takes over" {
+    provide { kit.Real, host.Posix, Prompt } {
+        let dir = inside.run_plugin("prompt", about())?
+        defer kit.sweep(dir)
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: files_in(dir)? })?)
+        // The settings of all of Roam come by themselves.
+        assert used_in(chat, "agents") == "roam true true" && kit.soon({ => !setting_in(chat, "skill").is_empty() && !setting_in(chat, "agents").is_empty() && !setting_in(chat, "template").is_empty() })
+        assert use("roam", "agents", true, false) == "null" && use(chat, "template", false, false) == "null"
+        assert told_in(chat).contains("HOME-RULES") && !told_in(chat).contains("TOP-RULES") && said_in(chat, "/review x") == "/review x"
+        assert used_in(chat, "template") == "$chat false false" && used_in(chat, "agents") == "roam true false"
+        assert use("roam", "agents", true, true) == "null" && use(chat, "template", true, false) == "null"
+        assert told_in(chat).contains("TOP-RULES") && said_in(chat, "/review x").starts_with("far review")
+        let me = inside.from(inside.owner(), chat)
+        host.change(me, "delete", setting_in(chat, "template"), "")?
+        assert used_in(chat, "template") == "roam true true" && said_in(chat, "/review x") == "NEAR review of x."
+        // The one of all of Roam stays, and can be disabled in a chat.
+        let skills = setting_in(chat, "skill")
+        assert ((try host.change(me, "delete", skills, "")).err().map({ move e => e.message }) ?? "").contains("comes with its plugin and stays")
+        assert told_in(chat).contains("Cut a release")
+        host.change(me, "hide", skills, chat)?
+        assert !told_in(chat).contains("Cut a release")
+        host.change(me, "show", skills, chat)?
+        assert told_in(chat).contains("Cut a release")
+    }
+}

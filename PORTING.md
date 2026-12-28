@@ -350,7 +350,7 @@ The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and
 - `codemode/source.blood` reads `// @options:`, for the time limit and the length of the output.
 - `codemode/{declare,discover,rank,output}.blood` are Pi's `declarations.ts`, `discovery.ts`, `ranking.ts` and `output.ts`. For 110 tools and 24 questions, also with nasty schemas, their answers were the same as Pi's, letter for letter.
 
-**In the agent.** `agent/script.blood`, tested by `test/scripts.sh`.
+**In the agent.** `agent/script.blood`, tested by `test/real/scripts_tests.blood`.
 
 - Each call of a script goes through `run_call`, as one of the model does: hooks, roles, the tools that a subagent was given, and the shapes. A call that was cut off runs again only if its tool is safe.
 - Calls beside each other run at the same time, up to 16, each in a program of its own (`agent hand`). So one that breaks down, or that nobody needs any more, ends alone.

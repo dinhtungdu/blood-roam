@@ -40,7 +40,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] MCP: signing in to a real server. Three real ones were connected to, two at an address and one as a program, and one that asks for a sign-in was only seen to ask. Also a real model that adds one from a plain request
 - [ ] Stop in a chat doesn't tell a plugin, so a long call at an MCP server goes on there
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
-- [ ] Code mode on Linux. It compiles there, but `codemode/run_tests.blood` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
+- [ ] Code mode on Linux. It compiles there, but `codemode/run_tests.blood` and `test/real/scripts_tests.blood` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 
 - [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
 

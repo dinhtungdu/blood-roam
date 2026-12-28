@@ -1,0 +1,20 @@
+namespace debug.server
+
+test "an editor sees each request with all that the model was told, and nobody else does" {
+    provide { kit.Real, host.Posix, Debug } {
+        let dir = inside.run_plugin("debug", about())?
+        defer kit.sweep(dir)
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+        let c = kit.Chat { data: "$dir/data", id: chat.clone() }
+        std.sys.write_text(host.told_path(c.dir(), 0), std.json.encode(host.Told { text: "You are the agent", tools: [host.GivenTool { name: "bash" }] }))?
+        c.write(r#"{"kind":"prompt","seen":0}"#)
+        c.write(r#"{"kind":"assistant","seen":2,"provider":"anthropic","model":"test","blocks":[{"kind":"call","id":"1","name":"bash","input":"{}"}],"usage":{"input":1000,"cost":0.002}}"#)
+        c.write(r#"{"kind":"result","call_id":"1","tool":"bash","text":"x"}"#)
+        let steps = kit.pick(inside.ask(inside.owner(), chat, "debug/steps", "{}"), "steps")
+        assert kit.each(steps, "kind") == "user told ask result" && kit.pick(steps, "2.used.input") == "1000" && kit.pick(steps, "2.used.cost") == "0.002"
+        let told = inside.ask(inside.owner(), chat, "debug/text", "{\"id\":${kit.pick(steps, "1.id")}}")
+        assert kit.pick(told, "text") == "You are the agent" && kit.each(kit.pick(told, "tools"), "name") == "bash"
+        let _ = host.people(inside.from(inside.owner(), "roam"), "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"participant\"}")?
+        assert inside.ask(inside.kim(), chat, "debug/steps", "{}").contains("role")
+    }
+}

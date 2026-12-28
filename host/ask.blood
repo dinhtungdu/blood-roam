@@ -80,7 +80,8 @@ pub fn other(name: str, method: str, input: str) -> str needs { std.sys.Clock, s
 pub fn other_for(c: Call, name: str, method: str, input: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Refused } {
     let to = roam.member(name)
     let asked = Call { method: method.clone(), input: input.clone(), cwd: c.cwd.clone(), session: c.session.clone(), conversation: c.conversation.clone(), at: c.at.clone(), version: to.version, by: c.by.clone() }
-    let _ = of_roam("check", std.json.encode(Check { plugin: to.plugin.clone(), call: asked.clone() }))?
+    let no = refusal("../../run", to.plugin, asked)?
+    if !no.code.is_empty() { fail Refused { message: no.message.clone() } }
     ask("../../run", to.plugin, asked, 60)?
 }
 

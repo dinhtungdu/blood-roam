@@ -1,6 +1,6 @@
 Package {
     name: "kit"
-    ffi: Ffi { symbols: ["fork", "getppid", "_exit", "getsid", "chdir", "close"] }
+    ffi: Ffi { symbols: ["fork", "getppid", "_exit", "getsid", "chdir", "close", "setenv"] }
     deps: [
         Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }
         Dep { name: "roam", caps: [] }

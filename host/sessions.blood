@@ -520,6 +520,8 @@ pub shareable extern service Posix { fn getsid(pid: i32) -> i32 = "getsid"; }
 /// when its parent ends or when it gets a group of its own, so none is missed. `ps` can't show the session on a Mac, and `pkill` has no option for it.
 priv fn end_all(leader: str) needs { Posix, std.sys.Process } fails { std.sys.IoError } {
     let id = std.num.parse_i64(leader) ?? return
+    // The one that leads goes first. Otherwise an agent whose command ended before it wrote down what came of that, and went on.
+    if Posix.getsid(id.to_i32()).to_i64() == id { std.sys.Process.kill(id.to_u64(), 9) ?? () }
     let ended: std.Map<str, bool> = std.Map.new()
     let more = true
     // Again until there is none left, because one that wasn't ended yet can have started another.

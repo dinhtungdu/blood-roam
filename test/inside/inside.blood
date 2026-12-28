@@ -53,6 +53,13 @@ pub fn open() -> kit.Person needs { std.sys.Fs, std.sys.Clock.TestControl, std.s
 /// A chat with its files.
 pub fn chat(id: str) -> kit.Chat { kit.Chat { data: DATA.clone(), id: id.clone() } }
 
+/// Has the agent of a chat look whether there is something to do, as the server does it once a second. Only for what comes in without a message.
+pub fn wake(id: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("$HOME/bin/agent")
+    for a in ["start", host.conversation_dir(DATA, id), WORK.clone()] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd) ?? return
+}
+
 /// Runs an agent at once and to its end where the server would start a program.
 pub layer Agents: std.sys.Process needs { std.sys.Process, ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
@@ -99,25 +106,76 @@ pub layer Server: http.Exchange needs { world.World, server.Ears, server.Files, 
 /// All is real here but the server, the people and the models. Things of the plugin's own kinds and projects are made without asking anyone, so call the layer's `make` and `step` yourself.
 /// Answers the folder of this test, which has Roam's in `data`. Remove it with `defer kit.sweep(dir)`.
 pub fn be_plugin(name: str, about: roam.About) -> str needs { kit.Real, host.Posix } fails { kit.Broke } {
-    let dir = kit.folder()?
-    let data = "$dir/data"
-    try { for d in ["$data/run", "$data/sessions", "$data/plugin-data/$name"] { std.sys.Fs.make_dir_all(d)? } } catch { std.sys.IoError { kind, path } => fail kit.Broke { why: "$kind: $path" } }
-    let parent = std.sys.Process.pid().to_i32()
+    let (dir, parent) = place_for(name)?
     if kit.System.fork() == 0 {
-        provide { People, Core(data) } {
-            world.change<()>({ mut t => .Ok(t.learn([("chats", projects()), (name.clone(), about.clone())])) }) ?? ()
-            world.serve_core(data, { => wait_for(parent) }) ?? ()
+        provide { People, Core("$dir/data") } {
+            know(name, about)
+            world.serve_core("$dir/data", { => wait_for(parent) }) ?? ()
         }
         kit.System.exit_now(0)
     }
-    for one in ["chats", name.clone()] {
-        if kit.System.fork() != 0 { continue }
-        provide { Willing } { host.serve_at("$data/run/$one.sock", roam.About {}, { => wait_for(parent) }) ?? () }
+    for one in ["chats", name.clone()] { stand_by(dir, one, parent) }
+    if !is_up(dir, name) { fail kit.Broke { why: "Roam does not answer the plugin" } }
+    dir
+}
+
+/// The same with the plugin's layer in a program of its own too, as in Roam, so its `make`, its `step` and its settings that come by themselves are real. The layer has to keep nothing outside of its calls that this test looks at.
+/// Ask it with `inside.ask`, or its layer right here, as `provide { kit.Real, host.Posix, Prompt } { let dir = inside.run_plugin("prompt", about())? ... }`. Kim is there too, and has no role.
+pub fn run_plugin(name: str, about: roam.About) -> str needs { kit.Real, host.Posix, host.Plugin } fails { kit.Broke } {
+    let (dir, parent) = place_for(name)?
+    let run = "$dir/data/run"
+    let all = about.clone()
+    all.roam = roam.VERSION
+    for m in host.makers(about) { all.methods.push(m.clone()) }
+    std.sys.write_text("$run/$name.sock.about", std.json.encode(all)) ?? ()
+    if kit.System.fork() == 0 {
+        provide { People, Core("$dir/data") } {
+            know(name, about)
+            world.change<()>({ mut t => .Ok(t.book.people.push(world.Person { id: kim().id, name: kim().name })) }) ?? ()
+            world.serve_core("$dir/data", { => do_steps(dir, parent) }) ?? ()
+        }
         kit.System.exit_now(0)
     }
-    let is_up = kit.soon { => (std.sys.Fs.exists("$data/run/roam.sock") ?? false) && (std.sys.Fs.exists("$data/run/chats.sock") ?? false) && (std.sys.Fs.exists("$data/run/$name.sock") ?? false) }
-    if !is_up || !kit.work_in("$data/plugin-data/$name") { fail kit.Broke { why: "Roam does not answer the plugin" } }
+    stand_by(dir, "chats", parent)
+    serve_beside(dir, name, all, parent)
+    if !is_up(dir, name) { fail kit.Broke { why: "Roam does not answer the plugin" } }
     dir
+}
+
+/// The folder of a test that is a plugin, and this program's own number.
+priv fn place_for(name: str) -> (str, i32) needs { kit.Real } fails { kit.Broke } {
+    let dir = kit.folder()?
+    try { for d in ["run", "sessions", "plugin-data/$name"] { std.sys.Fs.make_dir_all("$dir/data/$d")? } } catch { std.sys.IoError { kind, path } => fail kit.Broke { why: "$kind: $path" } }
+    (dir, std.sys.Process.pid().to_i32())
+}
+
+priv fn know(name: str, about: roam.About) needs { world.World } { world.change<()>({ mut t => .Ok(t.learn([("chats", projects()), (name.clone(), about.clone())])) }) ?? () }
+
+/// A program with the layer that is there now, in the plugin's folder.
+priv fn serve_beside(dir: str, name: str, about: roam.About, parent: i32) needs { kit.Real, host.Posix, host.Plugin } {
+    if kit.System.fork() != 0 { return }
+    if kit.work_in("$dir/data/plugin-data/$name") { host.serve_at("$dir/data/run/$name.sock", about, { => wait_for(parent) }) ?? () }
+    kit.System.exit_now(0)
+}
+
+/// A program that answers for a plugin that has nothing against any thing.
+priv fn stand_by(dir: str, name: str, parent: i32) needs { kit.Real, host.Posix } {
+    if kit.System.fork() != 0 { return }
+    provide { Willing } { host.serve_at("$dir/data/run/$name.sock", roam.About {}, { => wait_for(parent) }) ?? () }
+    kit.System.exit_now(0)
+}
+
+priv fn is_up(dir: str, name: str) -> bool needs { kit.Real } {
+    kit.soon({ => (std.sys.Fs.exists("$dir/data/run/roam.sock") ?? false) && (std.sys.Fs.exists("$dir/data/run/chats.sock") ?? false) && (std.sys.Fs.exists("$dir/data/run/$name.sock") ?? false) }) && kit.work_in("$dir/data/plugin-data/$name")
+}
+
+/// Does what the server does again and again while the test runs.
+priv fn do_steps(dir: str, parent: i32) needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio, kit.System } {
+    let later: std.Map<str, world.Later> = std.Map.new()
+    while kit.System.getppid() == parent {
+        world.do_steps("$dir/data", mut later)
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
 }
 
 priv fn wait_for(parent: i32) needs { kit.System, std.sys.Clock } { while kit.System.getppid() == parent { std.sys.Clock.sleep(std.time.millis(100)) } }
@@ -135,5 +193,28 @@ layer Core(root: str): host.Plugin needs { world.World, host.Reach, host.Posix, 
     fn work() -> Option<i64> { .None }
 }
 
+/// The one who asks when a test doesn't say otherwise, and someone else, who has no role before they are given one.
+pub fn owner() -> roam.Who { roam.Who { kind: "person", id: world.OWNER.clone(), name: "Owner" } }
+pub fn kim() -> roam.Who { roam.Who { kind: "person", id: "5", name: "Kim" } }
+
+/// The agents of a chat.
+pub fn agents(chat: str) -> roam.Who { roam.Who { kind: "agent", id: host.session_of(chat) } }
+
+/// Asks the plugin from a place, with every check on who may and on what they give: `inside.ask(inside.kim(), "roam", "prompt/write", json)`. A refusal is answered in its words.
+pub fn ask(by: roam.Who, at: str, what: str, input: str) -> str needs { host.Reach } {
+    let words = what.split("/")
+    host.other_for(from(by, at), words[0], words.get_cloned(1) ?? "", input) catch { host.Refused { message } => message.clone() }
+}
+
+/// A call of nothing yet, by someone in a place.
+pub fn from(by: roam.Who, at: str) -> host.Call needs { host.Reach } {
+    let c = host.Call { method: "", at: if at == "roam" { "" } else { host.session_of(at) }, by: by.clone() }
+    if (try host.session(at)).is_ok() {
+        c.session = host.session_of(at)
+        c.conversation = host.conversation_id(at)
+    }
+    c
+}
+
 /// A question to a plugin by the owner, from all of Roam. Change what should be otherwise, such as `by` and `at`.
-pub fn asked(method: str, input: str) -> host.Call { host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "person", id: world.OWNER.clone(), name: "Owner" } } }
+pub fn asked(method: str, input: str) -> host.Call { host.Call { method: method.clone(), input: input.clone(), by: owner() } }

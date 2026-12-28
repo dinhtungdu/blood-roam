@@ -1,0 +1,33 @@
+namespace context.server
+
+/// The environment with the stand-in's list of models.
+priv fn models_in(dir: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/models.json", kit.models(0))?
+    std.sys.EnvMap.from([("ROAM_MODELS", "$dir/models.json")]) ?? std.sys.EnvMap.empty()
+}
+
+test "everybody in a chat sees what it cost, and only an editor changes what its agent knows" {
+    provide { kit.Real, host.Posix } {
+        let lists = kit.folder()?
+        defer kit.sweep(lists)
+        provide { Context(models_in(lists)?) } {
+            let dir = inside.run_plugin("context", about())?
+            defer kit.sweep(dir)
+            let chat = host.session_of(host.begin_conversation(host.Begin { text: "What does the till say?", cwd: dir.clone(), model: "anthropic/test" })?)
+            let c = kit.Chat { data: "$dir/data", id: chat.clone() }
+            assert inside.ask(inside.owner(), chat, "context/shorten", "{}") == "Nothing to shorten yet."
+            c.write(r#"{"kind":"prompt","data":{"instructions":400}}"#)
+            c.write(r#"{"kind":"assistant","seen":2,"provider":"anthropic","model":"test","blocks":[{"kind":"text","text":"It says closed"}],"usage":{"input":1000,"output":200,"cost":0.002}}"#)
+            let _ = host.people(inside.from(inside.owner(), "roam"), "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"participant\"}")?
+            for what in ["handoff", "shorten"] { assert inside.ask(inside.kim(), chat, "context/$what", r#"{"text":"x"}"#).contains("role") }
+            let f = inside.ask(inside.kim(), chat, "context/figures", "{}")
+            assert kit.pick(f, "context") == "1200" && kit.pick(f, "window") == "200000" && kit.pick(f, "asks") == "1" && kit.pick(f, "cost") == "0.002"
+            assert kit.each(kit.pick(f, "fills"), "of") == "instructions messages answers" && kit.each(kit.pick(f, "agents"), "conversation") == "$chat.1"
+            assert inside.ask(inside.owner(), chat, "context/handoff", r#"{"text":" "}"#).contains("note is empty")
+            assert inside.ask(inside.owner(), chat, "context/shorten", r#"{"text":"the till"}"#).contains("shortened") && c.ends(1) == "shorten"
+            assert inside.ask(inside.agents(chat), chat, "context/handoff", r#"{"text":"Go on"}"#).contains("fresh start") && c.ends(1) == "fresh"
+            // The agent's own note is from nobody else.
+            assert kit.pick(c.events()[c.events().len() - 1].line, "by").is_empty()
+        }
+    }
+}

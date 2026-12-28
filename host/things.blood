@@ -45,7 +45,7 @@ pub fn with_thing<T: std.Json, R, E>(id: str, move start: T, body: (mut T) -> R 
 }
 
 /// The methods that make things, which every plugin with kinds has.
-priv fn makers(about: roam.About) -> Vec<roam.Method> {
+fn makers(about: roam.About) -> Vec<roam.Method> {
     let out: Vec<roam.Method> = []
     for k in about.kinds {
         let shape = if k.takes.is_null() { roam.shape<ToMakeEmpty>() } else {

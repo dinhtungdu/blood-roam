@@ -9,3 +9,23 @@ test "a message goes through the server to an agent and back" {
         assert c.result() == "wrote /work/a" && c.ends(1) == "done" && owner.get("/api/sessions").pick("0.title").starts_with("RUN")
     }
 }
+
+/// A plugin that says who may ask it and leaves the looking to Roam.
+layer Till: host.Plugin {
+    fn call(c: host.Call) -> str fails { host.Refused } { "\"${c.method} for ${c.by.name}\"" }
+
+    fn work() -> Option<i64> { .None }
+}
+
+test "a plugin that asks another in someone's name can do no more there than they can" {
+    provide { kit.Real, host.Posix, Till } {
+        let dir = run_plugin("till", roam.About { methods: [
+            roam.Method { name: "look", people: "viewer", agents: "viewer" }
+            roam.Method { name: "empty", people: "admin", agents: "admin", at: "roam" }
+        ] })?
+        defer kit.sweep(dir)
+        let chat = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        assert ask(owner(), "roam", "till/empty", "null") == "\"empty for Owner\"" && ask(agents(chat), chat, "till/look", "null").starts_with("\"look")
+        assert ask(agents(chat), chat, "till/empty", "null").contains("need the role admin in all of Roam") && ask(kim(), "roam", "till/look", "null").contains("nothing here")
+    }
+}

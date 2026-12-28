@@ -253,6 +253,23 @@ test "what was refused changes nothing, and what comes after it is kept" {
     }
 }
 
+test "admin for a while also ends when it ran out while nothing was up" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("roam-world")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        provide { Kept(root) } {
+            let _ = change({ mut t => try t.add(SESSION, "Buttons", ROOT, person(OWNER), 7, "") })?
+            change<()>({ mut t => try t.lend(person(OWNER), "7", "7", 200, 100) })?
+        }
+        provide { Kept(root) } {
+            assert look({ t => t.has_late(200) && t.role("agent/7", "7") == ADMIN })?
+            change<()>({ mut t => .Ok(t.end_late(200)) })?
+        }
+        provide { Kept(root) } { assert look({ t => t.lent_at("7").is_empty() && t.role("agent/7", "7") == EDITOR })? }
+    }
+}
+
 test "a damaged table lets nobody in" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("roam-world")?

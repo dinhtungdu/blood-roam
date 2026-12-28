@@ -73,6 +73,13 @@ pub fn Chat.answer(c: Chat) -> str needs { std.sys.Fs } {
     out.trim().clone()
 }
 
+/// The messages that the agent got, as the chat shows them, with who sent them: "Kim: hello".
+pub fn Chat.heard(c: Chat) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in c.events() { if e.kind == "user" { out.push("${pick(e.line, "by.name")}: ${e.text}") } }
+    out
+}
+
 /// What came of the model's calls, the newest last. Those that a script made are not there.
 pub fn Chat.results(c: Chat) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []

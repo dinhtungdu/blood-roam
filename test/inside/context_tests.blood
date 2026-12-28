@@ -1,0 +1,50 @@
+/// What an agent has in its head: a summary that someone asks for, and a fresh start.
+namespace inside
+
+/// Whether a list would show news of the first chat.
+priv fn news(p: kit.Person) -> str needs { kit.Door } {
+    let all = p.get("/api/sessions")
+    "[${all.pick("0.state")}] ${all.pick("0.answered")} ${all.pick("0.touched")}"
+}
+
+test "a chat that is shortened by hand goes on with the summary, and that is no news" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        for text in ["The secret word is Zanzibar", "And the till is red", "HOW MANY"] { let _ = me.say(c.id, text) }
+        assert c.answer() == "I was given 5."
+        let before = news(me)
+        std.sys.Clock.sleep(std.time.seconds(5))
+        host.shorten_in(DATA, c.id, "the till", owner())?
+        wake(c.id)
+        assert c.ends(2) == "shortening summary" && c.events()[c.events().len() - 1].text.starts_with("SUMMARY of 3 messages") && c.request().contains("Additional focus: the till")
+        assert news(me) == before && before.starts_with("[] ")
+        let _ = me.say(c.id, "HOW MANY")
+        // The summary and what is new are one message. What was said is still in the chat.
+        assert c.answer() == "I was given 1." && c.count("resumed") == 0 && c.log().contains("Zanzibar")
+    }
+}
+
+test "a fresh start in the middle of a step lets the step end, and then only the note counts" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        let _ = me.say(c.id, "hello")
+        c.write("{\"kind\":\"user\",\"text\":\"write it\"}")
+        c.write("{\"kind\":\"assistant\",\"seen\":${c.log().lines().len()},\"blocks\":[{\"kind\":\"call\",\"id\":\"t\",\"name\":\"write\",\"input\":${kit.quoted(r#"{"path":"a","content":"b"}"#)}}]}")
+        host.fresh_in(DATA, c.id, "Paint the till. HOW MANY", owner())?
+        wake(c.id)
+        assert c.result() == "wrote /work/a" && c.answer() == "I was given 1." && c.ends(3) == "result assistant done" && c.rests()
+    }
+}
+
+test "what the model is told is kept once, and not where everybody reads it" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        for _ in 0..2 { let _ = me.say(c.id, "hello") }
+        let told = std.sys.Fs.read_text(host.told_path(c.dir(), 0))?
+        assert c.count("prompt") == 1 && !c.log().contains("You are the agent inside Roam")
+        assert kit.pick(told, "text").starts_with("You are the agent inside Roam") && kit.each(kit.pick(told, "tools"), "name").contains("bash")
+    }
+}

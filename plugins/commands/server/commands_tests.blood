@@ -1,0 +1,16 @@
+namespace commands.server
+
+test "an agent changes the keys of the person who asked for it, and a file has those for everybody" {
+    provide { kit.Real, host.Posix, Commands } {
+        let dir = inside.run_plugin("commands", about())?
+        defer kit.sweep(dir)
+        let chat = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        std.sys.write_text("$dir/data/keybindings.json", r#"{"chats/new":{"add":["mod+shift+n"]},"chats/pin":{"add":["mod+"]}}"#)?
+        let set = r#"{"command":"chats/archive","add":["mod+e"],"person":"1"}"#
+        assert inside.ask(inside.agents(chat), chat, "commands/set", set) == "null" && inside.ask(inside.agents(chat), chat, "commands/set", set.replace("mod+e", "cmd+e")).contains("is none of mod, ctrl")
+        let mine = inside.ask(inside.owner(), "roam", "commands/keys", "null")
+        assert kit.pick(mine, "own") == r#"{"chats/archive":{"add":["mod+e"],"remove":[]}}"# && kit.pick(mine, "all") == r#"{"chats/new":{"add":["mod+shift+n"],"remove":[]}}"# && kit.pick(mine, "problem").starts_with("keybindings.json, chats/pin:")
+        let _ = host.people(inside.from(inside.owner(), "roam"), "role", r#"{"at":"roam","who":"person/5","role":"viewer"}"#)?
+        assert kit.pick(inside.ask(inside.kim(), "roam", "commands/keys", "null"), "own") == "{}"
+    }
+}

@@ -1,0 +1,57 @@
+/// What an agent asks a person for: admin for a while, and a thing that it can't make itself.
+namespace things.server
+
+/// A call of a tool by the agents of a chat. `value` is the answer that wakes it, and empty before there is one.
+priv fn agent_asks(chat: str, method: str, input: str, value: str) -> str needs { host.Plugin, host.Reach } {
+    let c = inside.from(inside.agents(chat), chat)
+    c.method = method.clone()
+    c.input = input.clone()
+    if !value.is_empty() {
+        c.wake = "signal"
+        c.value = value.clone()
+        c.answerer = inside.owner()
+    }
+    host.Plugin.call(c) catch { host.Refused { message } => message.clone() }
+}
+
+/// The question that a tool waits with.
+priv fn question(said: str) -> roam.Question { (host.as_wait(said) ?? roam.Wait {}).ask ?? roam.Question { question: "" } }
+
+test "an agent is admin for as long as a person said, and only its tools can ask for that" {
+    provide { kit.Real, host.Posix, Things } {
+        let dir = inside.run_plugin("things", about())?
+        defer kit.sweep(dir)
+        let me = inside.from(inside.owner(), "roam")
+        let shop = host.make_for(me, "chats/project", "Shop", "roam", .Null)?
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone(), at: shop.clone() })?)
+        let _ = host.people(me, "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"participant\"}")?
+        let input = r#"{"at":"project","why":"To write down the house rules."}"#
+        // Only who manages the place may answer, which Roam sees to.
+        let q = question(agent_asks(chat, "ask-admin", input, ""))
+        assert q.question == "Let the agent manage “Shop”?" && q.at == shop && q.least == "admin" && q.decline && q.answers.len() == 3 && q.about.contains("becomes private")
+        assert question(agent_asks(chat, "ask-admin", r#"{"at":"chat","why":"x"}"#, "")).question == "Let the agent manage this chat?"
+        assert agent_asks(chat, "ask-admin", input, "null").contains("They said no")
+        assert agent_asks(chat, "ask-admin", input, "3600000").contains("you are admin of “Shop” for a while")
+        let shared = inside.ask(inside.owner(), "roam", "things/shared", "{\"thing\":\"$shop\"}")
+        let last = "people.${kit.each(kit.pick(shared, "people"), "who").split(" ").len() - 1}"
+        assert kit.pick(shared, "$last.who") == "agent/$chat" && kit.pick(shared, "$last.lent") == "true" && kit.pick(shared, "$last.role") == "admin" && kit.pick(shared, "$last.by") == "Owner"
+        // The chat is private now, and Kim was let into it.
+        assert kit.pick(inside.ask(inside.owner(), "roam", "things/shared", "{\"thing\":\"$chat\"}"), "private") == "true" && host.may(inside.from(inside.kim(), chat), chat, "participant")
+        let rename = "{\"thing\":\"$shop\",\"name\":\"Store\"}"
+        assert inside.ask(inside.agents(chat), chat, "things/rename", rename) == "\"renamed\"" && agent_asks(chat, "drop-admin", r#"{"at":"project"}"#, "") == "\"given back\""
+        // Refused again, it is told what to ask for.
+        assert inside.ask(inside.agents(chat), chat, "things/rename", rename).contains("things__ask_admin") && !inside.ask(inside.owner(), "roam", "things/shared", "{\"thing\":\"$shop\"}").contains("\"lent\":true")
+    }
+}
+
+test "an agent asks for a thing that only people can make, with the way to its form" {
+    provide { kit.Real, host.Posix, Things } {
+        let dir = inside.run_plugin("things", about())?
+        defer kit.sweep(dir)
+        let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+        let input = r#"{"kind":"chats/project","why":"For the shop."}"#
+        let q = question(agent_asks(chat, "request", input, ""))
+        assert q.question == "Add a project for all of Roam?" && q.answers[0].to == "#-/place/new/chats/project/" && q.made.map({ move m => "${m.kind} ${m.at}" }) == .Some("chats/project roam")
+        assert agent_asks(chat, "request", input, r#"{"thing":"7"}"#).contains("Owner made it. Its id is 7") && agent_asks(chat, "request", r#"{"kind":"keys/kay","why":"x"}"#, "").contains("There are: chats/project")
+    }
+}

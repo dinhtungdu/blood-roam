@@ -1,0 +1,201 @@
+/// Subagents, as the main agent, the others and a person use them.
+namespace real
+
+/// What the model writes to start a subagent. `more` are fields after its name and its task, as `,"wait":true`.
+priv fn starts(name: str, task: str, more: str) -> str { kit.run("subagents__spawn", "{\"name\":${kit.quoted(name)},\"task\":${kit.quoted(task)}$more}") }
+
+priv fn sends(to: str, message: str, more: str) -> str { kit.run("subagents__send", "{\"to\":${kit.quoted(to)},\"message\":${kit.quoted(message)}$more}") }
+
+/// A command that goes on until there is a file, and then says something.
+priv fn until(file: str, words: str) -> str { kit.bash("until [ -e '$file' ]; do sleep 0.05; done; echo $words") }
+
+/// A subagent as the lists show it.
+@derive(std.Json)
+struct Shown { pub id: str = "", pub name: str = "", pub state: str = "", pub why: str = "", pub model: str = "", pub since: i64 = 0, pub touched: i64 = 0, pub archived: i64 = 0, pub forked: bool = false }
+
+/// The one with this name that isn't put away, or else the newest that is.
+priv fn shown(r: kit.Roam, c: kit.Chat, name: str) -> Shown needs { kit.Door } {
+    let out = Shown {}
+    for i in 0..9 { if r.get("/api/sessions").pick("$i.id") == c.id { for one in std.json.decode<Vec<Shown>>(r.get("/api/sessions").pick("$i.others")) ?? [] { if one.name == name && (one.archived == 0 || out.archived > 0 || out.id.is_empty()) { out = one.clone() } } } }
+    out
+}
+
+priv fn subagent(r: kit.Roam, c: kit.Chat, name: str) -> kit.Chat needs { kit.Door } { r.chat(shown(r, c, name).id) }
+
+/// What came to a conversation from subagents, as "one: Done".
+priv fn reports(c: kit.Chat) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in c.events() { if kit.pick(e.line, "by.kind") == "subagent" { out.push("${kit.pick(e.line, "by.name")}: ${e.text}") } }
+    out
+}
+
+priv fn reported(c: kit.Chat, start: str) -> bool needs { std.sys.Fs } {
+    for one in reports(c) { if one.starts_with(start) { return true } }
+    false
+}
+
+/// What the tools answered, also those that a script called, with a line for each.
+priv fn answers(c: kit.Chat) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in c.events() { if e.kind == "result" && e.tool != "codemode" { out.push(e.text.clone()) } }
+    std.text.join(out, "\n")
+}
+
+/// The tools that an agent can call, also from a script.
+priv fn callable(r: kit.Roam, c: kit.Chat) -> str needs { kit.Real } fails { kit.Broke } {
+    r.say(c, kit.run("codemode", r#"{"code":"return ALL_TOOLS.map((t) => t.name).join(' ')"}"#))?
+    c.result()
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "subagents work beside the main agent, and report to it in the middle of its turn" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, kit.steps([starts("one", until("${r.dir}/go", "first"), ""), starts("two", until("${r.dir}/go", "second"), ""), until("${r.dir}/on", "mine")]))
+        assert kit.soon { => shown(r, c, "one").state == "working" && shown(r, c, "two").state == "working" }
+        // The call answers before they are done, with who it is and what it got.
+        assert kit.soon { => answers(c).contains("\"name\":\"two\",\"conversation\":\"${c.id}.3\"") && answers(c).contains(r#""tools":["read","write","edit","bash","wait","#) }
+        std.sys.write_text("${r.dir}/go", "")?
+        assert kit.soon { => reported(c, "one: Done") && reported(c, "two: Done") }
+        std.sys.write_text("${r.dir}/on", "")?
+        assert c.is_done() && c.count("done") == 1 && c.request().contains("<sender kind=\\\"subagent\\\" conversation=\\\"${c.id}.2\\\" name=\\\"one\\\"/>")
+        let one = subagent(r, c, "one")
+        // Its report is there a moment before it has ended.
+        assert one.is_done() && one.request().contains("<sender kind=\\\"conversation\\\" conversation=\\\"${c.id}.1\\\" name=\\\"main\\\"/>") && one.request().contains("You are the subagent one")
+        let now = shown(r, c, "one")
+        assert now.state.is_empty() && now.since > 0 && now.touched >= now.since && now.model == "anthropic/test"
+        // It can write to the others and can't start any, also not from its shell. A person who writes to it is answered alone.
+        let can = callable(r, one)?
+        assert can.contains("subagents__send") && !can.contains("subagents__spawn") && !can.contains("subagents__stop") && callable(r, c)?.contains("subagents__spawn")
+        r.say(one, kit.steps([starts("three", "x", ""), kit.bash("plugin ask subagents spawn '{\"name\":\"three\",\"task\":\"x\"}'")]))?
+        assert one.log().contains("there is no tool subagents__spawn") && answers(one).contains("Only the main agent of a chat can use spawn") && reports(c).len() == 2
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "calls that wait for subagents get their answers, in a shape when one was asked for" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        // Each goes on once all three are there, so none waits for another to end.
+        let together = "until [ -e a ] && [ -e b ] && [ -e c ] && [ -e go ]; do sleep 0.05; done"
+        let shape = r#","once":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}"#
+        let count = kit.steps([kit.bash("touch a; $together"), "${kit.run("reply", r#"{"n":"four"}"#)}\n${kit.run("reply", r#"{"n":4}"#)}"])
+        let _ = r.program().say(c.id, "${starts("count", count, shape)}\n${starts("words", kit.bash("touch b; $together"), shape)}\n${starts("plain", kit.bash("touch c; $together; echo waited"), r#","wait":true"#)}")
+        assert kit.soon { => c.count("waiting") >= 3 }
+        // A message in between wakes the calls, and they wait on.
+        let _ = r.program().say(c.id, "a word meanwhile")
+        std.sys.write_text("${r.dir}/go", "")?
+        assert c.is_done() && reports(c).is_empty() && c.answer().contains("a word meanwhile")
+        assert answers(c).contains(r#"{"result":{"n":4}}"#) && answers(c).contains(r#"{"error":"It answered without calling reply: Done"#) && answers(c).contains("waited")
+        // They were put away once they answered. A wrong shape is told, and words are asked for the shape once.
+        assert shown(r, c, "count").archived > 0 && shown(r, c, "words").archived > 0 && shown(r, c, "plain").archived == 0
+        assert answers(subagent(r, c, "count")).contains("that doesn't fit: `n` must be an integer")
+        let asked = subagent(r, c, "words").heard().filter { t => t.contains("Call the reply tool") }
+        assert asked.len() == 1
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a subagent has the tools, the folder and the memory that it was given" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        std.sys.Fs.make_dir_all("${r.dir}/other")?
+        r.say(c, "the word is plum")?
+        r.say(c, "secret question\n${kit.steps([
+            starts("reader", kit.bash("echo no"), r#","wait":true,"tools":["read"]"#)
+            starts("none", kit.bash("echo no"), r#","wait":true,"tools":[]"#)
+            starts("away", kit.bash("pwd"), ",\"wait\":true,\"location\":{\"folder\":\"${r.dir}/other\"}")
+            starts("copy", "what was the word", r#","wait":true,"context":"fork""#)
+        ])}")?
+        let reader = subagent(r, c, "reader")
+        let none = subagent(r, c, "none")
+        assert kit.each(kit.pick(reader.request(), "tools"), "name") == "read codemode" && answers(reader).contains("there is no tool bash")
+        // One without any has no scripts either.
+        assert ["", "[]"].to_vec().contains(kit.pick(none.request(), "tools")) && answers(none).contains("there is no tool bash")
+        assert callable(r, reader)?.contains("read subagents__send subagents__answer subagents__list") && answers(subagent(r, c, "away")).contains("${r.dir}/other")
+        assert r.ask(c.id, "subagents/list", "{}").pick("tools").contains(r#"{"name":"terminals","tools":["terminals__open"#)
+        let copy = subagent(r, c, "copy")
+        assert copy.request().contains("the word is plum") && !copy.request().contains("secret question") && shown(r, c, "copy").forked
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an answer comes to the one who asked for it, and a failure says why" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        r.say(c, kit.steps([starts("one", "x", r#","wait":true"#), starts("two", "x", r#","wait":true"#), sends("two", "again", r#","wait":true"#), kit.run("subagents__answer", r#"{"name":"two"}"#)]))?
+        assert answers(c).contains(r#"{"text":"Done: again"#) && answers(c).contains(r#""state":"idle","text":"Done: again"#)
+        let one = subagent(r, c, "one")
+        r.say(one, kit.steps([sends("main", "a note", ""), sends("two", "from one", "")]))?
+        assert kit.soon { => c.heard().contains("one: a note") && reported(one, "two: Done: from one") } && c.is_done() && one.is_done()
+        for t in reports(c) { assert !t.contains("from one") }
+        r.say(c, starts("bad", kit.steps([kit.bash("echo x"), kit.run("nosuch", "{}")]), ""))?
+        assert kit.soon { => reported(c, "bad: It failed: ") && shown(r, c, "bad").state == "failed" } && shown(r, c, "bad").why.contains("the model was not given")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "subagents go on after a crash of theirs, of the plugin and of the server, and report once" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        // The first one is cut off, and its command isn't run again by itself.
+        r.say(c, kit.steps([starts("cut", kit.bash("touch cut; sleep 300"), ""), starts("long", until("${r.dir}/go", "outlived"), "")]))?
+        let cut = subagent(r, c, "cut")
+        assert kit.soon { => (std.sys.Fs.exists("${r.dir}/cut") ?? false) && shown(r, c, "long").state == "working" }
+        kit.end_session(std.sys.Fs.read_text("${cut.dir()}/pid")?)
+        kill(r, "subagents")
+        r.crash()
+        r.restart()?
+        assert kit.soon { => reported(c, "cut: Done") }
+        std.sys.write_text("${r.dir}/go", "")?
+        assert kit.soon { => reported(c, "long: Done") } && c.is_done() && cut.count("resumed") == 1 && reports(c).len() == 2
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "Stop leaves subagents alone, and one that is stopped can be put away and brought back" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let mine = "sleep 61.${r.port}"
+        let busy = "sleep 62.${r.port}"
+        let _ = r.program().say(c.id, kit.steps([starts("busy", kit.bash(busy), ""), kit.bash(mine)]))
+        assert kit.soon { => kit.runs(mine) && kit.runs(busy) }
+        assert r.post("/api/sessions/${c.id}/stop", "").status == 204 && kit.soon { => !kit.runs(mine) } && kit.runs(busy)
+        let first = shown(r, c, "busy").id
+        r.say(c, kit.run("subagents__stop", r#"{"name":"busy","archive":true}"#))?
+        assert kit.soon { => !kit.runs(busy) } && shown(r, c, "busy").archived > 0 && reports(c).is_empty()
+        // The main agent's message brings it back, as the one it was.
+        r.say(c, sends("busy", "come back", r#","wait":true"#))?
+        assert answers(c).contains("Done: come back") && shown(r, c, "busy").id == first && shown(r, c, "busy").archived == 0
+        // A person stops it, and the main agent is told.
+        r.say(c, sends("busy", kit.bash(busy), ""))?
+        assert kit.soon { => kit.runs(busy) } && r.post("/api/sessions/$first/stop", "").status == 204
+        assert kit.soon { => reported(c, "busy: The user stopped this subagent.") } && c.is_done()
+        // Their message brings it back too, but not while another has its name.
+        assert r.ask(c.id, "subagents/archive", "{\"conversations\":[\"$first\"],\"archived\":true}").text == "null"
+        r.say(c, starts("busy", "another one", r#","wait":true"#))?
+        assert r.program().say(first, "hello").text.contains("There is a busy already")
+        r.say(c, kit.run("subagents__stop", r#"{"name":"busy","archive":true}"#))?
+        r.say(r.chat(first), "are you there")?
+        assert shown(r, c, "busy").id == first && r.chat(first).answer().contains("are you there")
+        assert kit.soon { => !kit.runs("bin/agent ${r.data}/") }
+    }
+}

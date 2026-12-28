@@ -8,6 +8,7 @@ pub shareable extern service System {
     fn exit_now(code: i32) = "_exit";
     fn getsid(pid: i32) -> i32 = "getsid";
     fn chdir(dir: std.ffi.CStr) -> i32 = "chdir";
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv";
     fn close_file(number: i32) -> i32 = "close";
 }
 
@@ -16,6 +17,9 @@ pub fn let_go() needs { System } { for i in 3..256i32 { let _ = System.close_fil
 
 /// Makes a folder the one that this program works in, as `.`.
 pub fn work_in(dir: str) -> bool needs { System } { provide { std.mem.Arena } { System.chdir(std.ffi.CStr.from_str(dir) ?? return false) == 0 } }
+
+/// Gives this program and all that it starts another value in the environment, such as a `HOME` of the test's own.
+pub fn set_env(name: str, value: str) -> bool needs { System } { provide { std.mem.Arena } { System.setenv(std.ffi.CStr.from_str(name) ?? return false, std.ffi.CStr.from_str(value) ?? return false, 1) == 0 } }
 
 /// `dir` is a folder of this test alone, with Roam's own in `data`. `server` and `model` are what runs.
 pub linear struct Roam { pub dir: str, pub data: str, pub home: str, pub token: str, pub port: u16, pub url: str, pub model: u16, pub env: Vec<str>, server: std.sys.IoChild, stand_in: i32 }

@@ -1,0 +1,142 @@
+/// What is asked of people: who sees it, who may answer, and that only the first answer counts.
+namespace inside
+
+/// Has the agent of a chat wait with a question, as a tool of a plugin does it.
+priv fn asks(c: kit.Chat, call: str, q: roam.Question) needs { std.sys.Fs } fails { std.sys.IoError } {
+    c.write("{\"kind\":\"user\",\"text\":\"go on\"}")
+    c.write("{\"kind\":\"assistant\",\"seen\":${c.log().lines().len()},\"blocks\":[{\"kind\":\"call\",\"id\":\"$call\",\"name\":\"till__ask\",\"input\":\"{}\"}]}")
+    c.write("{\"kind\":\"call\",\"call_id\":\"$call\",\"tool\":\"till__ask\"}")
+    c.write("{\"kind\":\"waiting\",\"call_id\":\"$call\",\"tool\":\"till__ask\",\"text\":\"for you\",\"waits\":${std.json.encode(roam.Wait { person: true, ask: .Some(q.clone()) })}}")
+    host.waits_in(DATA, c.id, true)?
+    std.sys.write_text("${c.dir()}/working", "9999999999999")?
+}
+
+/// The questions that wait for someone, with a space between.
+priv fn waits(p: kit.Person) -> str needs { kit.Door } { kit.each(p.get("/api/requests").text, "ask.question") }
+
+priv fn state(p: kit.Person) -> str needs { kit.Door } { p.get("/api/sessions").pick("0.state") }
+
+priv fn give(p: kit.Person, chat: str, call: str, value: str) -> kit.Answer needs { kit.Door } { p.post("/api/sessions/$chat/answer", "{\"call\":\"$call\",\"value\":$value}") }
+
+/// What the call was answered, and by whom.
+priv fn signal(c: kit.Chat) -> str needs { std.sys.Fs } {
+    let out = ""
+    for e in c.events() { if e.kind == "signal" { out = "${pick_name(e.line)}: ${e.text}" } }
+    out
+}
+
+priv fn pick_name(line: str) -> str { kit.pick(line, "by.name") }
+
+test "a question in a chat waits in the inbox of whoever may write there, and the first answer settles it for all" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        let kim = me.let_in("Kim", c.id, "participant")?
+        let lin = me.let_in("Lin", c.id, "viewer")?
+        asks(c, "a", roam.Question { question: "Red?", answers: [roam.Reply { label: "Red" }, roam.Reply { label: "Blue" }] })?
+        assert waits(me) == "Red?" && waits(kim) == "Red?" && waits(lin).is_empty() && state(me) == "needs-you" && state(kim) == "needs-you" && state(lin) == "working"
+        // Nobody can only say that a thing was made.
+        for bad in ["\"Green\"", "{\"thing\":\"7\"}"] { assert give(kim, c.id, "a", bad).text.contains("isn't one of the answers") }
+        assert kit.Person {}.post("/api/requests/answer", "{}").status == 401 && give(lin, c.id, "a", "\"Red\"").status == 403
+        assert give(kim, c.id, "a", "\"Red\"").status == 204 && waits(me).is_empty() && waits(kim).is_empty() && signal(c) == "Kim: \"Red\""
+        assert give(me, c.id, "a", "\"Blue\"").status == 409
+        let past = me.get("/api/requests/past")
+        assert past.pick("0.state") == "answered" && past.pick("0.answered") == "Red" && past.pick("0.answerer.name") == "Kim"
+    }
+}
+
+test "a question for one person is nobody else's, and a no is an answer too" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        let kim = me.let_in("Kim", c.id, "participant")?
+        asks(c, "a", roam.Question { question: "Which?", write: true, decline: true, to: [kim.id()] })?
+        assert waits(kim) == "Which?" && waits(me).is_empty() && state(me) == "working"
+        assert give(me, c.id, "a", "\"big\"").text.contains("for someone else") && give(kim, c.id, "a", "\"  \"").text.contains("isn't one")
+        assert give(kim, c.id, "a", "null").status == 204 && signal(c) == "Kim: null" && me.get("/api/requests/past").text == "[]" && kim.get("/api/requests/past").pick("0.state") == "declined"
+    }
+}
+
+test "a chat that asked for a thing goes on once a person made it, and hears only its id" {
+    provide { Roam } {
+        let me = open()?
+        let c = chat(me.new_chat(WORK))
+        asks(c, "a", roam.Question { question: "Add a project?", made: .Some(roam.Made { kind: "chats/project", at: "roam" }) })?
+        assert waits(me) == "Add a project?" && !world.settle_made_in(DATA, c.id)
+        let now = kit.now_ms()
+        let made = world.change({ mut t => try t.add("chats/project", "Shop", "roam", owner(), now, "") })?.id
+        assert world.settle_made_in(DATA, c.id) && signal(c) == "Owner: {\"thing\":\"$made\"}" && waits(me).is_empty()
+    }
+}
+
+// ---- What a plugin asks on its own
+
+/// A plugin that writes down what it was answered, unless there is a file that keeps it from it.
+layer Tills: host.Plugin needs { std.sys.Fs } {
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if std.sys.Fs.exists("blocked") ?? false { fail host.Refused { message: "it is blocked" } }
+        let r = std.json.decode<roam.Request>(c.input) ?? fail host.Refused { message: "that is no request" }
+        let all = std.sys.Fs.read_text("back") ?? ""
+        std.sys.write_text("back", "$all${r.key} ${r.state} ${r.value.encode()} ${r.answerer.name}\n") ?? ()
+        "null"
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+/// What the plugin `tills` asks of Roam.
+priv fn from_tills(data: str, method: str, input: str) -> str needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
+    world.answer_plugin_call(data, host.Call { method: method.clone(), input: input.clone(), by: roam.Who { kind: "plugin", id: "tills", name: "tills" } }) catch { host.Refused { message } => message.clone() }
+}
+
+/// Asks whether to open the till, and answers the question's id.
+priv fn open_till(data: str, key: str, lasts: i64) -> str needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Random } {
+    let q = roam.Question { question: "Open the till?", answers: [roam.Reply { label: "Open it", value: .Bool { value: true } }], write: true, decline: true }
+    kit.pick(from_tills(data, "ask-people", std.json.encode(host.AskPeople { ask: q, key: key.clone(), lasts })), "")
+}
+
+priv fn settle(id: str, value: str, by: roam.Who) -> str needs { world.World, std.sys.Clock } {
+    try {
+        world.answer_plugin(id, std.json.Value.parse(value) ?? .Null, by)?
+        ""
+    } catch { world.No { message, .. } => message.clone() }
+}
+
+/// Whether the time of a question is over.
+priv fn is_late() -> bool needs { world.World, std.sys.Clock } {
+    let now = kit.now_ms()
+    world.look({ t => t.has_late(now) }) ?? false
+}
+
+test "a plugin hears once what came of its question, also after it and Roam were down" {
+    provide { kit.Real, host.Posix } {
+        let (dir, parent) = place_for("tills")?
+        defer kit.sweep(dir)
+        let data = "$dir/data"
+        let _ = kit.work_in("$data/plugin-data/tills")
+        provide { Tills } { serve_beside(dir, "tills", roam.About {}, parent) }
+        assert kit.soon { => std.sys.Fs.exists("$data/run/tills.sock") ?? false }
+        std.sys.write_text("blocked", "")?
+        provide { world.Kept(data) } {
+            let one = open_till(data, "a", 0)
+            assert open_till(data, "a", 0) == one && world.requests_for(data, owner(), false)?.len() == 1 && world.requests_for(data, kim(), false)?.is_empty()
+            assert settle(one, "true", kim()).contains("for someone else") && settle(one, "true", owner()).is_empty() && settle(one, "true", owner()).contains("answered already")
+            world.do_steps(data, mut std.Map.new<str, world.Later>())
+        }
+        assert !std.sys.Fs.exists("back")?
+        std.sys.Fs.remove("blocked")?
+        // As after a crash: all of it is read again.
+        provide { world.Kept(data) } {
+            let later: std.Map<str, world.Later> = std.Map.new()
+            for _ in 0..2 { world.do_steps(data, mut later) }
+            assert settle(open_till(data, "b", 0), "\"At noon\"", owner()).is_empty() && settle(open_till(data, "c", 0), "null", owner()).is_empty()
+            let _ = open_till(data, "d", 1)
+            assert kit.soon { => is_late() }
+            let gone = open_till(data, "e", 0)
+            assert from_tills(data, "withdraw", kit.quoted(gone)) == "null" && world.requests_for(data, owner(), true)?[0].id == gone
+            // One step at a time, and more often than there is something to do.
+            for _ in 0..6 { world.do_steps(data, mut later) }
+            assert std.sys.Fs.read_text("back")? == "a answered true Owner\nb answered \"At noon\" Owner\nc declined null Owner\nd expired null \n" && world.requests_for(data, owner(), false)?.is_empty()
+        }
+    }
+}
