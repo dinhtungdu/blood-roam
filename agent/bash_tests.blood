@@ -1,0 +1,30 @@
+/// `bash` with real programs. Nothing has to be built for it.
+namespace agent
+
+priv fn told(log: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for line in (std.sys.Fs.read_text(log) ?? "").lines() { if kit.pick(line, "kind") == "output" { out.push(kit.pick(line, "text")) } }
+    out
+}
+
+test "what a command prints is told while it runs, and its time ends all that it started" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let at = Spot { root: dir.clone(), on: .None, cwd: dir.clone(), log: "$dir/log", call: "a" }
+        let e = run_tool(at, "bash", "{\"command\":\"echo first; sleep 0.6; echo second; sleep 40.${std.sys.Process.pid()}\",\"timeout\":1}")?
+        assert e.text == "first\nsecond\n\nstopped after 1 seconds" && e.failed && told("$dir/log").starts_with("first\n") && !kit.runs("sleep 40.${std.sys.Process.pid()}")
+        let bad = run_tool(at, "bash", r#"{"command":"echo no; exit 3"}"#)?
+        assert bad.text.starts_with("no\n\ncommand failed") && bad.failed && kit.pick(std.json.encode(bad), "data.code") == "3"
+    }
+}
+
+test "what a command leaves in the background goes on, and nobody waits for it" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let began = kit.now_ms()
+        let e = run_tool(Spot { root: dir.clone(), on: .None, cwd: dir.clone() }, "bash", "{\"command\":\"sleep 9.${std.sys.Process.pid()} & echo here\"}")?
+        assert e.text == "here\n" && kit.now_ms() - began < 5_000 && kit.runs("sleep 9.${std.sys.Process.pid()}")
+    }
+}

@@ -1,0 +1,231 @@
+/// Builds Roam and its built-in plugins into `bin`: `blood run tools.build.main -- [--dev] [--tests] [OPTIONS]`.
+///
+/// `--dev` is quicker to build, larger and slower. `--tests` also builds the programs in `test/`, into `bin/test`. Any other option goes to every `blood build`.
+/// What didn't change since it was built is left as it is. `bin/built` says what each was made of.
+namespace tools.build
+
+pub struct Failed { pub why: str }
+
+/// A package: its folder, what it depends on here, and whether it is a program.
+struct Pack { name: str, dir: str, deps: Vec<str>, program: bool }
+
+/// Everything a build has to know.
+struct Work { packs: std.Map<str, Pack>, options: Vec<str>, common: str, hashes: std.Map<str, str>, built: u64 = 0 }
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+/// Runs a program to its end and answers what it printed. A failure has all of it.
+pub fn run(program: str, args: [str]) -> str needs { std.sys.Process } fails { Failed, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail Failed { why: "$program ${std.text.join(args.to_vec(), " ")}\n${out.stdout}${out.stderr}" } }
+    out.stdout.clone()
+}
+
+/// What stands between quotes after each `Dep { name: "`, without the packages that only tests use.
+fn deps_in(manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in manifest.lines() {
+        if line.trim().starts_with("test_deps:") { continue }
+        let parts = line.split("Dep { name: \"")
+        for i in 1..parts.len() { out.push(parts[i].split("\"")[0].clone()) }
+    }
+    out
+}
+
+/// A manifest without what is only for tests, and without the list of packages, which say themselves what they are.
+fn without_tests(manifest: str) -> str {
+    let out = ""
+    for line in manifest.lines() { if !line.trim().starts_with("test_") && !line.trim().starts_with("members:") { out.push("$line\n") } }
+    out
+}
+
+fn name_in(manifest: str) -> str { (manifest.split("name: \"").get_cloned(1) ?? "\"").split("\"")[0].clone() }
+
+/// Finds the packages in a folder and all below it.
+fn find(dir: str, mut out: std.Map<str, Pack>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list(dir)? {
+        if f.name.starts_with(".") || dir == "." && f.name == "bin" { continue }
+        let path = if dir == "." { f.name.clone() } else { "$dir/${f.name}" }
+        if std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir {
+            find(path, mut out)?
+            continue
+        }
+        if f.name != "package.blood" { continue }
+        let text = std.sys.Fs.read_text(path) ?? ""
+        out.insert(name_in(text), Pack { name: name_in(text), dir: dir.clone(), deps: deps_in(text), program: text.contains("entry: ") })
+    }
+}
+
+/// Takes in every file of a package. A package inside its folder is one of its own, and tests don't go into a program.
+fn take_in(dir: str, mut h: std.hash.Blake3) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.sys.Fs.list(dir)?
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    for f in all {
+        if f.name.ends_with("_tests.blood") { continue }
+        let path = "$dir/${f.name}"
+        if std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir {
+            if !std.sys.Fs.exists("$path/package.blood")? { take_in(path, mut h)? }
+            continue
+        }
+        h.update(std.bytes.of_str("$path\n"))
+        if f.name == "package.blood" { h.update(std.bytes.of_str(without_tests(std.sys.Fs.read_text(path) ?? ""))) } else { h.update(std.sys.Fs.read(path)?) }
+    }
+}
+
+fn hash_of(mut w: Work, dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if w.hashes.lookup(dir) is .Some(had) { return had.clone() }
+    let h = std.hash.Blake3.new()
+    take_in(dir, mut h)?
+    let out = std.enc.hex_str(h.finish())
+    w.hashes.insert(dir.clone(), out.clone())
+    out
+}
+
+/// A package and all that it is made of.
+fn reach(w: Work, name: str, mut out: Vec<str>) {
+    let p = w.packs.lookup(name) ?? return
+    if out.contains(p.dir) { return }
+    out.push(p.dir.clone())
+    for d in p.deps { reach(w, d, mut out) }
+}
+
+/// Says what something is made of: its own code, that of all it uses, and how it is built.
+fn key_of(mut w: Work, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dirs: Vec<str> = []
+    reach(w, name, mut dirs)
+    let out = w.common.clone()
+    for d in dirs { out.push(" ${hash_of(mut w, d)?}") }
+    std.enc.hex_str(std.hash.blake3(std.bytes.of_str(out)))
+}
+
+/// Builds `entry` of a package, unless it is there as it would be now. Answers whether it did.
+fn make(mut w: Work, name: str, entry: str, more: [str], to: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let note = "bin/built/${to.replace("/", "-")}"
+    let key = key_of(mut w, name)?
+    if std.sys.Fs.exists(to)? && (std.sys.Fs.read_text(note) ?? "") == key { return false }
+    std.sys.Fs.remove(note) ?? ()
+    let args: Vec<str> = ["build", entry.clone()]
+    for a in w.options { args.push(a.clone()) }
+    for a in more { args.push(a.clone()) }
+    args.push("-o")
+    args.push(to.clone())
+    let _ = run("blood", args)?
+    std.sys.write_text(note, key)?
+    w.built += 1
+    say("ok: built $to")
+    true
+}
+
+const PAGE: [str; 4] = ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
+
+/// Removes what belongs to a plugin that is gone from the source. That comes last, so a running Roam never misses the others.
+fn tidy(dir: str, part: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in std.sys.Fs.list(dir)? {
+        let name = f.name.replace(".wasm", "").replace(".about", "")
+        if !std.sys.Fs.exists("plugins/$name/$part")? { std.sys.Fs.remove("$dir/${f.name}")? }
+    }
+}
+
+/// All page code in one file, for the first visit of a browser. They have much in common, so Brotli makes a quarter of it, with a window that is large enough. It is only there when this computer has it.
+fn pack(hard: str) needs { std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let names: Vec<str> = []
+    for f in std.sys.Fs.list("bin/page")? { names.push(f.name.clone()) }
+    names.sort()
+    let head: Vec<str> = []
+    let body = std.bytes.Bytes.new()
+    for n in names {
+        let code = std.sys.Fs.read("bin/page/$n")?
+        head.push("[\"${n.replace(".wasm", "")}\",${code.len()}]")
+        body.push_bytes(code)
+    }
+    let all = std.bytes.Bytes.new()
+    all.push_str("[${std.text.join(head, ",")}]\n")
+    all.push_bytes(body.view_of())
+    std.sys.Fs.write("bin/page.new", std.bytes.Bytes.into_vec(move all))?
+    let _ = run("sh", ["-c", "gzip -9 -c bin/page.new > bin/page.pack.gz; if command -v brotli > /dev/null; then brotli -f -q \"$$0\" --lgwin=24 -o bin/page.pack.br bin/page.new; else rm -f bin/page.pack.br; fi", hard.clone()])?
+    std.sys.Fs.rename("bin/page.new", "bin/page.pack")?
+}
+
+/// A plugin's server side. What it promises to others is checked before it takes the place of the one before it.
+fn side(mut w: Work, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let code = name.replace("-", "_")
+    let to = "bin/side/$name"
+    // Not next to the others, because whatever is there is a plugin that runs.
+    let new = "bin/built/side/$name"
+    if !make(mut w, "$code.server", "$code.server.main", [], new)? && std.sys.Fs.exists(to)? { return }
+    std.sys.write_text("$new.about", run(new, ["about"])?)?
+    let _ = run("bin/plugin", ["contract", "plugins/$name/contract", "$new.about"])?
+    std.sys.Fs.rename("$new.about", "$to.about")?
+    let _ = run("cp", [new.clone(), "$new.copy"])?
+    std.sys.Fs.rename("$new.copy", to)?
+}
+
+fn plugins(part: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list("plugins")? { if std.sys.Fs.exists("plugins/${f.name}/$part/package.blood")? { out.push(f.name.clone()) } }
+    out.sort()
+    out
+}
+
+/// The programs in `test/`: a plugin's server side as `bin/test/NAME` with what it says of itself next to it, its page as `NAME.wasm`, and any other under its own name.
+fn for_tests(mut w: Work) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("bin/test")?
+    let all = w.packs.values()
+    for p in all {
+        if !p.dir.starts_with("test/") { continue }
+        let name = p.name.replace(".server", "").replace(".page", "").replace("_", "-")
+        if p.name.ends_with(".page") { let _ = make(mut w, p.name, p.name, PAGE, "bin/test/$name.wasm")? } else if p.program {
+            let new = make(mut w, p.name, "${p.name}.main", [], "bin/test/$name")?
+            if p.name.ends_with(".server") && new { std.sys.write_text("bin/test/$name.about", run("bin/test/$name", ["about"])?)? }
+        }
+    }
+}
+
+fn build(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError } {
+    let w = Work { packs: std.Map.new(), options: args.to_vec().filter { a => a != "--tests" }, common: "", hashes: std.Map.new() }
+    find(".", mut w.packs)?
+    w.common = "${std.text.join(w.options, " ")} ${std.enc.hex_str(std.hash.blake3(std.sys.Fs.read("package.lock")?))} ${without_tests(std.sys.Fs.read_text("workspace.blood") ?? "")} ${run("blood", ["--version"])?}"
+    for d in ["bin/page", "bin/side", "bin/built/side"] { std.sys.Fs.make_dir_all(d)? }
+    for p in ["agent", "plugin", "keys", "server"] { let _ = make(mut w, p, "$p.main", [], "bin/$p")? }
+    let _ = make(mut w, "launch", "launch.main", [], "bin/roam")?
+    // What Roam and its plugins promise to other plugins. A change needs a new version, and each version is kept in the source.
+    let _ = run("bin/plugin", ["contract", "roam/contract", "roam"])?
+    let _ = make(mut w, "codemode.sandbox", "codemode.sandbox.main", [], "bin/codemode")?
+    let before = w.built
+    for name in plugins("page")? {
+        let code = "${name.replace("-", "_")}.page"
+        let _ = make(mut w, code, code, PAGE, "bin/page/$name.wasm")?
+    }
+    tidy("bin/page", "page")?
+    if w.built > before || !std.sys.Fs.exists("bin/page.pack")? { pack(if w.options.contains("--dev") { "9" } else { "11" })? }
+    for name in plugins("server")? { side(mut w, name)? }
+    tidy("bin/side", "server")?
+    if args.to_vec().contains("--tests") { for_tests(mut w)? }
+    say(if w.built == 0 { "ok: all of it was built already" } else { "ok: built ${w.built} programs" })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            if !std.sys.Fs.exists("workspace.blood")? { fail Failed { why: "run it in the folder of Roam's source" } }
+            build(std.os.args())?
+            0
+        } catch {
+            Failed { why } => wrong(why)
+            std.sys.IoError { kind, path } => wrong("$kind: $path")
+        }
+    }
+}
+
+/// Says what went wrong with a tool, and answers its exit code.
+pub fn wrong(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    1
+}
+
+test "a package says what it needs, and what only its tests need doesn't count" {
+    let text = "Package {\n    name: \"a.b\"\n    test_deps: [Dep { name: \"kit\" }]\n    deps: [Dep { name: \"host\", caps: [] }, Dep { name: \"roam\" }]\n}\n"
+    assert name_in(text) == "a.b" && std.text.join(deps_in(text), " ") == "host roam" && !without_tests(text).contains("kit")
+}

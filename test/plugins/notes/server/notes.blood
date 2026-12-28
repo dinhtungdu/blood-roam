@@ -11,7 +11,7 @@ struct Which { pub text: str }
 /// What can be asked of the plugin. Each method says what it takes and answers, and the lowest role for people and for agents.
 /// The one with words in `tool` is also a tool of the agent, called `notes__add`.
 fn about() -> roam.About {
-    roam.About { methods: [
+    roam.About { version: 1, methods: [
         roam.Method { name: "lines", answers: roam.shape<Vec<Line>>(), people: "viewer", agents: "viewer" }
         roam.Method { name: "tick", takes: roam.shape<Which>(), people: "participant" }
         roam.Method { name: "add", takes: roam.shape<Which>(), people: "participant", agents: "participant", tool: "Add a line to notes, a list the person sees and ticks off." }

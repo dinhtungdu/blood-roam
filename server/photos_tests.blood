@@ -1,0 +1,17 @@
+namespace server
+
+test "a photo of an iPhone becomes one that everybody can read, and what isn't one stays as it is" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("roam-photos")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let at = dir.path().clone()
+        std.sys.write_text("$at/a-not.heic", "hi")?
+        assert readable(at, "a-not.heic")? == "a-not.heic" && readable(at, "b-b.png")? == "b-b.png"
+        // Only a Mac has something to do it with.
+        std.sys.Fs.write("$at/dot.png", std.enc.base64_decode_vec(std.bytes.of_str(kit.PNG), .Standard)?)?
+        let sips = std.sys.command("sips")
+        for a in ["-s", "format", "heic", "$at/dot.png", "--out", "$at/c-IMG_1.HEIC"] { std.sys.arg(mut sips, a) }
+        let _ = std.sys.Process.run_status(sips) ?? return
+        assert std.sys.Fs.exists("$at/c-IMG_1.HEIC")? && readable(at, "c-IMG_1.HEIC")? == "c-IMG_1.jpg" && !std.sys.Fs.exists("$at/c-IMG_1.HEIC")?
+    }
+}

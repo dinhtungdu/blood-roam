@@ -1,0 +1,120 @@
+/// What only programs show: a Roam that is started, stopped and killed.
+namespace real
+
+priv fn mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode & 0o777 }
+
+@tag("real")
+@timeout(secs: 120)
+test "what is private stays private, and a restart forgets nobody" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        assert mode(r.data)? == 0o700 && mode("${r.data}/token")? == 0o600
+        let owner = r.owner()?
+        let c = r.new_chat()
+        let kim = owner.let_in("Kim", c.id, "viewer")?
+        // A sign-in is only kept as a hash.
+        assert kim.cookie.len() > 20
+        for f in ["roam.db", "roam.db-wal"] { assert !std.text.from_utf8_lossy(std.sys.Fs.read("${r.data}/$f") ?? []).contains(kim.cookie.split(".").get_cloned(1) ?? kim.cookie) }
+        let hears = kit.listen(owner, "/api/changes")?
+        defer hears.close()
+        assert hears.gets("event: hello")
+        r.say(c, kit.bash("echo from-tool"))?
+        assert hears.gets("data: ${c.id}.1") && c.result() == "from-tool\n"
+        r.restart()?
+        kim.port = r.port
+        assert kim.post("/api/people/me", "{}").pick("name") == "Kim" && kit.each(kim.get("/api/sessions").text, "id") == c.id
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a stop ends all that a command started, and the next message is answered" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let me = r.program()
+        let _ = me.say(c.id, kit.bash("sleep 77.${r.port} & sleep 78.${r.port}"))
+        assert kit.soon { => kit.runs("sleep 77.${r.port}") && kit.runs("sleep 78.${r.port}") }
+        assert me.get("/api/sessions").pick("0.state") == "working" && me.get("/api/sessions/${c.id}/doing").text.contains("Running sleep 77")
+        // What waits is given back, once each.
+        for more in [r#"{"text":"not read","later":true}"#, r#"{"text":"nor this"}"#] { let _ = me.post("/api/sessions/${c.id}/say", more) }
+        assert me.post("/api/sessions/${c.id}/stop", "{}").status == 204 && !kit.runs("sleep 77.${r.port}") && !kit.runs("sleep 78.${r.port}")
+        assert c.ends(1) == "stopped" && me.get("/api/sessions").pick("0.state").is_empty()
+        for text in ["not read", "nor this"] { assert take(me, c, text) == 204 && take(me, c, text) == 409 }
+        r.say(c, "go on")?
+        assert c.answer() == "Done: go on" && !c.request().contains("nor this")
+        // To put a chat away stops it too.
+        let _ = me.say(c.id, kit.bash("sleep 79.${r.port}"))
+        assert kit.soon { => kit.runs("sleep 79.${r.port}") }
+        let gone = me.ask("roam", "things/archive", "{\"thing\":\"${c.id}\"}")
+        assert gone.text == "\"archived\"" && !kit.runs("sleep 79.${r.port}") && me.say(c.id, "x").text.contains("Restore it first")
+        assert me.ask("roam", "things/restore", "{\"thing\":\"${c.id}\"}").status == 200 && c.is_done() && c.log().contains("cut off while this ran")
+    }
+}
+
+/// Takes back the last message with a text.
+priv fn take(p: kit.Person, c: kit.Chat, text: str) -> u16 needs { kit.Door, std.sys.Fs } {
+    let n: u64 = 0
+    let at: u64 = 0
+    for line in c.log().lines() {
+        if kit.pick(line, "text") == text { at = n }
+        n += 1
+    }
+    p.post("/api/sessions/${c.id}/take", "{\"message\":\"$at\"}").status
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "what is said while the agent works comes at its next step, or after the work, and can be taken back" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let me = r.program()
+        let _ = me.say(c.id, kit.bash("sleep 1.5${r.port}"))
+        assert kit.soon { => kit.runs("sleep 1.5${r.port}") }
+        for more in [r#"{"text":"after all","later":true}"#, r#"{"text":"right now"}"#, r#"{"text":"never mind"}"#] { let _ = me.post("/api/sessions/${c.id}/say", more) }
+        assert take(me, c, "never mind") == 204 && take(me, c, "never mind") == 409 && c.is_done()
+        let said: Vec<str> = []
+        for e in c.events() { if e.kind == "user" || e.kind == "assistant" { said.push(if e.kind == "user" { e.text.clone() } else { kit.pick(e.line, "blocks.0.text").trim().clone() }) } }
+        assert std.text.join(said.slice(said.len() - 3, said.len()), "|") == "Done: right now|after all|Done: after all" && !c.request().contains("never mind") && take(me, c, "right now") == 409
+        assert c.count("done") == 2
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent outlives the server, and one that is killed is started again" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, kit.bash("sleep 1.2${r.port}; echo survived"))
+        assert kit.soon { => kit.runs("sleep 1.2${r.port}") }
+        r.crash()
+        r.restart()?
+        assert c.is_done() && c.result() == "survived\n" && c.count("resumed") == 0
+        let _ = r.program().say(c.id, kit.bash("sleep 41.${r.port}"))
+        assert kit.soon { => kit.runs("sleep 41.${r.port}") }
+        kit.end_session(std.sys.Fs.read_text("${c.dir()}/pid")?)
+        assert kit.soon({ => c.count("resumed") == 1 }) && c.is_done() && c.result().contains("cut off while this ran") && c.ends(1) == "done"
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "the calls of one reply run at the same time, and the model gets them in the order of its calls" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        std.sys.write_text("${r.dir}/b.txt", "héllo \"x\"\n")?
+        r.say(c, std.text.join([kit.bash("sleep 1.5; echo slow"), kit.bash("sleep 1; echo quick"), kit.run("edit", r#"{"path":"b.txt","edits":[{"oldText":"h","newText":"H"}]}"#), kit.run("edit", r#"{"path":"b.txt","edits":[{"oldText":"x","newText":"y"},{"oldText":"llo","newText":"LLO"}]}"#)], "\n"))?
+        // Each began before the first was done.
+        assert std.sys.Fs.read_text("${r.dir}/b.txt")? == "HéLLO \"y\"\n"
+        let sent = kit.pick(c.request(), "messages.2.content")
+        assert kit.pick(sent, "0.content.0.text") == "slow\n" && kit.pick(sent, "1.content.0.text") == "quick\n" && kit.pick(sent, "2.content.0.text").starts_with("edited ") && c.results()[2] == "quick\n" && c.results()[3] == "slow\n"
+    }
+}

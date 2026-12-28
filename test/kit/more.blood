@@ -1,0 +1,51 @@
+/// Plugins that were built ahead, and streams.
+namespace kit
+
+/// Puts a plugin of `test/plugins` into a Roam, as `plugin apply` does it after a build: `kit.start_with(["pages"])`, or this for one more while it runs. It was built with `--tests`.
+/// Each time makes a new version, which has the program of `from`.
+pub fn plant(home: str, data: str, name: str, from: str) needs { std.sys.Clock, std.sys.Fs } fails { Broke } {
+    let built = "$home/bin/test/$from"
+    let ends = [(built.clone(), "server"), ("$built.wasm", "wasm"), ("$built.about", "about")]
+    let to = "$data/builds/$name"
+    let version = "${now_ms()}"
+    let old = std.sys.Fs.read_text("$to/live") ?? ""
+    try {
+        std.sys.Fs.make_dir_all(to)?
+        for e in ends { if std.sys.Fs.exists(e.0)? { let _ = std.sys.Fs.copy_file(e.0, "$to/$version.${e.1}")? } }
+        if !std.sys.Fs.exists("$to/$version.server")? { fail broke("there is no bin/test/$from. Build it with --tests, as AGENTS.md says") }
+        if !old.is_empty() { std.sys.Fs.write_atomic("$to/previous", std.bytes.of_str(old))? }
+        std.sys.Fs.write_atomic("$to/live", std.bytes.of_str(version))?
+    } catch {
+        std.sys.IoError { kind, path } => fail broke("$kind: $path")
+        Broke { why } => fail Broke { why }
+    }
+}
+
+/// An answer that goes on, as Roam's news.
+pub linear struct Stream { fd: std.os.Fd, got: std.bytes.Bytes }
+
+/// Opens an address that keeps telling. `defer it.close()`.
+pub fn listen(p: Person, path: str) -> Stream needs { std.sys.Net } fails { Broke } {
+    let fd = std.sys.Net.connect(.localhost(p.port), .None) catch { e => fail trouble(e) }
+    std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: localhost\r\nCookie: roam=${p.cookie}\r\n\r\n")) ?? ()
+    Stream { fd: move fd, got: std.bytes.Bytes.new() }
+}
+
+/// Waits until a text came, and answers whether it did.
+pub fn Stream.gets(mut s: Stream, text: str) -> bool needs { std.sys.Clock, std.sys.Net } {
+    let until = now_ms() + PATIENCE_MS
+    while now_ms() < until {
+        if std.text.from_utf8_lossy(s.got.view_of()).contains(text) { return true }
+        if (std.sys.Net.readable(s.fd) ?? 0) == 0 {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let _ = std.sys.Net.recv_upto(s.fd, mut s.got, 65_536) ?? 0
+    }
+    false
+}
+
+pub fn Stream.close(move s: Stream) needs { std.sys.Net } {
+    let Stream { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}

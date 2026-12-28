@@ -24,7 +24,7 @@ fn web_file(home: str, version: str, name: str) -> http.Response needs { std.sys
 
 fn for_good(move found: http.Response) -> http.Response { found.with_header("Cache-Control", "private, max-age=31536000, immutable") }
 
-/// All built-in page code in one file, `bin/page.pack`, as `build.sh` makes it: a line with the names and lengths, and then the code of each. The plugins have a lot of code in common,
+/// All built-in page code in one file, `bin/page.pack`, as `tools/build.blood` makes it: a line with the names and lengths, and then the code of each. The plugins have a lot of code in common,
 /// so together they are a quarter of the size. That takes a browser that reads Brotli, which they do only over https. Others get it with gzip.
 fn pack(home: str, version: str, takes: str) -> http.Response needs { std.sys.Fs } {
     if version != plugin.pack_version(home) || version.is_empty() { return http.Response.status(404) }

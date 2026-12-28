@@ -1,0 +1,188 @@
+/// Plugins that change how an agent works, ask each other, work by themselves, and crash. They are the ones in `test/plugins`.
+namespace real
+
+/// The number of a plugin's program, 0 when it doesn't run.
+priv fn program_of(r: kit.Roam, name: str) -> u64 needs { std.sys.Process } {
+    for line in kit.ran("ps", ["-A", "-o", "pid=,args="], []).lines() { if line.contains("${r.data}/run/$name.sock") { return std.num.parse_u64(line.trim().split(" ").get_cloned(0) ?? "") ?? 0 } }
+    0
+}
+
+priv fn kill(r: kit.Roam, name: str) needs { std.sys.Process } { std.sys.Process.kill(program_of(r, name), 9) ?? () }
+
+@tag("real")
+@timeout(secs: 120)
+test "the page and the agent use a plugin, and are told why when it says no" {
+    provide { kit.Real } {
+        let r = kit.start_with(["notes"])?
+        defer r.end()
+        let owner = r.program()
+        let c = r.new_chat()
+        // The page gets its code, and all built-in code in one file.
+        let page = owner.get("/api/page")
+        assert page.text.contains("\"name\":\"notes\"") && page.text.contains("{\"name\":\"chat\",\"version\":\"b")
+        let hears = kit.listen(owner, "/api/changes")?
+        defer hears.close()
+        assert hears.gets("event: hello") && owner.ask(c.id, "notes/add", r#"{"text":"from the page"}"#).text == "\"done\""
+        assert hears.gets("data: notes")
+        r.say(c, kit.run("notes__add", r#"{"text":"from the agent"}"#))?
+        assert owner.ask("roam", "notes/lines", "null").text == r#"[{"text":"from the page","done":false},{"text":"from the agent","done":false}]"#
+        assert owner.ask("roam", "notes/add", r#"{"text":""}"#).text == "the line is empty" && owner.ask("roam", "notes/add", r#"{"line":"x"}"#).text.contains("the input of add doesn't fit: `text` is missing") && owner.ask("roam", "notes/gone", "null").text.contains("there is no gone")
+        assert r.bin("plugin", ["ask", "notes", "add", r#"{"text":""}"#]).contains("the line is empty") && r.bin("plugin", ["ask", "gone", "look"]).contains("there is no plugin named gone")
+        // An agent asks as itself, also in its shell, and from its chat.
+        r.say(c, kit.bash("plugin ask computers trust '{\"id\":\"1\"}'; plugin ask prompt here"))?
+        assert c.result().contains("Agents can't use trust") && c.result().contains(c.id)
+        r.say(c, kit.run("frame__look", "{}"))?
+        assert c.log().contains("there is no tool frame__look now: frame has only a page side")
+        // One that crashes starts again with its data, and says meanwhile why it doesn't answer.
+        let first = program_of(r, "notes")
+        assert first > 0
+        kill(r, "notes")
+        assert kit.soon { => owner.ask("roam", "notes/lines", "null").text.contains("from the page") && program_of(r, "notes") != first }
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a plugin's hooks change and refuse what an agent does, and it writes into a chat" {
+    provide { kit.Real } {
+        let r = kit.start_with(["notes", "guard"])?
+        defer r.end()
+        let c = r.new_chat()
+        r.say(c, "Say hi")?
+        assert r.ask(c.id, "guard/tell", "null").status == 200 && c.is_done() && kit.soon { => c.ends(1) == "done" && c.log().contains("a word from the guard") }
+        assert c.log().contains(r#""entry":"guard/looked","data":{"at":7}"#) && c.request().contains(r#"<sender kind=\"plugin\" plugin=\"guard\" name=\"guard\"/>"#) && c.request().contains("It is tick")
+        r.say(c, kit.steps([kit.bash("echo forbidden"), kit.bash("echo replaced")]))?
+        assert c.results()[0] == "the guard says no, seen" && c.result() == "by the guard, seen"
+        r.say(c, "TOOLONG")?
+        assert c.log().contains("the guard's summary, with true") && c.ends(1) == "done"
+        assert r.ask("roam", "guard/wrong", "null").text.contains("answered something else than it says it does: it must be an integer") && r.ask("roam", "guard/for_plugins", "null").status == 403 && r.ask("roam", "guard/prompt", "null").status == 400
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a plugin asks another one, follows what it says, and hears each event once" {
+    provide { kit.Real } {
+        let r = kit.start_with(["notes", "guard"])?
+        defer r.end()
+        let news = "guard/news"
+        assert r.ask("roam", "guard/as_you", r#"{"text":"for you"}"#).text == "\"done\"" && r.ask("roam", "guard/notes", "null").text.contains("for you")
+        assert kit.soon { => r.ask("roam", news, "null").text.contains(r#"followed {"name":"notes@1/lines","value":[{"text":"for you","done":false}]}"#) }
+        let _ = r.ask("roam", "notes/tick", r#"{"text":"for you"}"#)
+        assert kit.soon { => r.ask("roam", news, "null").text.contains(r#""done":true"#) }
+        let before = r.ask("roam", news, "null").text.split("followed").len()
+        let _ = r.ask("roam", "guard/ring", "null")
+        assert kit.soon { => r.ask("roam", news, "null").text.contains(r#"heard {"name":"guard/rang","value":3}"#) }
+        let heard: Vec<str> = []
+        for line in r.ask("roam", news, "null").text.lines() { if line.starts_with("heard") { heard.push(kit.pick(line["heard ".len()..line.len()], "value")) } }
+        // The same value is told once.
+        assert std.text.join(heard, " ") == "1 2 3" && r.ask("roam", news, "null").text.split("followed").len() == before
+        let ticks = std.num.parse_u64(r.ask("roam", "guard/ticks", "null").text)?
+        assert kit.soon { => (std.num.parse_u64(r.ask("roam", "guard/ticks", "null").text) ?? 0) > ticks }
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent that waits is no program, and goes on once its time or its helpers are there" {
+    provide { kit.Real } {
+        let r = kit.start_with(["helper"])?
+        defer r.end()
+        let c = r.new_chat()
+        let owner = r.program()
+        let _ = owner.say(c.id, kit.run("wait", r#"{"seconds":3,"reason":"for a test"}"#))
+        assert kit.soon { => c.ends(1) == "waiting" && !kit.runs("bin/agent ${c.dir()}") }
+        r.restart()?
+        assert kit.soon { => c.result().starts_with("The time is up") } && c.is_done() && c.ends(1) == "done"
+        // Two helpers at the same time, and a message meanwhile.
+        let _ = r.program().say(c.id, "${kit.run("helper__do", "{\"task\":${kit.quoted(kit.bash("sleep 1; echo first"))}}")}\n${kit.run("helper__do", r#"{"task":"second"}"#)}")
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/sessions/${c.id}/3/log.jsonl") ?? false }
+        let _ = r.program().say(c.id, "a word meanwhile")
+        assert c.is_done() && !(std.sys.Fs.exists("${r.data}/sessions/${c.id}/4")?)
+        let all = std.text.join(c.results(), "\n")
+        assert all.contains("Done: second") && all.contains("first") && c.ends(1) == "done"
+        assert kit.soon { => r.ask("roam", "helper/ended", "null").text.contains(r#""how":"done","text":"Done: second"#) }
+        // One that nobody waits for reports in a message.
+        r.say(c, kit.run("helper__later", r#"{"task":"third"}"#))?
+        assert kit.soon { => c.log().contains("\"by\":{\"kind\":\"subagent\",\"id\":\"${c.id}.4\",\"name\":\"third\"}") } && c.is_done() && kit.soon { => c.request().contains("<sender kind=\\\"subagent\\\" conversation=\\\"${c.id}.4\\\" name=\\\"third\\\"/>") }
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a stop in the chat leaves a helper at work, and one in the helper ends it" {
+    provide { kit.Real } {
+        let r = kit.start_with(["helper"])?
+        defer r.end()
+        let c = r.new_chat()
+        let owner = r.program()
+        let _ = owner.say(c.id, kit.run("helper__do", "{\"task\":${kit.quoted(kit.bash("sleep 81.${r.port}"))}}"))
+        assert kit.soon { => kit.runs("sleep 81.${r.port}") } && owner.post("/api/sessions/${c.id}/stop", "{}").status == 204
+        assert kit.stays(300, { => kit.runs("sleep 81.${r.port}") })
+        assert owner.post("/api/sessions/${c.id}.2/stop", "{}").status == 204 && !kit.runs("sleep 81.${r.port}") && kit.stays(300, { => c.ends(1) == "stopped" })
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a tool waits for a person's yes or answer, also while its plugin crashes" {
+    provide { kit.Real } {
+        let r = kit.start_with(["helper"])?
+        defer r.end()
+        let c = r.new_chat()
+        let owner = r.program()
+        let _ = owner.say(c.id, kit.bash("echo careful"))
+        assert kit.soon { => c.log().contains("\"text\":\"for a yes\"") } && kit.soon { => owner.get("/api/sessions").pick("0.state") == "needs-you" }
+        kill(r, "helper")
+        assert kit.soon { => owner.ask("roam", "helper/now", kit.quoted(c.id)).text.contains("\"how\"") } && c.ends(1) == "waiting"
+        let _ = owner.post("/api/sessions/${c.id}/stop", "{}")
+        for yes in ["true", "false"] {
+            let _ = owner.say(c.id, kit.bash("echo careful"))
+            assert kit.soon { => c.ends(1) == "waiting" }
+            let _ = owner.ask("roam", "helper/decide", yes)
+            assert c.is_done() && c.result() == (if yes == "true" { "careful\n" } else { "the person said no" })
+        }
+        // The same for a call of a script. The script waits for it, without a program.
+        for yes in ["true", "false"] {
+            let _ = owner.say(c.id, kit.run("codemode", r#"{"code":"const got = await tools.bash({ command: \"echo care\" + \"ful\" }); return got.output ?? got"}"#))
+            assert kit.soon { => c.ends(1) == "waiting" && c.log().contains("for its calls") && !kit.runs("bin/agent ${c.dir()}") }
+            let _ = owner.ask("roam", "helper/decide", yes)
+            assert c.is_done() && c.result().contains(if yes == "true" { "Output:\ncareful" } else { "Error: the person said no" })
+        }
+        assert owner.ask("roam", "helper/decide", "true").text.contains("nobody waits for that")
+        // A question has answers to press, and only the first one counts.
+        let _ = owner.say(c.id, kit.bash("echo ask first"))
+        assert kit.soon { => c.ends(1) == "waiting" && c.log().contains("\"question\":\"Run it?\"") }
+        let all = c.events()
+        let call = all[all.len() - 1].call_id.clone()
+        let press = "/api/sessions/${c.id}/answer"
+        assert owner.post(press, "{\"call\":\"$call\",\"value\":\"maybe\"}").status == 409 && owner.post(press, "{\"call\":\"$call\",\"value\":true}").status == 204 && owner.post(press, "{\"call\":\"$call\",\"value\":false}").text.contains("answered already")
+        assert c.is_done() && c.result() == "ask first\n" && c.log().contains(r#""by":{"kind":"person","id":"1""#)
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a job goes on after a crash, runs once, and stops when asked" {
+    provide { kit.Real } {
+        let r = kit.start_with(["ledger"])?
+        defer r.end()
+        for text in ["coffee", "tea"] { let _ = r.ask("roam", "ledger/add", kit.quoted(text)) }
+        assert r.ask("roam", "ledger/find", "cof").pick("0.cents") == "1" && r.ask("roam", "ledger/count", "null").text == "2" && r.ask("roam", "ledger/names", "null").text == r#"[{"from":"ledger","value":"itself","version":0}]"#
+        let job = r.ask("roam", "ledger/import", r#"{"count":3}"#).text
+        assert r.ask("roam", "ledger/import", r#"{"count":3}"#).text == job && kit.soon { => r.ask("roam", "ledger/jobs", "null").pick("0.phase") == "running" }
+        kill(r, "ledger")
+        assert ends(r, "ok", "5")
+        let _ = r.ask("roam", "ledger/once", r#"{"count":3}"#)
+        assert kit.soon { => r.ask("roam", "ledger/jobs", "null").pick("0.phase") == "running" }
+        kill(r, "ledger")
+        assert ends(r, "ok,cut off", "5")
+        let last = r.ask("roam", "ledger/import", r#"{"count":3}"#).text
+        assert kit.soon { => r.ask("roam", "ledger/jobs", "null").pick("0.phase") == "running" }
+        let _ = r.ask("roam", "ledger/stop", last)
+        assert ends(r, "ok,cut off,stopped", "5")
+    }
+}
+
+/// Waits until no job is left, and says whether it ended as it should.
+priv fn ends(r: kit.Roam, how: str, lines: str) -> bool needs { kit.Door, std.sys.Clock } { kit.soon { => r.ask("roam", "ledger/jobs", "null").text == "[]" && r.ask("roam", "ledger/done", "null").text == how && r.ask("roam", "ledger/count", "null").text == lines } }

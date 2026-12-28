@@ -1,0 +1,70 @@
+/// Copies the private repo's main branch to a new folder, so that it can go to GitHub: `blood run tools.github_copy.main -- FROM TO`.
+/// It puts the public email on the owner's commits and writes SHA-256 commit IDs, which the repo on GitHub uses. The same history gives the same IDs, so a push after it only adds commits.
+namespace tools.github_copy
+
+const EMAIL: str = "dinhtungdu@gmail.com"
+
+/// The commits as `git fast-export` writes them, with the public email. A line with someone's name stands before the message, whose length is told, so no words of a message are taken for one.
+fn with_public_email(all: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let end = at
+        while end < all.len() && all[end] != '\n' { end += 1 }
+        let line = std.text.from_utf8_lossy(all[at..end])
+        let next = if end < all.len() { end + 1 } else { end }
+        if line.starts_with("data ") {
+            let to = next + (std.num.parse_u64(line[5..line.len()]) ?? 0)
+            for b in all[at..to] { out.push(b) }
+            at = to
+            continue
+        }
+        if line.starts_with("author ") || line.starts_with("committer ") {
+            for b in std.bytes.of_str("${public(line)}\n") { out.push(b) }
+        } else { for b in all[at..next] { out.push(b) } }
+        at = next
+    }
+    out
+}
+
+/// `author Name <email> time`, with the email that everybody may see.
+fn public(line: str) -> str {
+    let from = line.find("<") ?? return line.clone()
+    let to = line.find(">") ?? return line.clone()
+    if line[from + 1..to] == "amp@ampcode.com" { return line.clone() }
+    "${line[0..from + 1]}$EMAIL${line[to..line.len()]}"
+}
+
+fn copy(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { tools.build.Failed, std.sys.IoError } {
+    if std.sys.Fs.exists(to)? { fail tools.build.Failed { why: "$to is already there" } }
+    let _ = tools.build.run("git", ["init", "-q", "--object-format=sha256", "-b", "main", to.clone()])?
+    let file = "$to/.git/commits"
+    let _ = tools.build.run("sh", ["-c", "git -C \"$$1\" fast-export --reencode=no main > \"$$2\"", "copy", from.clone(), file.clone()])?
+    std.sys.Fs.write(file, with_public_email(std.sys.Fs.read(file)?))?
+    let _ = tools.build.run("sh", ["-c", "git -C \"$$1\" fast-import --quiet < \"$$2\"", "copy", to.clone(), file.clone()])?
+    std.sys.Fs.remove(file)?
+    let _ = tools.build.run("git", ["-C", to.clone(), "reset", "-q", "--hard", "main"])?
+    let _ = tools.build.run("git", ["-C", to.clone(), "remote", "add", "origin", "https://github.com/dinhtungdu/blood-roam.git"])?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: blood run tools.github_copy.main -- FROM TO")
+            return 2
+        }
+        try {
+            copy(args[0], args[1])?
+            0
+        } catch {
+            tools.build.Failed { why } => tools.build.wrong(why)
+            std.sys.IoError { kind, path } => tools.build.wrong("$kind: $path")
+        }
+    }
+}
+
+test "only the lines that name someone change" {
+    let text = "commit refs/heads/main\nauthor Tung <me@work.example> 1 +0700\ncommitter Amp <amp@ampcode.com> 1 +0700\ndata 26\nauthor X <x@y.example> 1 0\nM 100644 :1 a\n"
+    assert std.text.from_utf8(with_public_email(std.bytes.of_str(text)))? == "commit refs/heads/main\nauthor Tung <$EMAIL> 1 +0700\ncommitter Amp <amp@ampcode.com> 1 +0700\ndata 26\nauthor X <x@y.example> 1 0\nM 100644 :1 a\n"
+}

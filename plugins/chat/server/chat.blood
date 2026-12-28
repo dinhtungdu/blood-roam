@@ -38,7 +38,7 @@ struct Asked {
 
 fn about() -> roam.About {
     roam.About { version: 2, tools: "Ask the person something, with answers to press, and change how much of a chat they see.", methods: [
-        roam.Method { name: "settings", answers: roam.shape<Settings>(), people: "viewer", agents: "viewer" }
+        roam.Method { name: "settings", answers: roam.shape<Settings>(), people: "viewer", agents: "viewer", people_only: "`set` answers the same" }
         roam.Method { name: "set", takes: roam.shape<Change>(), answers: roam.shape<Settings>(), people: "viewer", agents: "participant", safe: true, tool: "Change how much of every chat a person sees, when they ask for more or less detail." }
         roam.Method { name: "ask", takes: roam.shape<Asked>(), answers: roam.shape<str>(), agents: "participant", tool: "Ask the person something that you can't go on without, with answers to press or for words of their own. It is in this chat and in their inbox. It waits until they answer, for a week at most, and answers what they pressed or wrote. Ask only for what is theirs to decide. For the role admin use things__ask_admin." }
     ] }

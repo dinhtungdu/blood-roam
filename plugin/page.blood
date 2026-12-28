@@ -171,6 +171,16 @@ test "what only people can use is named, unless there is a reason" {
     assert !said.contains("trust") && !said.contains("inside") && note_methods("a", roam.About {}).is_empty()
 }
 
+test "an app that the agent can't use is named" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/plugins/mine/page")?
+        std.sys.write_text("/r/plugins/mine/page/mine.blood", "slot: \"view.mine\"")?
+        assert note_page("/r", "mine").contains("WARNING: it has a view and no server side")
+        std.sys.Fs.make_dir_all("/r/plugins/mine/server")?
+        assert note_page("/r", "mine").is_empty()
+    }
+}
+
 test "a plugin that can't be asked says why" {
     provide { std.sys.MemFs } {
         for dir in ["/h/plugins/frame", "/h/bin/side", "/r/plugins/mine/page", "/r/builds/mine"] { std.sys.Fs.make_dir_all(dir)? }

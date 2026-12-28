@@ -4,16 +4,17 @@
 
 To work on it, start with [AGENTS.md](AGENTS.md). [PORTING.md](PORTING.md) has what is ported, [TODO.md](TODO.md) what is next, and [LESSONS.md](LESSONS.md) what we learned.
 
-    ./build.sh          # some minutes. With --dev it is quicker to build, larger and slower
+    blood run tools.build.main    # some minutes. With `-- --dev` it is quicker to build, larger and slower
     ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/claude-haiku-5-5 bin/roam
 
 It runs on macOS 15 or newer on Apple Silicon, and on Linux. It needs `clang` 16 or newer, `wasm-ld`, `curl`, `git` and `ps`. With `brotli` too, a browser's first visit loads a quarter as much. On a Mac those are Apple's command line tools and `brew install llvm lld`. For other computers it needs `ssh`, and they need Bash, on Linux or macOS. It prints a sign-in link.
-The agent can run any command as you, so keep the link private, and let only people write to it who may do the same. `test/agent.sh`, `test/server.sh`, `test/people.sh`, `test/computers.sh` (which needs `sshd`), `test/prompt.sh`, `test/subagents.sh`, `test/documents.sh`, `test/codemode.sh`, `test/scripts.sh`, `test/inbox.sh`, `test/search.sh`, `test/context.sh`, `test/control.sh`, `test/widgets.sh`, `test/canvas.sh`, `test/mcp.sh`, `test/browser.sh` (which needs a Chrome) and `test/roam.sh` test the built programs without a key.
+The agent can run any command as you, so keep the link private, and let only people write to it who may do the same.
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
   does not come up gives way to the one before it.
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing. `news.blood` hears what changed, `log.blood` cuts a chat's log in parts, and `page.blood` has what a browser loads first.
-- `tools/measure.py` measures how light and how fast the build in `bin/` is.
+- `test/` has what the tests share and the tests that start programs. The others are next to what they test. None needs a key. [AGENTS.md](AGENTS.md) says how to run them.
+- `tools/` builds Roam, keeps the libraries of older versions and makes the copy for GitHub. `tools/measure.py` measures how light and how fast the build in `bin/` is.
 - A session is a chat's place, and in it are conversations, `sessions/SESSION/1`, `2` and so on. `host/sessions.blood` describes the files.
 - `agent/` answers one conversation in a process of its own and writes every event to that conversation's `log.jsonl`.
   An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in the session's `images/`, and what people attach in its `files/`.

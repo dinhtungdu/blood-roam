@@ -57,14 +57,17 @@ pub fn steps(all: [str]) -> str { std.text.join(all.to_vec(), "\nTHEN\n") }
 
 // ---- Waiting
 
-/// How long something may take on a busy computer.
-const PATIENCE_MS: i64 = 60_000
+/// How long something may take on a busy computer. Blood ends a test after 30 seconds, and then nobody learns what it waited for.
+const PATIENCE_MS: i64 = 20_000
 
 pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 /// Waits until something is so, and answers whether it came: `assert kit.soon { => chat.log().contains("done") }`. Look for what should happen with it and never sleep for it.
-pub fn soon(is_so: () -> bool) -> bool needs { std.sys.Clock } {
-    let until = now_ms() + PATIENCE_MS
+pub fn soon(is_so: () -> bool) -> bool needs { std.sys.Clock } { within(PATIENCE_MS / 1000, is_so) }
+
+/// The same for what takes longer, such as a build. The test needs a `@timeout(secs: ...)` then.
+pub fn within(seconds: i64, is_so: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = now_ms() + seconds * 1000
     loop {
         if is_so() { return true }
         if now_ms() > until { return false }

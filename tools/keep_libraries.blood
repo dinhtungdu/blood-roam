@@ -1,0 +1,29 @@
+/// Keeps the libraries that plugins of a version of Roam's contract are built with, as they are in a commit: `blood run tools.keep_libraries.main -- VERSION [COMMIT]`.
+/// Do it when `VERSION` in `roam/contract.blood` grows. A plugin that comes from somewhere else can be made for any older version, and is built with those.
+namespace tools.keep_libraries
+
+fn keep(version: str, commit: str) needs { std.sys.Fs, std.sys.Process } fails { tools.build.Failed, std.sys.IoError } {
+    let text = tools.build.run("git", ["show", "$commit:roam/contract.blood"])?
+    if !text.contains("pub const VERSION: u64 = $version\n") { fail tools.build.Failed { why: "$commit has another version" } }
+    std.sys.Fs.make_dir_all("libraries")?
+    let _ = tools.build.run("git", ["archive", "--format=tar", "-o", "libraries/$version.tar", commit.clone(), "ai", "host", "roam"])?
+    let _ = tools.build.run("gzip", ["-9nf", "-S", ".gz", "libraries/$version.tar"])?
+    std.sys.Fs.rename("libraries/$version.tar.gz", "libraries/$version.tgz")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("usage: blood run tools.keep_libraries.main -- VERSION [COMMIT]")
+            return 2
+        }
+        try {
+            keep(args[0], args.get_cloned(1) ?? "HEAD")?
+            0
+        } catch {
+            tools.build.Failed { why } => tools.build.wrong(why)
+            std.sys.IoError { kind, path } => tools.build.wrong("$kind: $path")
+        }
+    }
+}

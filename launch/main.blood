@@ -44,11 +44,11 @@ cd "$$2"
 git init -q . && git add -A && git -c user.name=Roam -c user.email=roam@localhost commit -qm "Roam as it was shipped"
 """
 
-/// The first build takes minutes, and later ones only build what changed.
+/// The first build takes minutes, and later ones only build what changed. A copy from before the build was in Blood still has `build.sh`.
 const BUILD: str = """
 export PATH="$$HOME/.blood/bin:$$PATH"
 cd "$$1"
-./build.sh --dev > build.log 2>&1 || { grep -av '^ok: built' build.log | tail -c 6000 >&2; exit 1; }
+{ if [ -e build.sh ]; then ./build.sh --dev; else blood run tools.build.main -- --dev; fi; } > build.log 2>&1 || { grep -av '^ok: built' build.log | tail -c 6000 >&2; exit 1; }
 mkdir -p "$$2"
 tar --exclude=./.git --exclude=./.blood --exclude=./build.log -cf - . | tar -C "$$2" -xf -
 """

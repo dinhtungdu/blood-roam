@@ -70,7 +70,7 @@ layer Ledger: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fai
     /// Takes a tenth of a second for each step, and goes on from the step it kept.
     fn run(j: host.Job) -> str fails { host.Refused } {
         let step = std.num.parse_i64(j.state) ?? 0
-        while step < 30 {
+        while step < 12 {
             if host.stopping(j.id) { fail host.Refused { message: "asked to stop at $step" } }
             std.sys.Clock.sleep(std.time.millis(100))
             step += 1

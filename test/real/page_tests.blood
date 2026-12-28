@@ -1,0 +1,50 @@
+/// What a browser loads, from the files that were built.
+namespace real
+
+@tag("real")
+@timeout(secs: 120)
+test "the page comes with what it begins with, and its code only to who is signed in" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        let nobody = kit.Person { port: r.port }
+        let page = owner.get("/")
+        assert page.status == 200 && page.text.contains("\"plugins\":[{\"name\":\"") && page.header("content-security-policy").contains("frame-ancestors 'none'")
+        let version = version_of(owner.get("/api/page").text, "chat")
+        let code = owner.get("/code/chat/$version")
+        assert version.starts_with("b") && code.bytes.len() > 1_000 && code.bytes[1] == 'a' && code.bytes[2] == 's' && code.bytes[3] == 'm' && nobody.get("/code/chat/$version").status == 401
+        // All built-in code in one file, which begins with the names and lengths.
+        let pack = (page.text.split("href=\"/pack/").get_cloned(1) ?? "").split("\"")[0].clone()
+        let all = owner.get("/pack/$pack")
+        assert all.status == 200 && all.text.contains("[\"chat\",${code.bytes.len()}]") && nobody.get("/pack/$pack").status == 401 && owner.get("/pack/1").status == 404
+        assert owner.send(kit.Req { path: "/pack/$pack", headers: [("Accept-Encoding", "gzip")] }).header("content-encoding") == "gzip"
+        for path in ["/safe", "/safe/app.js", "/core.js", "/api/page/built-in", "/frame", "/join"] { assert owner.get(path).status == 200 }
+    }
+}
+
+/// The version of a page plugin in the list of them.
+priv fn version_of(list: str, name: str) -> str {
+    for i in 0..60 { if kit.pick(list, "$i.name") == name { return kit.pick(list, "$i.version") } }
+    ""
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "what a person can do with a built-in plugin the agent can too, or it says why not" {
+    provide { kit.Real } {
+        let side = "${kit.home()?}/bin/side"
+        let without: Vec<str> = []
+        let seen: u64 = 0
+        for f in std.sys.Fs.list(side)? {
+            if !f.name.ends_with(".about") { continue }
+            seen += 1
+            let methods = std.json.Value.parse(kit.pick(std.sys.Fs.read_text("$side/${f.name}")?, "methods"))?
+            for i in 0..methods.len() {
+                let m = methods.at(i)?.encode()
+                if !kit.pick(m, "people").is_empty() && kit.pick(m, "people_only").is_empty() && (kit.pick(m, "agents").is_empty() || kit.pick(m, "tool").is_empty()) { without.push("${f.name} ${kit.pick(m, "name")}") }
+            }
+        }
+        assert seen > 15 && std.text.join(without, ", ") == ""
+    }
+}

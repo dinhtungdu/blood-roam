@@ -1,27 +1,131 @@
 /// The agent's whole loop with the stand-in model, inside the test: files in memory and a clock that jumps, so that nothing waits.
 namespace agent
 
-/// What an agent needs of the system, all of it pretend but for what only a socket's name is looked up with.
+/// What an agent needs of the system. All of it is pretend but for the sockets, which lead nowhere here.
 bundle Pretend = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.os.Libc }
 
 /// A chat whose agent works in `/work`.
-priv fn chat() -> kit.Chat needs { std.sys.Fs, std.sys.Env.TestControl } fails { kit.Broke, std.sys.IoError } {
-    std.sys.Env.TestControl.set("ROAM_DATA", "/data")
-    std.sys.Env.TestControl.set("ROAM_MODELS", "/data/models.json")
-    std.sys.Env.TestControl.set("ROAM_MODEL", "anthropic/test")
-    std.sys.Env.TestControl.set("ANTHROPIC_API_KEY", kit.KEY)
+priv fn new_chat() -> kit.Chat needs { std.sys.Fs, std.sys.Env.TestControl } fails { kit.Broke, std.sys.IoError } {
+    for v in [("ROAM_DATA", "/data"), ("ROAM_MODELS", "/data/models.json"), ("ROAM_MODEL", "anthropic/test"), ("ANTHROPIC_API_KEY", kit.KEY)] { std.sys.Env.TestControl.set(v.0, v.1) }
     std.sys.Fs.make_dir_all("/work")?
     kit.chat_in("/data")?
 }
 
-test "a reply's calls run one step after the other, and what it costs is kept" {
+/// Says something and lets an agent answer it.
+priv fn say(c: kit.Chat, text: str) needs { ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    c.say(text)
+    run_agent(c)
+}
+
+priv fn run_agent(c: kit.Chat) needs { ai.Wire, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } { assert attend(c.dir(), "/work", "/home") == 0 }
+
+test "calls run one step after the other, and what a reply costs is kept" {
     provide { Pretend, kit.Model } {
-        let c = chat()?
-        c.say(kit.steps(["Make a file\n${kit.run("write", r#"{"path":"a.txt","content":"héllo \"x\"\n"}"#)}", kit.run("read", r#"{"path":"a.txt"}"#)]))
-        assert attend(c.dir(), "/work", "/home") == 0
+        let c = new_chat()?
+        say(c, kit.steps(["Make a file\n${kit.run("write", r#"{"path":"a.txt","content":"héllo \"x\"\n"}"#)}", kit.run("read", r#"{"path":"a.txt"}"#)]))
         assert std.sys.Fs.read_text("/work/a.txt")? == "héllo \"x\"\n" && c.result() == "héllo \"x\"\n"
-        assert c.ends(6) == "user assistant result assistant result assistant" || c.ends(1) == "done"
-        // 1000 tokens at $$1 a million and 200 at $$5.
-        assert kit.pick(c.events()[1].line, "usage.cost") == "0.002" && c.rests()
+        assert c.ends(7) == "user assistant result assistant result assistant done" && c.rests()
+        // 1000 tokens at one dollar a million and 200 at five.
+        assert kit.pick(c.events()[1].line, "usage.cost") == "0.002"
+    }
+}
+
+test "an agent that was cut off goes on, and does nothing twice that could do harm" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        std.sys.write_text("/work/a.txt", "hello")?
+        // As it is after a crash: both calls were written down, and neither has a result.
+        c.say("do both")
+        c.write(r#"{"kind":"assistant","seen":1,"stop":"tools","blocks":[{"kind":"call","id":"a","name":"write","input":"{\"path\":\"once\",\"content\":\"x\"}"},{"kind":"call","id":"b","name":"read","input":"{\"path\":\"a.txt\"}"}]}"#)
+        for id in ["a", "b"] { c.write("{\"kind\":\"call\",\"call_id\":\"$id\"}") }
+        run_agent(c)
+        assert c.ends(6) == "assistant resumed result result assistant done" && c.results()[0].contains("cut off while this ran") && c.results()[1] == "hello"
+        assert !std.sys.Fs.exists("/work/once")? && c.rests()
+        // A message that comes after a crash is answered too.
+        c.say("still there?")
+        c.write(r#"{"kind":"delta","text":"Do"}"#)
+        run_agent(c)
+        assert c.answer() == "Done: still there?"
+    }
+}
+
+test "a second agent finds nothing left to do" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        say(c, "hello")
+        let before = c.log()
+        run_agent(c)
+        assert c.log() == before && c.answer() == "Done: hello"
+    }
+}
+
+test "a busy provider is asked again, and a lost connection three times" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        say(c, "BUSY")
+        assert c.ends(4) == "user retry assistant done" && c.events()[1].text.starts_with("529 Overloaded") && c.answer() == "Done: BUSY"
+        provide { kit.NoModel } { say(c, "again") }
+        assert c.ends(5) == "user retry retry retry error" && c.events()[c.events().len() - 1].text.contains("could not reach the model")
+    }
+}
+
+test "a model that was chosen wins, and why it can't be used is said" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        c.write(r#"{"kind":"model","model":"anthropic/gone","text":"low"}"#)
+        say(c, "hello")
+        assert c.ends(1) == "error" && c.log().contains("no model called anthropic/gone")
+        c.write(r#"{"kind":"model","model":"anthropic/test","text":"low"}"#)
+        std.sys.Env.TestControl.set("ANTHROPIC_API_KEY", "no")
+        say(c, "again")
+        assert c.ends(1) == "error" && c.log().contains("401 bad key")
+    }
+}
+
+test "a picture that is read reaches the model, and one that is too large as a smaller copy" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        std.sys.Fs.write("/work/cat.dat", std.enc.base64_decode_vec(std.bytes.of_str(kit.PNG), .Standard)?)?
+        say(c, kit.run("read", r#"{"path":"cat.dat"}"#))
+        let seen = "messages.2.content.0.content.1.source"
+        assert kit.pick(c.request(), "$seen.media_type") == "image/png" && kit.pick(c.request(), "$seen.data") == kit.PNG
+        let wide = image.Image { w: LONGEST_SIDE + 1, h: 1, pixels: Vec.filled((LONGEST_SIDE.to_u64() + 1) * 4, 200) }
+        std.sys.Fs.write("/work/wide.png", image.png_encode(wide)?)?
+        say(c, kit.run("read", r#"{"path":"wide.png"}"#))
+        assert kit.pick(c.request(), "messages.6.content.0.content.1.source.media_type") == "image/jpeg"
+    }
+}
+
+test "a wait runs nothing, and ends when it is time or when someone writes" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        say(c, kit.run("wait", r#"{"seconds":10,"reason":"for a test"}"#))
+        assert c.ends(2) == "assistant waiting" && std.sys.Fs.read_text("${c.dir()}/working")? == "10000"
+        // One that comes too early does nothing.
+        let before = c.log()
+        run_agent(c)
+        assert c.log() == before
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        run_agent(c)
+        assert c.result().starts_with("The time is up. It is now") && c.ends(1) == "done"
+        say(c, kit.run("wait", r#"{"seconds":900,"reason":"a"}"#))
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        say(c, "how is it going?")
+        assert c.result().contains("you were woken with 895 seconds left") && c.answer() == "Done: how is it going?" && c.rests() && c.count("resumed") == 0
+    }
+}
+
+test "a chat that gets too long is shortened, when the provider refuses it or before that" {
+    provide { Pretend, kit.Model } {
+        let c = new_chat()?
+        say(c, "hello")
+        say(c, "TOOLONG")
+        assert c.ends(3) == "summary assistant done" && c.log().contains("\"text\":\"SUMMARY of") && c.answer() == "Done: TOOLONG"
+        say(c, "and now?")
+        assert std.json.Value.parse(kit.pick(c.request(), "messages"))?.len() <= 4 && kit.pick(c.request(), "messages.0.content.0.text").contains("<summary>\nSUMMARY of")
+        // Another one has less room, so a long message is too much by itself.
+        c.write(r#"{"kind":"model","model":"anthropic/small","text":"low"}"#)
+        say(c, "words ".repeat(22_000))
+        assert c.ends(3) == "summary assistant done" && c.count("summary") > 1 && c.log().contains("1 earlier.")
     }
 }

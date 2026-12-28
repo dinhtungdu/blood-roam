@@ -1,0 +1,103 @@
+/// Several people with different roles, all of them through the server's own handler.
+namespace inside
+
+const LOG: str = "/log/0"
+
+/// The status of what someone asks for.
+priv fn reads(p: kit.Person, chat: str) -> u16 needs { kit.Door } { p.get("/api/sessions/$chat$LOG").status }
+
+test "nobody gets in without a sign-in, from another site or by another name" {
+    provide { Roam } {
+        let owner = open()?
+        let nobody = kit.Person {}
+        for path in ["/", "/api/sessions", "/api/models", "/api/page", "/api/changes", "/code/chat/1", "/pack/1", "/api/uploads/x", "/api/sessions/1/images/a.png", "/api/sessions/1/files/a"] { assert nobody.get(path).status == 401 }
+        assert nobody.post("/api/ask/notes/lines", "null").status == 401 && kit.Person { cookie: "wrong" }.get("/api/sessions").status == 401
+        // A program on this computer may use the token itself.
+        assert kit.Person { cookie: TOKEN }.get("/api/sessions").status == 200 && nobody.send(kit.Req { path: "/?token=wrong" }).status == 401
+        for path in ["/api/sessions", "/api/ask/keys/save", "/api/uploads/x"] { assert owner.send(kit.Req { method: .Post, path: path.clone(), body: std.bytes.of_str("{}") }).status == 403 }
+        assert nobody.send(kit.Req { method: .Post, path: "/api/join", body: std.bytes.of_str("{}") }).status == 403
+        assert kit.Person { cookie: owner.cookie.clone(), host: "evil.example" }.get("/api/sessions").status == 421 && kit.Person { cookie: owner.cookie.clone(), host: "roam.example" }.get("/api/sessions").status == 200
+        // These hold nothing of anyone.
+        std.sys.write_text("$HOME/server/web/join.html", "join")?
+        assert nobody.get("/signed-in?code=x").status == 200 && nobody.get("/join").status == 200
+    }
+}
+
+test "an invite works once, needs a name, and shows only what it is for" {
+    provide { Roam } {
+        let owner = open()?
+        assert owner.post("/api/people/me", "{}").pick("browsers.0.label") == "Firefox on Linux"
+        let one = owner.new_chat(WORK)
+        let two = owner.new_chat(WORK)
+        let nobody = kit.Person {}
+        let link = owner.invite(one, "viewer")
+        assert nobody.open_link(link, "").text.contains("Say your name")
+        let kim = owner.let_in("Kim", one, "viewer")?
+        assert kit.each(kim.get("/api/sessions").text, "id") == one && kim.get("/api/sessions").pick("0.role") == "viewer"
+        assert reads(kim, one) == 200 && reads(kim, two) == 404 && reads(owner, two) == 200
+        assert nobody.open_link(link, "Leo").status == 204 && nobody.open_link(link, "Max").text.contains("used already")
+        assert kim.post("/api/people/shared", "{\"at\":\"$one\"}").text.contains(r#""name":"Kim","role":"viewer""#) && !kim.post("/api/people/shared", "{\"at\":\"$one\"}").text.contains("/join#") && !kim.post("/api/people/me", "{}").text.contains("Leo")
+    }
+}
+
+test "what a role doesn't allow is refused, and what is outside of it isn't there" {
+    provide { Roam } {
+        let owner = open()?
+        let one = owner.new_chat(WORK)
+        let kim = owner.let_in("Kim", one, "viewer")?
+        let me = "person/${kim.id()}"
+        for (path, input) in [("say", r#"{"text":"x"}"#), ("stop", "{}"), ("answer", r#"{"call":"a","value":true}"#), ("model", r#"{"model":"a/b","level":"low"}"#), ("take", r#"{"message":"1"}"#)] { assert kim.post("/api/sessions/$one/$path", input).status == 403 }
+        assert kim.post("/api/people/invite", "{\"at\":\"$one\",\"role\":\"admin\"}").status == 403 && kim.give_role(me, one, "admin").status == 403
+        for path in ["/api/ask/keys/save", "/api/ask/keys/sign-in", "/api/sessions", "/api/broke", "/api/drawn", "/api/ask/files/list"] { assert kim.post(path, "{}").status == 404 }
+        assert kim.get("/api/raw/etc/passwd").status == 404 && kim.get("/api/raw/etc/passwd?at=$one").status == 403
+        // More with a higher role, at once.
+        assert owner.give_role(me, one, "participant").status == 200 && kim.say(one, "hello").status == 204
+        assert chat(one).log().contains("\"by\":{\"kind\":\"person\",\"id\":\"${kim.id()}\",\"name\":\"Kim\"}") && kim.post("/api/sessions/$one/model", r#"{"model":"anthropic/test","level":"high"}"#).status == 403
+        let _ = owner.give_role(me, one, "editor")
+        assert kim.post("/api/sessions/$one/model", r#"{"model":"anthropic/test","level":"high"}"#).status == 204
+        let _ = owner.give_role(me, one, "none")
+        assert reads(kim, one) == 404
+    }
+}
+
+test "a project shares its chats, a private one doesn't, and a group gives its members a role" {
+    provide { Roam } {
+        let owner = open()?
+        let shop = world.change({ mut t => try t.add("chats/project", "Shop", world.ROOT, roam.Who { kind: "person", id: world.OWNER.clone() }, 5, "") })?.id.clone()
+        let three = owner.new_chat(WORK, shop)
+        let leo = owner.let_in("Leo", shop, "editor")?
+        assert kit.each(leo.get("/api/sessions").text, "id") == three
+        let four = leo.new_chat(WORK, shop)
+        assert leo.get("/api/sessions?of=$four").pick("0.role") == "admin" && leo.get("/api/sessions?of=$four").pick("1").is_empty()
+        assert owner.post("/api/people/private", "{\"at\":\"$three\",\"on\":true}").status == 200 && reads(leo, three) == 404 && reads(owner, three) == 200
+        // Only an admin of everything makes a group.
+        let two = owner.new_chat(WORK)
+        assert leo.post("/api/people/group", r#"{"name":"Crew"}"#).status == 404 && owner.post("/api/people/group", r#"{"name":"Crew"}"#).status == 200
+        let crew = owner.post("/api/people/me", "{}").pick("groups.0.id")
+        let _ = owner.post("/api/people/member", "{\"id\":\"$crew\",\"who\":\"${leo.id()}\",\"on\":true}")
+        let _ = owner.give_role("group/$crew", two, "viewer")
+        assert reads(leo, two) == 200
+        let _ = owner.post("/api/people/member", "{\"id\":\"$crew\",\"who\":\"${leo.id()}\"}")
+        assert reads(leo, two) == 404
+    }
+}
+
+test "a person has several browsers, and is gone from all when the owner removes them" {
+    provide { Roam } {
+        let owner = open()?
+        let one = owner.new_chat(WORK)
+        let kim = owner.let_in("Kim", one, "viewer")?
+        let leo = owner.let_in("Leo", one, "viewer")?
+        assert leo.post("/api/people/remove", "{\"id\":\"${kim.id()}\"}").status == 403 && owner.post("/api/people/remove", "{\"id\":\"${kim.id()}\"}").status == 200 && kim.get("/api/sessions").status == 401
+        let link = leo.post("/api/people/device", "{}").pick("path")
+        let nobody = kit.Person {}
+        let came = nobody.open_link(link, "")
+        let phone = kit.Person { cookie: (came.header("set-cookie").replace("roam=", "")).split(";")[0].clone() }
+        assert phone.post("/api/people/me", "{}").pick("name") == "Leo" && nobody.open_link(link, "").text.contains("used already")
+        let here = ""
+        let all = phone.post("/api/people/me", "{}")
+        for i in 0..2 { if all.pick("browsers.$i.here") == "true" { here = all.pick("browsers.$i.id") } }
+        let _ = leo.post("/api/people/sign-out", "{\"id\":\"$here\"}")
+        assert phone.get("/api/sessions").status == 401 && leo.get("/api/sessions").status == 200
+    }
+}

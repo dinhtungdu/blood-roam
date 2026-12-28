@@ -57,7 +57,7 @@ soon 400 over; want "$(control list | jq -r '"\(.last.ok) \(.last.text)"')" "fal
 want "$(control list | jq -r .last.text)" "\`role\` changed since version $v was live" "says what is wrong"
 change "$work/data/core/source/roam/contract.blood" "s/const VERSION: u64 = $v/const VERSION: u64 = $((v + 1))/"
 want "$(bin/roam apply 2>&1 || true)" "the libraries of version $v are missing" "a new version needs the libraries of the one before it"
-(cd "$work/data/core/source" && tools/keep_libraries.sh $v HEAD)
+(cd "$work/data/core/source" && blood run tools.keep_libraries.main -- $v HEAD)
 want "$(bin/roam apply 2>&1 || true)" "\`role\` changed since version $v, and nothing answers" "a new version that leaves older plugins out"
 for f in $(grep -rl make_thing "$work/data/core/source/host" "$work/data/core/source/plugins" --include=*.blood); do change "$f" 's/make_thing/form_thing/g'; done
 change "$host" 's|^        asks("path"|        roam.Method { name: "role", until: '$v', takes: roam.shape<RoleOf>(), answers: text.clone() }\n&|'

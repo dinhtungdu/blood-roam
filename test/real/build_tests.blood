@@ -1,0 +1,58 @@
+/// Plugins that are built while Roam runs, and new versions that take over. A build takes some ten seconds, so one test has all that needs one.
+namespace real
+
+@tag("real")
+@timeout(secs: 300)
+test "an agent makes an app and uses it at once, and one that doesn't build or start changes nothing" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        let c = r.new_chat()
+        // Without Blood in PATH, as in a background service.
+        let _ = owner.say(c.id, kit.steps([kit.bash("export PATH=/usr/bin:/bin; ${r.home}/bin/plugin new counter && ${r.home}/bin/plugin apply counter"), kit.run("counter__press", "{}")]))
+        assert kit.within(200, { => c.count("result") > 0 }) && c.is_done()
+        assert c.results()[0].contains("tools.counter__look(args: {}): Promise<{ count?: number }>;") && c.result().contains("\"count\":1") && owner.ask("roam", "counter/press", "null").text == r#"{"count":2}"#
+        let source = "${r.data}/plugins/counter/server/counter.blood"
+        let text = std.sys.Fs.read_text(source)?
+        std.sys.write_text(source, text.replace("k.count += 1", "k.count += 10"))?
+        assert r.bin("plugin", ["apply", "counter"]).contains("is live") && owner.ask("roam", "counter/press", "null").text == r#"{"count":12}"#
+        std.sys.write_text(source, text.replace("k.count += 1", "k.count += \"x\""))?
+        assert r.bin("plugin", ["apply", "counter"]).contains("old version stays live")
+        std.sys.write_text(source, text.replace("host.run(about()) { provide { Counter } { host.serve()? } }?", "provide { Counter } { host.serve()? }"))?
+        assert r.bin("plugin", ["apply", "counter"]).contains("doesn't say what it adds") && owner.ask("roam", "counter/look", "null").text == r#"{"count":12}"#
+        // A person's copy of a built-in plugin.
+        assert r.bin("plugin", ["edit", "chat"]).contains("${r.data}/plugins/chat") && std.sys.Fs.exists("${r.data}/plugins/chat/page/chat.blood")?
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a call ends on the old code while the new one comes in, and a version that falls over gives way" {
+    provide { kit.Real } {
+        let r = kit.start_with(["turns"])?
+        defer r.end()
+        let owner = r.program()
+        let first = id_in(owner.ask("roam", "turns/who", "0"))
+        assert !first.is_empty()
+        let answers = scope {
+            let slow = fork { ask_slowly(owner) }
+            let _ = kit.soon { => std.sys.Fs.exists("${r.data}/plugin-data/turns/asked") ?? false }
+            kit.plant(r.home, r.data, "turns", "turns") ?? ()
+            let next = kit.soon { => id_in(owner.ask("roam", "turns/who", "0")) != first }
+            (slow.join_ok(), next)
+        }
+        assert answers.0 == first && answers.1
+        let second = id_in(owner.ask("roam", "turns/who", "0"))
+        std.sys.write_text("${r.data}/plugin-data/turns/falls", "")?
+        kit.plant(r.home, r.data, "turns", "turns")?
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/builds/turns/problem") ?? false } && kit.soon { => id_in(owner.ask("roam", "turns/who", "0")) == second }
+        assert std.sys.Fs.read_text("${r.data}/builds/turns/problem")?.contains("bounds_check")
+        // The two never run side by side.
+        let programs: u64 = 0
+        for line in kit.ran("ps", ["-A", "-o", "args="], []).lines() { if line.contains("${r.data}/run/turns.sock") { programs += 1 } }
+        assert programs == 1
+    }
+}
+
+priv fn ask_slowly(p: kit.Person) -> str needs { std.sys.Net } { provide { kit.Door.Real } { id_in(p.ask("roam", "turns/who", "1500")) } }

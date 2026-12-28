@@ -1,0 +1,60 @@
+/// Who is told what. The hub writes down what each browser would hear.
+namespace server
+
+service Heard { fn by(sign: str) -> str }
+
+priv fn nothing_said() -> std.sync.Mutex<Vec<(str, str)>> { std.sync.Mutex.new([]) }
+
+/// Every browser has its page open.
+layer Hub: http.SseHub, Heard {
+    let said: std.sync.Mutex<Vec<(str, str)>> = nothing_said()
+
+    fn by(sign: str) -> str {
+        let all = said.with { mut s => s.clone() }
+        let out: Vec<str> = []
+        for one in all { if one.0 == sign { out.push(one.1.clone()) } }
+        std.text.join(out, ", ")
+    }
+
+    fn publish(topic: str, frame: http.SseFrame) -> u64 {
+        said.with { mut s => s.push((topic.clone(), if frame.event.is_empty() { frame.data.clone() } else { "${frame.event} ${frame.data}" })) }
+        1
+    }
+
+    fn subscriber_count(_topic: str) -> u64 { 1 }
+    fn subscribe(_conn: http.ConnId, _topic: str) -> bool { true }
+    fn unsubscribe(_conn: http.ConnId, _topic: str) { }
+    fn unsubscribe_all(_conn: http.ConnId) { }
+    fn push_to(_conn: http.ConnId, _frame: http.SseFrame) -> bool { true }
+    fn drain_pending() -> Vec<http.SseDelivery> { [] }
+}
+
+priv fn two_chats() -> world.Table {
+    let t = world.new_table()
+    for id in ["30", "40"] { t.put(world.Thing { id: id.clone(), kind: world.SESSION.clone(), name: "Chat", at: world.ROOT.clone() }) }
+    t.put_role("30", "person/5", "viewer")
+    t
+}
+
+test "an open page hears only of the chats and plugins that are for whoever has it open" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, world.InMemory(two_chats()), Hub, Ears.Open } {
+        for id in ["30", "40"] {
+            std.sys.Fs.make_dir_all("/data/sessions/$id/1")?
+            std.sys.write_text("/data/sessions/$id/1/log.jsonl", "x")?
+        }
+        std.sys.Fs.make_dir_all("/data/plugin-data/notes")?
+        std.sys.write_text("/data/plugin-data/notes/kept.json", "1")?
+        Ears.opens("kims", roam.Who { kind: "person", id: "5" })
+        Ears.opens("owners", roam.Who { kind: "person", id: world.OWNER.clone() })
+        Ears.asks("owners", roam.Who { kind: "person", id: world.OWNER.clone() }, "notes")
+        let setup = Setup { data: "/data", home: "/roam", token: "t", host: "", agent: "", shipped: "" }
+        let known = Marks {}
+        let paths = ["/data/sessions/30/1/log.jsonl", "/data/sessions/40/1/log.jsonl", "/data/plugin-data/notes/kept.json"]
+        assert look_at(setup, mut known, new_bells(), paths, "/data", "/roam/bin") && Heard.by("kims") == "30.1" && Heard.by("owners") == "30.1, 40.1, data notes"
+        // The same once more is no news, and a longer log is.
+        assert look_at(setup, mut known, new_bells(), paths, "/data", "/roam/bin") && Heard.by("kims") == "30.1"
+        std.sys.write_text("/data/sessions/30/1/log.jsonl", "xy")?
+        let _ = look_at(setup, mut known, new_bells(), paths, "/data", "/roam/bin")
+        assert Heard.by("kims") == "30.1, 30.1"
+    }
+}

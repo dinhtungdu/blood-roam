@@ -1,0 +1,132 @@
+/// Things of a plugin, in places, for people and agents. `world/table.blood` has the rules and tests them, so this is only about what goes between Roam, a plugin and an agent.
+namespace real
+
+/// The id that an answer has.
+priv fn id_in(a: kit.Answer) -> str { a.pick("") }
+
+priv fn of(thing: str) -> str { "{\"thing\":\"$thing\"}" }
+
+@tag("real")
+@timeout(secs: 120)
+test "a plugin makes a thing or refuses it, and whoever is in a chat below uses it" {
+    provide { kit.Real } {
+        let r = kit.start_with(["pages"])?
+        defer r.end()
+        let owner = r.program()
+        let shop = id_in(owner.ask("roam", "chats/make-project", r#"{"name":"Shop","at":"roam"}"#))
+        let till = id_in(owner.ask(shop, "chats/make-project", r#"{"name":"Till"}"#))
+        let chat = owner.new_chat(r.dir, till)
+        let far = owner.new_chat(r.dir)
+        let page = id_in(owner.ask(shop, "pages/make-page", r#"{"name":" Opening  hours ","input":{"text":"nine to five"}}"#))
+        assert kit.each(owner.ask(shop, "things/list", "{}").text, "name") == "Till Opening hours" && owner.ask(chat, "pages/read", of(page)).pick("text") == "nine to five"
+        assert owner.ask(shop, "pages/make-page", r#"{"name":"x","input":{"text":"no"}}"#).text.contains("can't say no") && owner.ask(shop, "pages/make-page", r#"{"name":"x","input":{"text":1}}"#).text.contains("input")
+        assert kit.each(owner.ask(shop, "things/list", "{}").text, "name") == "Till Opening hours"
+        // One that needs only a name, made as the page's own form does it, and one of another kind.
+        let plain = id_in(owner.ask(shop, "things/make", "{\"kind\":\"pages/plain\",\"name\":\"In a chat\",\"at\":\"$chat\"}"))
+        assert owner.ask("roam", "pages/read", of(plain)).text.contains("is no page of pages")
+
+        // What comes down to a chat is used by whoever is let into it, and not changed for the others.
+        let kim = owner.let_in("Kim", chat, "editor")?
+        assert kim.ask(chat, "pages/write", "{\"thing\":\"$page\",\"text\":\"ten to six\"}").status == 200 && kim.ask(chat, "pages/read", of(page)).pick("text") == "ten to six"
+        assert kim.ask(chat, "things/rename", "{\"thing\":\"$page\",\"name\":\"x\"}").status == 404 && kim.ask(chat, "things/delete", of(page)).status == 404 && kim.ask(chat, "things/list", "{\"at\":\"$shop\"}").status == 404 && kim.ask(far, "pages/read", of(page)).status == 404
+        assert kim.ask(chat, "things/hide", of(page)).text == "\"disabled\"" && kim.ask(chat, "things/show", of(page)).text == "\"back\"" && kim.ask(chat, "things/hide", "{\"thing\":\"$page\",\"at\":\"$till\"}").status == 404
+        let place = kim.ask(chat, "things/place", kit.quoted(chat))
+        assert place.pick("around") == "[]" && place.pick("makes").contains("\"title\":\"Page\"")
+        // The nearest of a kind with one counts, and none where it is disabled.
+        let _ = owner.ask("roam", "pages/make-rule", r#"{"name":"Far"}"#)
+        let near = id_in(owner.ask(till, "pages/make-rule", r#"{"name":"Near"}"#))
+        assert owner.ask(chat, "pages/rules", "null").text == "[\"$near\"]" && owner.ask(till, "pages/make-rule", r#"{"name":"More"}"#).text.contains("already has one")
+        let _ = owner.ask(chat, "things/hide", of(near))
+        assert owner.ask(chat, "pages/rules", "null").text == "[]" && owner.ask(till, "pages/rules", "null").text == "[\"$near\"]"
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a role reaches the plugins too, in its place and nowhere else" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.owner()?
+        let one = owner.new_chat(r.dir)
+        let two = owner.new_chat(r.dir)
+        let kim = owner.let_in("Kim", one, "participant")?
+        let me = "person/${kim.id()}"
+        let folder = kit.quoted(r.dir)
+        assert kim.ask(one, "files/list", folder).text.contains("doesn't allow") && kim.ask(one, "prompt/here", "null").text.contains(r#""at":"roam","may":false"#)
+        let _ = owner.give_role(me, one, "editor")
+        assert kim.ask(one, "files/list", folder).text.contains("\"entries\"")
+        for at in [two.clone(), "roam"] { assert kim.ask(at, "files/list", folder).text.contains("nothing here") }
+        // An editor of one chat names it. To take it away needs a role around it, or to manage the chat.
+        assert kim.ask(one, "things/rename", "{\"thing\":\"$one\",\"name\":\"Kim's\"}").text == "\"renamed\"" && kim.ask(one, "things/archive", of(two)).text.contains("nothing here")
+        for how in ["archive", "delete"] { assert kim.ask(one, "things/$how", of(one)).text.contains("doesn't allow that") }
+        assert kim.ask(one, "chats/pin", "{\"at\":\"$one\",\"on\":true}").status == 200 && kim.get("/api/sessions").pick("0.pinned") == "true" && owner.get("/api/sessions?of=$one").pick("0.pinned") == "false"
+        let _ = owner.give_role(me, one, "admin")
+        assert kim.ask(one, "things/archive", of(one)).text == "\"archived\"" && kim.ask(one, "things/restore", of(one)).text == "\"restored\"" && kim.ask(one, "computers/add", r#"{"name":"x","address":"x"}"#).text.contains("nothing here")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent makes things within its role, and reads what a message names" {
+    provide { kit.Real } {
+        let r = kit.start_with(["pages"])?
+        defer r.end()
+        let owner = r.program()
+        let shop = id_in(owner.ask("roam", "chats/make-project", r#"{"name":"Shop","at":"roam"}"#))
+        let c = r.chat(owner.new_chat(r.dir, shop))
+        let page = id_in(owner.ask(shop, "pages/make-page", r#"{"name":"Opening hours","input":{"text":"ten to six"}}"#))
+        r.say(c, kit.steps([kit.run("pages__make_page", r#"{"name":"By the agent","input":{"text":"hello"}}"#), kit.run("things__list", "{}"), kit.run("pages__make_page", "{\"name\":\"x\",\"at\":\"$shop\",\"input\":{\"text\":\"hello\"}}"), kit.run("things__rename", "{\"thing\":\"${c.id}\",\"name\":\"Named by its agent\"}")]))?
+        let all = std.text.join(c.results(), "\n")
+        assert all.contains("By the agent") && all.contains("There is nothing there that the agents of this chat can see") && owner.ask(shop, "things/list", "{}").text.contains("Named by its agent")
+        // A message names things, and the agent reads what it may of each.
+        assert kit.each(owner.ask(c.id, "mentions/search", r#"{"text":"hours"}"#).pick("rows"), "label").contains("Opening hours")
+        let far = owner.new_chat(r.dir)
+        let plain = id_in(owner.ask(c.id, "pages/make-plain", r#"{"name":"In a chat"}"#))
+        let hidden = id_in(owner.ask(far, "pages/make-page", r#"{"name":"Far","input":{"text":"secret"}}"#))
+        let names: Vec<str> = []
+        for one in [("pages/page", "Opening hours", page), ("pages/plain", "In a chat", plain.clone()), ("pages/page", "Far", hidden.clone())] { names.push("{\"kind\":\"${one.0}\",\"label\":\"${one.1}\",\"of\":{\"thing\":\"${one.2}\"}}") }
+        assert owner.post("/api/sessions/${c.id}/say", "{\"text\":\"Look\",\"mentions\":[${std.text.join(names, ",")}]}").status == 204 && c.is_done()
+        let sent = std.json.Value.parse(c.request())?.get("messages")?
+        let last = sent.at(sent.len() - 1)?.encode()
+        let got = ""
+        for i in 0..20 { got.push(kit.pick(last, "content.$i.text")) }
+        assert got.contains("label=\"Opening hours\">\nten to six\n</mention>") && got.contains("type=\"pages__plain\" thing=\"$plain\" name=\"In a chat\"") && got.contains("thing=\"$hidden\" label=\"Far\" available=\"false\"") && !got.contains("secret")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a plugin hears what is done with a thing, each once, and is asked again until it could do its part" {
+    provide { kit.Real } {
+        let r = kit.start_with(["pages"])?
+        defer r.end()
+        let owner = r.program()
+        let shop = id_in(owner.ask("roam", "chats/make-project", r#"{"name":"Shop","at":"roam"}"#))
+        let till = id_in(owner.ask(shop, "chats/make-project", r#"{"name":"Till"}"#))
+        let chat = owner.new_chat(r.dir, till)
+        let other = owner.new_chat(r.dir)
+        let page = id_in(owner.ask(chat, "pages/make-page", r#"{"name":"Hours","input":{"text":"ten to six"}}"#))
+        assert owner.ask("roam", "things/archive", of(shop)).text == "\"archived\"" && told(r, "archive roam/session $chat") && told(r, "archive pages/page $page")
+        assert owner.ask(chat, "pages/write", "{\"thing\":\"$page\",\"text\":\"late\"}").text.contains("in the archive") && owner.ask(chat, "pages/read", of(page)).pick("text") == "ten to six" && owner.ask("roam", "things/restore", of(till)).text.contains("Restore that first")
+        assert owner.ask("roam", "things/restore", of(shop)).status == 200 && told(r, "restore pages/page $page")
+
+        let window = owner.ask(chat, "terminals/start", "{\"cwd\":\"${r.dir}\"}").pick("id")
+        assert kit.soon { => kit.runs("keep $window") }
+        let kept = "${r.data}/plugin-data/pages/things/$page.json"
+        assert std.sys.Fs.exists(kept)?
+        std.sys.write_text("${r.data}/plugin-data/pages/blocked", "")?
+        assert owner.ask("roam", "things/delete", of(shop)).text == "\"deleted\"" && kit.each(owner.get("/api/sessions").text, "id") == other && !std.sys.Fs.exists("${r.data}/sessions/$chat")?
+        assert kit.soon({ => !kit.runs("keep $window") }) && kit.soon({ => r.said().contains("pages could not do its part") }) && r.said().contains("it is blocked") && std.sys.Fs.exists(kept)?
+        r.crash()
+        std.sys.Fs.remove("${r.data}/plugin-data/pages/blocked")?
+        r.restart()?
+        assert told(r, "gone pages/page $page") && told(r, "gone roam/session $chat") && kit.soon({ => !(std.sys.Fs.exists(kept) ?? true) })
+        let lines = r.ask("roam", "pages/told", "null").pick("").trim().split("\n")
+        lines.sort()
+        for i in 1..lines.len() { assert lines[i] != lines[i - 1] }
+    }
+}
+
+/// Waits until the plugin says that it heard something.
+priv fn told(r: kit.Roam, what: str) -> bool needs { kit.Door, std.sys.Clock } { kit.soon { => r.ask("roam", "pages/told", "null").text.contains(what) } }

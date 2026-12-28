@@ -103,7 +103,7 @@ want "$(ask roam commands/keys | jq -c '[.all,.problem]')" '[{"chats/new":{"add"
 
 # A plugin asks on its own.
 mkdir -p "$work/data/plugins/tills/server"
-sed 's/starter/tills/g' starter/server/package.blood > "$work/data/plugins/tills/server/package.blood"; cp test/tills.blood "$work/data/plugins/tills/server/"
+sed 's/starter/tills/g' starter/server/package.blood > "$work/data/plugins/tills/server/package.blood"; cp test/plugins/tills/server/tills.blood "$work/data/plugins/tills/server/"
 bin/plugin apply tills > "$work/apply" 2>&1 || { cat "$work/apply"; exit 1; }
 back() { ask roam tills/heard-back | jq -r .; }
 settle() { $1 -d "{\"id\":\"$2\",\"value\":$3}" $url/api/requests/answer; }

@@ -1,0 +1,76 @@
+/// Chats through the server's own handler, with an agent that answers right there.
+namespace inside
+
+priv fn upload(p: kit.Person, name: str, bytes: [u8]) -> kit.Answer needs { kit.Door } { p.send(kit.Req { method: .Post, path: "/api/uploads/$name", headers: [("X-Roam", "1")], body: bytes.to_vec() }) }
+
+test "a chat begins, is named by its first message, and says who wrote what" {
+    provide { Roam } {
+        let owner = open()?
+        assert owner.post("/api/sessions", r#"{"cwd":"/no/such"}"#).text.contains("does not exist") && owner.get("/api/sessions/..%2f../log/0").status == 400 && owner.get("/api/sessions/abc/log/0").status == 404
+        let c = chat(owner.new_chat(WORK))
+        let _ = owner.say(c.id, "Say hi")
+        assert owner.get("/api/sessions").pick("0.title") == "Say hi" && c.log().starts_with(r#"{"kind":"start","version":1"#) && c.answer() == "Done: Say hi"
+        for _ in 0..2 { assert owner.post("/api/sessions/${c.id}/say", r#"{"text":"only once","key":"k1"}"#).status == 204 }
+        assert c.log().split(r#""key":"k1""#).len() == 2 && c.log().contains(r#""by":{"kind":"person","id":"1","name":"Owner"}"#)
+        assert owner.say(c.id, "  ").status == 400
+        // One that begins with a message, and what it is at.
+        let new = owner.post("/api/sessions", "{\"cwd\":\"$WORK\",\"text\":\"Say begun\"}")
+        assert new.status == 201 && new.pick("title") == "Say begun"
+        assert owner.get("/api/sessions?of=1").text == "[]" && owner.get("/api/sessions?of=${c.id}").pick("0.id") == c.id && owner.get("/api/sessions/${c.id}/part/end/0").text.starts_with(r#"{"from":"#)
+        assert owner.get("/api/sessions/${c.id}.9/log/0").status == 404
+    }
+}
+
+test "a new chat starts with the last choice, and one can be set for the next" {
+    provide { Roam } {
+        let owner = open()?
+        let one = owner.new_chat(WORK)
+        assert owner.post("/api/sessions/$one/model", r#"{"model":"anthropic/test","level":"high"}"#).status == 204 && chat(one).log().contains(r#""text":"high""#)
+        assert chat(owner.new_chat(WORK)).log().contains(r#""text":"high""#)
+        assert owner.post("/api/choice", r#"{"model":"anthropic/test","level":"low"}"#).status == 204 && owner.get("/api/choice").pick("level") == "low"
+    }
+}
+
+test "the list says that there is a new answer until it was seen" {
+    provide { Roam } {
+        let owner = open()?
+        let id = owner.new_chat(WORK)
+        let _ = owner.say(id, "hello")
+        let answered = owner.get("/api/sessions").pick("0.answered")
+        assert answered != "0" && owner.get("/api/sessions").pick("0.read") == "0" && owner.get("/api/sessions").pick("0.state").is_empty()
+        // Nobody has seen what isn't there yet.
+        let _ = owner.post("/api/sessions/$id/read", r#"{"at":9999999999999}"#)
+        assert owner.get("/api/sessions").pick("0.read") == "0"
+        let _ = owner.post("/api/sessions/$id/read", "{\"at\":$answered}")
+        assert owner.get("/api/sessions").pick("0.read") == answered
+    }
+}
+
+test "a file goes to Roam at once, and with its message to the chat" {
+    provide { Roam } {
+        let owner = open()?
+        let id = owner.new_chat(WORK)
+        assert upload(owner, "..%2Fx", b"x").status == 400 && upload(owner, "huge", Vec.filled(26_300_000, 0u8)).status == 413
+        let shot = upload(owner, "shot.png", std.enc.base64_decode_vec(std.bytes.of_str(kit.PNG), .Standard)?)
+        let notes = upload(owner, "n%C3%A4me%20b.txt", std.bytes.of_str("one\ntwo\n")).pick("file")
+        let file = shot.pick("file")
+        assert shot.status == 201 && shot.pick("picture") == "true" && shot.pick("name") == "shot.png" && notes.ends_with("-näme b.txt") && owner.get("/api/uploads/$file").status == 200
+        assert owner.post("/api/sessions/$id/say", "{\"text\":\"\",\"files\":[\"$file\",\"$notes\"]}").status == 204 && chat(id).ends(1) == "done"
+        // Without a plugin that reads them, the agent is told where they are.
+        assert chat(id).request().contains("Attached file: $DATA/sessions/$id/files/$file")
+        assert owner.get("/api/sessions/$id/files/$file").status == 200 && owner.get("/api/uploads/$file").status == 404 && owner.get("/api/sessions/$id/files/$file").header("content-security-policy").starts_with("sandbox")
+        for gone in ["00-gone.png", "../../token"] { assert owner.post("/api/sessions/$id/say", "{\"text\":\"x\",\"files\":[\"$gone\"]}").text.contains("isn't there any more. Attach it again.") }
+    }
+}
+
+test "a picture that the agent made can't run a program, and no other file comes out that way" {
+    provide { Roam } {
+        let owner = open()?
+        let id = owner.new_chat(WORK)
+        std.sys.Fs.make_dir_all("$DATA/sessions/$id/images")?
+        for name in ["1-image.svg", "log.jsonl", "request.json"] { std.sys.write_text("$DATA/sessions/$id/images/$name", "<svg/>")? }
+        let a = owner.get("/api/sessions/$id/images/1-image.svg")
+        assert a.status == 200 && a.header("content-security-policy").starts_with("sandbox; default-src 'none'") && a.header("x-content-type-options") == "nosniff"
+        for name in ["log.jsonl", "request.json", "..%2Flog.jsonl", "gone.png"] { assert owner.get("/api/sessions/$id/images/$name").status >= 400 }
+    }
+}

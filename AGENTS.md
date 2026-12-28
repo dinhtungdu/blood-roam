@@ -34,14 +34,15 @@ It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` say
     export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
     blood pkg fetch                 # once in a new clone or worktree
     blood check --all-errors        # all errors at once
-    blood test --skip-tag real      # everything that needs no build, in seconds. LESSONS.md, "Testing", says how to write one
-    blood lint 2>&1 | grep warning  # two old silent_catch warnings in server/main.blood are known
-    ./build.sh --dev                # about a minute
-    for t in agent server people things computers prompt contract subagents documents widgets canvas mcp browser roam codemode scripts inbox control search context; do test/$t.sh || break; done   # about 10 minutes
+    blood test --skip-tag real      # everything that needs no build, in seconds
+    blood lint 2>&1 | grep warning  # an old silent_catch warning in server/main.blood is known
+    blood run tools.build.main -- --dev --tests   # into bin/, only what changed. The first time takes minutes
+    blood test                      # all, also what starts the programs in bin/, which has the tag "real"
+    for t in computers prompt contract subagents documents widgets canvas mcp browser roam codemode scripts inbox control search context; do test/$t.sh || break; done   # about 10 minutes
 
-    blood test --tag real           # what starts the programs in `bin/`
+The tests use a stand-in model and need no key. Those with the tag `real` run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Each has a port and a data folder of its own, so they run side by side, also those of several worktrees.
 
-The tests use a stand-in model and need no key. They run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Every run has ports and a data folder of its own, so tests of several worktrees can run at the same time.
+`LESSONS.md` says under "Testing" how to write one. Take the cheapest that can show the rule: a function by itself, then `test/inside`, then a real program in `test/real`, and a browser last. Break the code once by hand to see that a new test can fail. `blood test -k "WORDS"` runs only the tests with these words in their name.
 
 What runs in a shell must work on both systems: a Mac has Bash 3.2 and other options for `stat`, `sed -i`, `find` and `base64`. `LESSONS.md` has the list.
 
@@ -51,4 +52,4 @@ To try it: `ROAM_DATA=/tmp/roam-try ANTHROPIC_API_KEY=... ROAM_MODEL=anthropic/c
 
 - Commit and push finished, tested work to `main`. Never force-push.
 - Work in a clone of https://github.com/dinhtungdu/blood-roam. It is public: no keys, no private notes, and only the owner's public email. In a new clone, first run `git config user.email dinhtungdu@gmail.com`.
-- There is also a private copy, `ampcode.com/@000/blood-roam`, with the same files and other commit IDs. **Never push its history to GitHub.** If you did work there, `tools/github_copy.sh` makes a copy that can be pushed.
+- There is also a private copy, `ampcode.com/@000/blood-roam`, with the same files and other commit IDs. **Never push its history to GitHub.** If you did work there, `blood run tools.github_copy.main -- FROM TO` makes a copy that can be pushed.

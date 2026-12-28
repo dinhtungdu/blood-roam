@@ -1,0 +1,26 @@
+/// What the page asks about plugins, from builds that a test only pretends.
+namespace inside
+
+test "a plugin that broke on the page gives way, and only an editor of Roam says so" {
+    provide { Roam } {
+        let owner = open()?
+        std.sys.Fs.make_dir_all("$HOME/bin/page")?
+        std.sys.Fs.make_dir_all("$DATA/builds/chat")?
+        std.sys.write_text("$HOME/bin/page/chat.wasm", "built in")?
+        std.sys.write_text("$DATA/builds/chat/7.wasm", "own")?
+        std.sys.write_text("$DATA/builds/chat/live", "7")?
+        assert owner.get("/api/page").pick("0.version") == "7" && owner.get("/api/page/built-in").pick("0.version").starts_with("b") && owner.get("/code/chat/7").text == "own"
+        assert owner.post("/api/broke", r#"{"plugin":"chat","version":"7","error":"boom"}"#).status == 204
+        assert owner.get("/api/page").pick("0.version").starts_with("b") && std.sys.Fs.read_text("$DATA/builds/chat/problem")? == "boom"
+    }
+}
+
+test "a plugin that doesn't run says why" {
+    provide { Roam } {
+        let owner = open()?
+        std.sys.Fs.make_dir_all("$HOME/bin/side")?
+        std.sys.write_text("$HOME/bin/side/notes", "")?
+        std.sys.write_text("$DATA/run/notes.failed", "it fell over")?
+        assert owner.ask("roam", "notes/lines", "null").text == "notes is not running: it fell over" && owner.ask("roam", "gone/look", "null").text == "there is no plugin named gone"
+    }
+}

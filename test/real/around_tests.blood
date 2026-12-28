@@ -1,0 +1,154 @@
+/// The built-in plugins that a chat needs, with the server and an agent: keys, models for pictures, files, other chats, and what is next to the chat.
+namespace real
+
+@tag("real")
+@timeout(secs: 120)
+test "a saved key opens its models, counts where it is, and is never shown again" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        let save = "keys/save"
+        assert owner.ask("roam", save, "{\"at\":\"roam\",\"provider\":\"anthropic\",\"key\":\"${kit.KEY}\"}").text == "null" && std.sys.Fs.stat("${r.data}/keys.json")?.mode & 0o777 == 0o600
+        let models = owner.get("/api/models").text
+        let keys = owner.ask("roam", "keys/list", "null")
+        assert models.contains(r#""key":"saved","models":[{"id":"test""#) && !models.contains(kit.KEY) && !keys.text.contains(kit.KEY)
+        let shop = id_in(owner.ask("roam", "chats/make-project", r#"{"name":"With a key","at":"roam"}"#))
+        assert owner.ask("roam", save, "{\"at\":\"$shop\",\"provider\":\"openrouter\",\"key\":\"near-key\"}").text == "null" && key_at(owner, shop) == "saved" && key_at(owner, "roam") == "environment"
+        for thing in [keys.pick("0.thing"), shop] { assert owner.ask("roam", "things/delete", of(thing)).text == "\"deleted\"" }
+        assert kit.soon { => !(std.sys.Fs.read_text("${r.data}/keys.json") ?? "").contains("-key") }
+        // A saved key wins over the environment, and a nearer one over that.
+        let c = r.new_chat()
+        let _ = owner.ask("roam", save, r#"{"at":"roam","provider":"anthropic","key":"no"}"#)
+        r.say(c, "with a wrong key")?
+        assert c.log().contains("bad key") && c.ends(1) == "error"
+        let _ = owner.ask("roam", save, "{\"at\":\"${c.id}\",\"provider\":\"anthropic\",\"key\":\"${kit.KEY}\"}")
+        r.say(c, "with a right one")?
+        assert c.answer() == "Done: with a right one"
+    }
+}
+
+/// Where the key for OpenRouter comes from in a place.
+priv fn key_at(p: kit.Person, at: str) -> str needs { kit.Door } {
+    let all = p.send(kit.Req { path: "/api/models", headers: [("X-Roam", "1"), ("X-Roam-At", at.clone())] })
+    for i in 0..9 { if all.pick("$i.id") == "openrouter" { return all.pick("$i.key") } }
+    ""
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "the agent draws pictures and asks classifiers, and what they cost is kept" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let c = r.new_chat()
+        let draw = "modeltools__generate_images"
+        r.say(c, kit.run(draw, r#"{"provider":"openrouter","model":"lab/painter","prompt":"a cat"}"#))?
+        let images: Vec<str> = []
+        for line in c.log().lines() { for i in 0..2 { let name = kit.pick(line, "images.$i"); if !name.is_empty() && !images.contains(name) { images.push(name) } } }
+        assert c.log().contains("\"cost\":0.04") && images.len() == 2 && images[1].ends_with("-image.svg") && r.get("/api/sessions/${c.id}/images/${images[0]}").status == 200
+        let _ = std.sys.Fs.copy_file("${r.data}/sessions/${c.id}/images/${images[0]}", "${r.dir}/cat.dat")?
+        r.say(c, kit.steps([kit.run("modeltools__models", r#"{"type":"image","query":"pai"}"#), kit.run("modeltools__classify", r#"{"provider":"openrouter","model":"lab/judge","state":{"a":1},"images":["cat.dat"],"questions":{"ok":{"type":"bool","instructions":"Is it?","criteria":{"true":"yes","false":"no"}}}}"#), kit.run(draw, r#"{"provider":"openrouter","model":"lab/painter","prompt":"forbidden"}"#), kit.run("modeltools__classify", r#"{"provider":"openrouter","model":"lab/painter","state":{},"questions":{}}"#)]))?
+        let got = c.results()
+        assert got[1].contains("lab/painter") && got[2].contains("0.75") && got[3].contains("that prompt is not allowed") && got[4].contains("openrouter has no classifier model called lab/painter")
+        assert c.log().contains("\"cost\":0.001") && c.log().contains("\"cost\":0.01")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "the agent reads the files and names of a message, as far as it may" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        std.sys.Fs.make_dir_all("${r.dir}/work/src/deep")?
+        std.sys.Fs.make_dir_all("${r.dir}/work/node_modules/x")?
+        std.sys.write_text("${r.dir}/work/src/deep/app.ts", "let app = 1\n")?
+        std.sys.write_text("${r.dir}/work/node_modules/x/app.ts", "")?
+        let c = r.chat(owner.new_chat("${r.dir}/work"))
+        let far = owner.new_chat(r.dir)
+        let shot = owner.send(kit.Req { method: .Post, path: "/api/uploads/shot.png", headers: [("X-Roam", "1")], body: std.enc.base64_decode_vec(std.bytes.of_str(kit.PNG), .Standard)? }).pick("file")
+        let notes = owner.send(kit.Req { method: .Post, path: "/api/uploads/b.txt", headers: [("X-Roam", "1")], body: std.bytes.of_str("one\ntwo\n") }).pick("file")
+        assert owner.post("/api/sessions/${c.id}/say", "{\"text\":\"\",\"files\":[\"$shot\",\"$notes\"]}").status == 204 && c.is_done()
+        assert c.request().contains("type=\\\"files__file\\\" path=\\\"${r.data}/sessions/${c.id}/files/$shot\\\" label=\\\"shot.png\\\">\"},{\"type\":\"image\"") && c.request().contains("label=\\\"b.txt\\\">\\none\\ntwo\\n\\n</mention>")
+        let found = owner.ask(c.id, "mentions/search", r#"{"text":"app.t"}"#)
+        assert found.text.contains("\"label\":\"src/deep/app.ts\",\"of\":{\"path\":\"${r.dir}/work/src/deep/app.ts\"}") && !found.text.contains("node_modules") && owner.ask(c.id, "mentions/search", r#"{"text":"own"}"#).text.contains(r#"{"kind":"mentions/person","label":"Owner","of":{"person":"1"}"#)
+        let names = "{\"kind\":\"files/file\",\"label\":\"app.ts\",\"of\":{\"path\":\"${r.dir}/work/src/deep/app.ts\"}},{\"kind\":\"mentions/person\",\"label\":\"Owner\",\"of\":{\"person\":\"1\"}},{\"kind\":\"mentions/chat\",\"label\":\"Other\",\"of\":{\"session\":\"$far\"}},{\"kind\":\"mentions/chat\",\"label\":\"This\",\"of\":{\"session\":\"${c.id}\"}},{\"kind\":\"files/file\",\"label\":\"none.md\",\"of\":{\"path\":\"/none.md\"}}"
+        assert owner.post("/api/sessions/${c.id}/say", "{\"text\":\"See\",\"mentions\":[$names]}").status == 204 && c.is_done()
+        let sent = c.request()
+        assert sent.contains("label=\\\"app.ts\\\">\\nlet app = 1\\n\\n</mention>") && sent.contains("type=\\\"mentions__person\\\" person=\\\"1\\\" label=\\\"Owner\\\"/>") && sent.contains("session=\\\"$far\\\" label=\\\"Other\\\" available=\\\"false\\\"") && sent.contains("label=\\\"This\\\">\\nThis chat.") && sent.contains("failed=\\\"not found on the computer\\\"")
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent makes, reads, writes to and stops other chats where it has a role" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        let c = r.new_chat()
+        let make = kit.run("chats__make", r#"{"at":"roam","text":"Say made","title":"Made by the agent"}"#)
+        r.say(c, make)?
+        assert c.result().contains("need the role editor in all of Roam for that") && c.result().contains("things__ask_admin")
+        let _ = owner.give_role("agent/${c.id}", "roam", "editor")
+        r.say(c, make)?
+        let made = ""
+        for i in 0..2 { if owner.get("/api/sessions").pick("$i.title") == "Made by the agent" { made = owner.get("/api/sessions").pick("$i.id") } }
+        let other = r.chat(made)
+        assert !made.is_empty() && other.is_done()
+        r.say(c, kit.steps([kit.run("chats__read", "{\"at\":\"$made\"}"), kit.run("chats__send", "{\"at\":\"$made\",\"text\":${kit.quoted(kit.bash("sleep 83.${r.port}"))}}")]))?
+        assert std.text.join(c.results(), " ").contains("Done: Say made") && other.log().contains("\"by\":{\"kind\":\"agent\",\"id\":\"${c.id}\"") && kit.soon { => kit.runs("sleep 83.${r.port}") }
+        r.say(c, kit.run("chats__stop", "{\"at\":\"$made\"}"))?
+        assert other.ends(1) == "stopped" && !kit.runs("sleep 83.${r.port}")
+        r.say(c, kit.steps([kit.run("chats__choose", r#"{"level":"medium"}"#), kit.run("chats__choose", r#"{"model":"anthropic/none"}"#)]))?
+        assert c.log().contains(r#""text":"medium""#) && c.result().contains("There is no chat model called anthropic/none")
+        // What a chat's menu does, the agent does too.
+        let place = id_in(owner.ask("roam", "chats/make-project", r#"{"at":"roam","name":"Shop"}"#))
+        assert owner.ask("roam", "things/move", "{\"thing\":\"$made\",\"to\":\"$place\"}").text == "\"moved\"" && owner.ask("roam", "things/move", "{\"thing\":\"$made\",\"to\":\"99\"}").text.contains("no such place") && owner.ask("roam", "things/rename", "{\"thing\":\"$made\",\"name\":\" \"}").text.contains("1 to 200")
+        assert owner.ask("roam", "chats/pin", "{\"at\":\"$made\",\"on\":true}").status == 200 && owner.get("/api/sessions?of=$made").pick("0.pinned") == "true" && owner.get("/api/sessions?of=$made").pick("0.at") == place
+        let _ = owner.ask("roam", "things/archive", of(made))
+        r.say(c, kit.steps([kit.run("chats__send", "{\"at\":\"$made\",\"text\":\"x\"}"), kit.run("things__rename", "{\"thing\":\"$made\",\"name\":\"By the agent\"}"), kit.run("things__delete", "{\"thing\":\"${c.id}\"}"), kit.run("chats__make_project", "{\"name\":\"Back room\",\"at\":\"$place\"}"), kit.run("things__delete", "{\"thing\":\"$made\"}")]))?
+        let got = c.results()
+        let n = got.len()
+        assert got[n - 5].contains("has to be restored first") && got[n - 3].contains("can't delete its own chat") && got[n - 1].contains("deleted")
+        assert owner.ask("roam", "things/list", "{\"at\":\"$place\"}").text.contains("\"name\":\"Back room\"") && owner.get("/api/sessions?of=$made").text == "[]" && !std.sys.Fs.exists("${r.data}/sessions/$made")?
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "files, changes in Git and terminals are next to a chat, and a terminal outlives the server" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let owner = r.program()
+        let c = r.new_chat()
+        let repo = "${r.dir}/repo"
+        std.sys.Fs.make_dir_all(repo)?
+        std.sys.write_text("$repo/a file.txt", "one\n")?
+        assert owner.ask(c.id, "files/list", kit.quoted("$repo/")).text.contains(r#""name":"a file.txt","dir":false"#) && owner.ask(c.id, "changes/stack", kit.quoted(repo)).text.contains("not in a Git repository")
+        for args in [["init", "-qb", "main"].to_vec(), ["add", "-A"].to_vec(), ["-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "First"].to_vec()] {
+            let all = ["-C", repo.clone()].to_vec()
+            for a in args { all.push(a.clone()) }
+            assert kit.ran("git", all, []).is_empty()
+        }
+        std.sys.write_text("$repo/a file.txt", "one\ntwo\n")?
+        assert owner.ask(c.id, "changes/stack", kit.quoted(repo)).text.contains(r#""dirty":1,"commits":[{"#) && owner.ask(c.id, "changes/diff", kit.quoted("work$repo")).text.contains("+two") && owner.ask(c.id, "changes/diff", kit.quoted("--output=x$repo")).text.contains("not a commit")
+        let window = owner.ask(c.id, "terminals/start", "{\"cwd\":\"$repo\"}").pick("id")
+        assert !window.is_empty() && kit.soon { => owner.ask(c.id, "terminals/screen", kit.quoted(window)).text.contains("$$") || owner.ask(c.id, "terminals/screen", kit.quoted(window)).text.contains("%") }
+        let _ = owner.ask(c.id, "terminals/keys", "{\"id\":\"$window\",\"keys\":[{\"text\":\"echo $$((6*7))\"},{\"key\":\"Enter\"}],\"cols\":70,\"rows\":20}")
+        assert kit.soon { => owner.ask(c.id, "terminals/screen", kit.quoted(window)).text.contains("\"t\":\"42\"") } && owner.ask(c.id, "terminals/screen", kit.quoted("../../token")).text.contains("closed")
+        r.say(c, kit.run("terminals__send", r#"{"window":1,"keys":["cat","Enter"],"pattern":"cat"}"#))?
+        assert c.result().contains("42")
+        r.crash()
+        // A plugin's program goes with the server.
+        assert kit.soon { => !kit.runs("${r.data}/run/files.sock") }
+        r.restart()?
+        let again = r.program()
+        assert kit.soon { => again.ask(c.id, "terminals/screen", kit.quoted(window)).text.contains("\"t\":\"42\"") } && kit.soon { => again.ask(c.id, "terminals/job", "{\"id\":\"$window\"}").text.contains("cat") }
+        let _ = again.ask(c.id, "terminals/end", "{\"id\":\"$window\"}")
+        assert again.ask(c.id, "terminals/windows", kit.quoted(c.id)).text == "[]" && kit.soon { => !kit.runs("keep $window") }
+    }
+}

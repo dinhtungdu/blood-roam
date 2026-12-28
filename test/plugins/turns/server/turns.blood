@@ -1,0 +1,33 @@
+/// A plugin for the tests that says which version of it answers. A test puts the same program in as several versions, so nothing has to be built between them.
+namespace turns.server
+
+fn about() -> roam.About { roam.About { methods: [roam.Method { name: "who", takes: roam.shape<i64>(), people: "viewer" }] } }
+
+/// Its version, from the name of its file: `builds/turns/VERSION.server`.
+fn version() -> str needs { std.sys.Process } { (std.path.file_name(std.sys.Process.self_path() ?? "") ?? "").replace(".server", "") }
+
+/// Falls over right after it started, once, when there is a file `falls`.
+fn fall() needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("falls") ?? false) { return }
+    std.sys.Fs.remove("falls") ?? ()
+    let none: Vec<str> = []
+    let _ = none[none.len()].clone()
+}
+
+layer Turns: host.Plugin needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    /// Answers after the milliseconds that it gets. The file `asked` says that it is at it.
+    fn call(c: host.Call) -> str fails { host.Refused } {
+        if c.input != "0" { std.sys.write_text("asked", "") ?? () }
+        std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(c.input) ?? 0))
+        std.json.encode(version())
+    }
+
+    fn work() -> Option<i64> {
+        fall()
+        .None
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Turns } { host.serve()? } }? }
+}

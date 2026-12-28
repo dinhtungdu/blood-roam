@@ -101,7 +101,7 @@ Use what works on both, and don't ask which system it is.
 | `stat -c`, `find -printf` | `host.stat_there`, and a loop in Bash as in `plugins/files/server` |
 | `base64 -w0` | `base64`, and take the line breaks out |
 | `\b` in `sed` | `python3`. A Mac's `sed` says nothing and changes nothing |
-| `sed -i`, `wc -l` without spaces, `pgrep -a` | the functions in `test/lib.sh` |
+| `sed -i`, `wc -l` without spaces, `pgrep -a` | `kit.end_session`, and `kit.runs` in tests |
 
 - A Mac's Bash is 3.2. In `"$(ask "{\"a\":1,\"b\":2}")"` it takes the braces apart and sends two halves. `set +B` stops that. The test looked right and tested nothing.
 - `/tmp` and `/var` are links on a Mac, and a program gets its own path without them. Put both through `std.path.resolve` before you compare.
@@ -156,7 +156,7 @@ Use what works on both, and don't ask which system it is.
 
 - Results of tool calls go back in the order of the calls.
 - A plugin can change the tools in the middle of a chat. Newer Claude models then refuse their old thinking, unless the request asks to drop it. `ai/anthropic.blood` does.
-- An agent that runs without the server waits 15 seconds for plugins with hooks. `test/agent.sh` writes `run/NAME.failed` for each of them to skip that.
+- An agent that runs without the server waits 15 seconds for it. A file `run/roam.failed` skips that, which `kit.chat_in` writes.
 - A cheap model often makes something before it reads how. What it can't guess has to stand in the tool's own words: with `pi.state` and `pi.send` only in the longer guide, Claude Haiku made a list that nobody shared and a form that told nobody.
 - An example in a tool's words is taken as advice. `tools` of a subagent named "read" as its example, and Claude Haiku then gave each helper only that, for a task that needed `bash`.
 - For the same reason the words of `codemode` name a time limit without a number. With one, every script would get it, also one that asks a person.
@@ -172,8 +172,11 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 | The server's answers, roles, chats, what an agent does | `test/inside`: `provide { inside.Roam } { let owner = inside.open()? ... }`. The server's own handler, its agents and the stand-in model run in the test, with files and people in memory |
 | The agent's loop alone | `agent/loop_tests.blood`: `attend` with `kit.Model` as the wire |
 | A plugin's server side | `inside.be_plugin("NAME", about())` makes the test that plugin's program, and Roam answers it. Then ask its layer |
-| A crash, a restart, Stop, a build, plugins that ask each other | `let r = kit.start()?` and `defer r.end()`, with `@tag("real")`. It runs `bin/`, so build first |
+| A crash, a restart, Stop, a build, plugins that ask each other | `let r = kit.start()?` and `defer r.end()` in `test/real`, with `@tag("real")` and a longer `@timeout`. It runs `bin/`, so build first |
+| Something that needs a plugin made for it | One in `test/plugins`, which `kit.start_with(["pages"])` puts in as if it was applied. Nothing is built during the test. `kit.plant` puts in another version while Roam runs |
 
+- `blood run tools.build.main -- --dev --tests` builds what changed. `bin/built` has a hash of what each program was made of, without tests, so a new test alone builds nothing.
+- `[[ $x == *"."* ]]` was true for every text with a dot, so one check of ours never could fail. Break the code once and see the test fail.
 - `kit` and `inside` go in the `test_deps` of a package, with `allow_ffi: true`. The package needs their caps itself, so what it lacks goes in `test_caps`.
 - `ai.Wire` is how a chat's request gets to its provider. `ai.Wire.Curl` is the real one, and `kit.Model` answers in its place.
 - The pretend clock stands still. `std.sys.Clock.TestControl.advance` moves it, and so does whatever sleeps, so an agent's tries and waits take no time.
@@ -187,8 +190,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - `python3 tools/measure.py` says how light and how fast the build in `bin/` is. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
-- `test/lib.sh` gives each run free ports. Put `$port` in the name of a program that a test starts and looks for, as in `sleep 77.$port`. Otherwise it finds another run's, and stops it.
-- Wait for what should happen with `comes` or `soon` from `test/lib.sh`, not with `sleep 3`, because a busy computer is slower. Keep a `sleep` only to see that something does not happen, or happens in time.
+- Put `r.port` in the name of a program that a test starts and looks for, as in `sleep 77.${r.port}`. Otherwise it finds another test's.
 - The stand-in model calls a plugin's tool through a script, as a real one does. `RUN! ` in place of `RUN ` calls it directly. The log then has two results: the tool's, with `of`, and the script's.
 - `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.

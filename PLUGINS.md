@@ -765,7 +765,7 @@ Your scripts have the same as `control__core`, `control__edit_core`, `control__a
 
 The page is gone for less than a second and then loads itself again. You keep working through it, but this answer still runs on the old code: your own changes to `agent/` count from the next message.
 A version that doesn't come up gives way to the one before it. Change the core only when a plugin can't do it, because the copy no longer gets Roam's updates.
-The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need. The libraries of the version before go into `libraries/` with `tools/keep_libraries.sh`.
+The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need. The libraries of the version before go into `libraries/` with `blood run tools.keep_libraries.main -- VERSION COMMIT`.
 To give the person's plugins something new from these libraries, apply them again.
 
 If a change makes the page unusable without crashing, open Roam at `/safe`. That page is drawn by Roam as it was shipped, so the person can still ask you to fix it.

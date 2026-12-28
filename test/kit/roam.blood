@@ -75,10 +75,13 @@ priv fn env_for(dir: str, model: u16) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-pub fn start() -> Roam needs { Real } fails { Broke } { start_with([])? }
+pub fn start() -> Roam needs { Real } fails { Broke } { start_as([], [])? }
 
-/// Starts a Roam with more in its environment, as "NAME=value".
-pub fn start_with(vars: [str]) -> Roam needs { Real } fails { Broke } {
+/// Starts a Roam that has plugins of `test/plugins`: `kit.start_with(["pages"])`.
+pub fn start_with(plugins: [str]) -> Roam needs { Real } fails { Broke } { start_as(plugins, [])? }
+
+/// Starts a Roam with plugins and with more in its environment, as "NAME=value".
+pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } {
     let home = home()?
     if !(std.sys.Fs.exists("$home/bin/server") ?? false) { fail broke("there is no bin/server. Build Roam first, as AGENTS.md says") }
     let dir = folder()?
@@ -89,6 +92,7 @@ pub fn start_with(vars: [str]) -> Roam needs { Real } fails { Broke } {
         std.sys.Fs.make_dir_all("$dir/data/run")?
         std.sys.write_text("$dir/models.json", models(model))?
     } catch { e => fail trouble(e) }
+    for name in plugins { plant(home, "$dir/data", name, name)? }
     let server = spawn(home, dir, env)?
     let port = port_of(dir)
     if port == 0 {
@@ -183,6 +187,15 @@ pub fn ran(program: str, args: [str], env: [str]) -> str needs { std.sys.Process
     if !env.is_empty() { cmd.env = .Some(env.to_vec()) }
     let out = std.sys.Process.run_status(cmd) ?? return "$program could not be started"
     "${out.stdout}${out.stderr}"
+}
+
+/// Kills a program and all that it started, as when the computer goes down. `leader` is its number, from a file `pid`.
+pub fn end_session(leader: str) needs { std.sys.Process, System } {
+    let id = (std.num.parse_i64(leader.trim()) ?? return).to_i32()
+    for line in ran("ps", ["-A", "-o", "pid="], []).lines() {
+        let pid = std.num.parse_u64(line.trim()) ?? continue
+        if System.getsid(pid.to_i32()) == id { std.sys.Process.kill(pid, 9) ?? () }
+    }
 }
 
 /// Whether a program runs whose command holds these words. Put `r.port` in them, so that it is not another test's.

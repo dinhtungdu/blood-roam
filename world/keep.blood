@@ -252,3 +252,14 @@ test "what was refused changes nothing, and what comes after it is kept" {
         }
     }
 }
+
+test "a damaged table lets nobody in" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("roam-world")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text("${dir.path()}/roam.db", "not a table\n")?
+        let root = dir.path().clone()
+        let why = try { provide { Kept(root) } { "" } } catch { No { message, .. } => message.clone() }
+        assert why.contains("nobody is let in")
+    }
+}

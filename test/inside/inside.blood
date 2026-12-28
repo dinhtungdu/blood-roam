@@ -41,8 +41,8 @@ priv fn table() -> world.Table {
 /// Makes the folders and signs the owner in.
 pub fn open() -> kit.Person needs { std.sys.Fs, std.sys.Clock.TestControl, std.sys.Env.TestControl, kit.Door } fails { kit.Broke, std.sys.IoError } {
     for v in VARS { std.sys.Env.TestControl.set(v.0, v.1) }
-    // A time that isn't 0, because 0 means never.
-    std.sys.Clock.TestControl.advance(std.time.seconds(1_000_000))
+    // A time that isn't 0, because 0 means never. Files in memory are always of the time 0, and an attached one is forgotten after a day.
+    std.sys.Clock.TestControl.advance(std.time.seconds(3_600))
     for d in ["$DATA/sessions", "$DATA/run", WORK, "/home", "$HOME/server/web"] { std.sys.Fs.make_dir_all(d)? }
     std.sys.write_text("$DATA/models.json", kit.models(0))?
     // Agents don't wait for a server that they can't reach here.

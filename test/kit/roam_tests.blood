@@ -1,6 +1,7 @@
 namespace kit
 
 @tag("real")
+@timeout(secs: 120)
 test "a real Roam starts, answers and ends" {
     provide { Real } {
         let r = start()?

@@ -1,0 +1,5 @@
+/// What someone who works on Roam runs, each with `blood run`, as `blood run tools.build.main -- --dev`.
+Package {
+    name: "tools"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+}
