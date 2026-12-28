@@ -1,0 +1,51 @@
+/// What a chat's log says, for the tests of the page. The events are those of the agent.
+namespace pretend
+
+fn person() -> roam.Who { roam.Who { kind: "person", id: "1", name: "Owner" } }
+
+/// A message of a person.
+fn asks(text: str) -> agent.Event { agent.Event { kind: "user", text: text.clone(), by: .Some(person()), at: .Some(1_799_999_000_000) } }
+
+/// An answer, once the model had `seen` events.
+fn answers(text: str, seen: u64) -> agent.Event { agent.Event { kind: "assistant", seen, blocks: [ai.Block { kind: "text", text: text.clone() }], at: .Some(1_799_999_002_000) } }
+
+/// A reply that calls a tool.
+fn calls(id: str, tool: str, input: str, seen: u64) -> agent.Event { agent.Event { kind: "assistant", seen, blocks: [ai.Block { kind: "call", id: id.clone(), name: tool.clone(), input: input.clone() }], at: .Some(1_799_999_002_000) } }
+
+/// What came of a call.
+fn gives(id: str, text: str, failed: bool) -> agent.Event { agent.Event { kind: "result", call_id: id.clone(), text: text.clone(), failed, at: .Some(1_799_999_004_000) } }
+
+fn piece(text: str) -> agent.Event { agent.Event { kind: "delta", text: text.clone() } }
+
+fn ends() -> agent.Event { agent.Event { kind: "done", at: .Some(1_799_999_005_000) } }
+
+/// The call waits for what a person answers.
+fn waits(id: str, q: roam.Question) -> agent.Event { agent.Event { kind: "waiting", call_id: id.clone(), text: "for an answer", waits: .Some(agent.Waits { person: true, ask: .Some(q.clone()) }), at: .Some(1_799_999_003_000) } }
+
+/// Someone answered.
+fn signals(id: str, value: str) -> agent.Event { agent.Event { kind: "signal", call_id: id.clone(), text: value.clone(), by: .Some(person()), at: .Some(1_799_999_004_000) } }
+
+const RESTS: str = ".composer.rests"
+const WHOLE: str = ".composer:not(.rests)"
+
+fn from_plugin(text: str) -> agent.Event { agent.Event { kind: "user", text: text.clone(), by: .Some(roam.Who { kind: "plugin", id: "till", name: "till" }), at: .Some(1_799_999_000_000) } }
+
+/// Sixty lines of a command that failed at the twenty-first.
+fn long_output() -> str {
+    let out: Vec<str> = []
+    for i in 0..60 { out.push(if i == 20 { "Error: it is gone" } else { "line $i" }) }
+    std.text.join(out, "\n")
+}
+
+/// So many questions, each with a command and an answer.
+fn turns(from: u64, to: u64) -> Vec<agent.Event> {
+    let out: Vec<agent.Event> = []
+    for n in from..to {
+        out.push(asks("Question $n"))
+        out.push(calls("c$n", "bash", "{\"command\":\"ls ${"a-long-name/".repeat(12)}\"}", 1))
+        out.push(gives("c$n", long_output(), true))
+        out.push(answers("Answer $n", 1))
+        out.push(ends())
+    }
+    out
+}

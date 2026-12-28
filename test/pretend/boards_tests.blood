@@ -1,0 +1,373 @@
+/// Two people draw on one board. The board's own program runs in the frame of each page, and `plugins/canvas/server` answers, with its tables in memory.
+namespace pretend
+
+/// What the plugin answers. `known` is who has a board open, which only its memory has. The tables outlive a crash.
+priv fn ask_board(c: host.Call, mut known: canvas.server.Known) -> Reply needs { sql.Db, host.Reach, std.sys.Random } {
+    try {
+        match c.method {
+            "page" => return Reply { body: std.json.encode(canvas.server.Page { html: canvas.server.page_of(c.by.id, true, true, true) }) }
+            "here" => {
+                let _ = known.hear(canvas.server.args<canvas.server.Here>(c)?, c.by, canvas.server.time())?
+                return Reply {}
+            }
+            "closed" => {
+                let _ = known.close(canvas.server.args<canvas.server.OfFrame>(c)?.frame, c.by.id)
+                return Reply {}
+            }
+            _ => ()
+        }
+    } catch { host.Refused { message } => return Reply { status: 400, body: message.clone() } }
+    let open = std.sync.Mutex.new(known.clone())
+    let got = from_tables(c, open)
+    known = std.sync.Mutex.into_inner(move open)
+    got
+}
+
+priv fn from_tables(c: host.Call, open: std.sync.Mutex<canvas.server.Known>) -> Reply needs { sql.Db, host.Reach, std.sys.Random } {
+    try { Reply { body: canvas.server.answer(c, open)? } } catch {
+        host.Refused { message } => Reply { status: 400, body: message.clone() }
+        e => Reply { status: 400, body: "the tables: $e" }
+    }
+}
+
+priv fn call_of(s: Side, q: Request) -> host.Call { host.Call { method: method_of(q), input: q.body.clone(), by: roam.Who { kind: "person", id: s.roam.me.id.clone(), name: s.roam.me.name.clone() } } }
+
+// ---- What a person does on a board
+
+@derive(std.Json)
+struct Shape { pub id: str, pub points: Vec<f64> = [] }
+
+@derive(std.Json)
+struct Camera { pub x: f64, pub y: f64, pub zoom: f64 }
+
+priv fn shapes(s: Side) -> Vec<Shape> needs { Doing } { std.json.decode<Vec<Shape>>(s.roam.page.inside().held("board.items")) ?? [] }
+
+priv fn ids(all: [Shape]) -> str {
+    let out: Vec<str> = []
+    for i in all { out.push(i.id.clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn hand(s: Side, kind: str, x: f64, y: f64, finger: u64 = 1) needs { Doing } { s.roam.page.inside().event("#paper", kind, "{\"pointerId\":$finger,\"button\":0,\"pointerType\":\"touch\",\"clientX\":$x,\"clientY\":$y}") }
+
+/// Draws through some places of the window, or with the eraser wipes over them.
+priv fn stroke(s: Side, places: [(f64, f64)]) needs { Doing } {
+    hand(s, "pointerdown", places[0].0, places[0].1)
+    for p in places { hand(s, "pointermove", p.0, p.1) }
+    let last = places[places.len() - 1]
+    hand(s, "pointerup", last.0, last.1)
+}
+
+priv fn tool(s: Side, name: str) needs { Doing } { s.roam.page.inside().press("[aria-label^=\"$name\"]") }
+
+/// Wipes over where a stroke begins.
+priv fn wipe(s: Side, one: Shape) needs { Doing } {
+    let c = std.json.decode<Camera>(s.roam.page.inside().held("board.camera")) ?? return
+    tool(s, "Eraser")
+    stroke(s, [((one.points[0] - c.x) * c.zoom, (one.points[1] - c.y) * c.zoom)])
+    tool(s, "Pen")
+}
+
+// ---- The game
+
+/// What was done with a stroke: how often it came and went by someone's hand, and whether it is there after the last of these.
+struct Fate { times: u64 = 0, there: bool = false, by: u64 = 0 }
+
+/// `sent` has what each side asked to be done, by the stroke. A page that was loaded anew doesn't know what was wiped, so its step back shows only once the plugin did it.
+struct Game { sides: Vec<Side>, known: canvas.server.Known, fates: std.Map<str, Fate>, sent: std.Map<str, Vec<str>> = std.Map.new() }
+
+@derive(std.Json)
+struct Deed { items: Vec<std.json.Value> = [] }
+
+/// The strokes that a request is about.
+priv fn about(q: Request) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in (std.json.decode<Deed>(q.body) ?? Deed {}).items { out.push(one.as_str() ?? (one.get("id") ?? .Null).as_str() ?? "") }
+    out
+}
+
+/// What a hand changed on its own page, which shows it before anyone is asked.
+priv fn Game.note(mut g: Game, i: u64, before: [Shape], after: [Shape]) {
+    let was = ids(before).split(" ")
+    let now = ids(after).split(" ")
+    for one in after { if !was.contains(one.id) { g.fates.insert(one.id.clone(), Fate { times: (g.fates.lookup(one.id) ?? Fate {}).times + 1, there: true, by: i }) } }
+    for one in before { if !now.contains(one.id) { g.fates.insert(one.id.clone(), Fate { times: (g.fates.lookup(one.id) ?? Fate {}).times + 1, there: false, by: i }) } }
+}
+
+/// The plugin takes a request in. What it changes, both are told of some time.
+priv fn Game.take(mut g: Game, i: u64, q: Request) -> Reply needs { sql.Db, host.Reach, std.sys.Random } {
+    let out = ask_board(call_of(g.sides[i], q), mut g.known)
+    let deed = "$i ${method_of(q)} ${q.body}"
+    for id in about(q) {
+        let all = g.sent.lookup(id) ?? []
+        if !all.contains(deed) { all.push(deed.clone()) }
+        g.sent.insert(id.clone(), all)
+    }
+    for s in mut g.sides { s.news += 1 }
+    out
+}
+
+/// The strokes that somebody drew and nobody touched since, but aren't on their own page at this moment. Until a page that was opened anew has read its board, it can't have them.
+priv fn Game.gone_missing(g: Game, i: u64) -> str needs { Doing } {
+    if g.sides[i].roam.page.inside().held("board.rev") == "0" || g.sides[i].roam.page.inside().held("board.camera") == "null" { return "" }
+    let there = ids(shapes(g.sides[i])).split(" ")
+    let out: Vec<str> = []
+    for id in g.fates.keys() {
+        let f = g.fates.lookup(id) ?? continue
+        if f.by == i && f.times == 1 && (g.sent.lookup(id) ?? []).len() <= 1 && !there.contains(id) { out.push(id.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+/// Lets time go by for a side, and for the plugin.
+priv fn Game.goes_by(mut g: Game, i: u64, ms: i64) needs { Doing, std.sys.Clock.TestControl } {
+    g.sides[i].turn("canvas", ms)
+    std.sys.Clock.TestControl.advance(std.time.millis(ms))
+}
+
+/// One step: someone draws, wipes or takes a step back, something arrives or is lost, the plugin or the server is killed, or a page is loaded anew.
+priv fn Game.step(mut g: Game, mut t: std.Tape, n: u64) needs { Doing, std.sys.Clock.TestControl, sql.Db, host.Reach, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let i = t.pick(2)
+    let what = t.pick(20)
+    let before = shapes(g.sides[i])
+    // Until a page that was opened anew has its board, nobody can do anything on it.
+    if what < 8 && g.sides[i].roam.page.inside().held("board.camera") == "null" { what = 13 }
+    if what < 5 {
+        let x = 20.0 + t.pick(330).to_f64()
+        let y = 100.0 + t.pick(500).to_f64()
+        stroke(g.sides[i], [(x, y), (x + 9.0, y + 5.0), (x + 20.0, y + n.to_f64())])
+    } else if what == 5 && !before.is_empty() { wipe(g.sides[i], before[t.pick(before.len())]) } else if what == 6 { tool(g.sides[i], "Undo") } else if what == 7 { tool(g.sides[i], "Redo") }
+    if what < 8 {
+        let after = shapes(g.sides[i])
+        g.note(i, before, after)
+    } else if what < 14 && !g.sides[i].waits.is_empty() {
+        let q = g.sides[i].waits.remove(t.pick(g.sides[i].waits.len())) ?? return
+        // One in eight never arrives, one in eight comes twice, and of one in eight the answer is lost.
+        let fate = t.pick(8)
+        if fate == 1 { let _ = g.take(i, q) }
+        let a = if fate == 0 { Reply { status: 503, body: "it is down" } } else { g.take(i, q) }
+        g.sides[i].roam.page.reply(q.id, if fate == 2 { Reply { status: 0 } } else { a })
+    } else if what < 17 && g.sides[i].news > 0 {
+        g.sides[i].news = 0
+        g.sides[i].roam.page.news("data", "canvas")
+    } else if what == 17 {
+        // The plugin is killed, or the server with it. What was on its way may have been done already.
+        let whole = t.pick(3) == 0
+        g.known = std.sync.Mutex.into_inner(canvas.server.nobody())
+        for k in 0..2 {
+            for q in g.sides[k].waits.clone() {
+                if t.pick(3) == 0 { let _ = g.take(k, q) }
+                g.sides[k].roam.page.reply(q.id, Reply { status: if whole { 0 } else { 503 }, body: "it is down" })
+            }
+            g.sides[k].waits = []
+            if whole { g.sides[k].roam.page.news("hello", "here ${roam.VERSION}") }
+        }
+    } else if what == 18 {
+        for q in g.sides[i].waits.clone() { if t.pick(2) == 0 { let _ = g.take(i, q) } }
+        g.sides[i].waits = []
+        g.sides[i].roam.load_again(true)?
+    }
+    // Much of it is within the two seconds in which the plugin sends what changed along with the news.
+    g.goes_by(i, if t.pick(8) == 0 { 900 } else { 10 })
+}
+
+/// Everything arrives. Answers whether both pages and the plugin then have the same strokes in the same order.
+priv fn Game.ends(mut g: Game) -> bool needs { Doing, std.sys.Clock.TestControl, sql.Db, host.Reach, std.sys.Random } fails { sql.Error } {
+    for _ in 0..300 {
+        for i in 0..2 {
+            g.goes_by(i, 300)
+            g.sides[i].roam.page.news("data", "canvas")
+            for q in g.sides[i].waits.clone() {
+                let a = g.take(i, q)
+                g.sides[i].roam.page.reply(q.id, a)
+            }
+            g.sides[i].waits = []
+            g.goes_by(i, 100)
+        }
+        let kept: Vec<str> = []
+        for one in canvas.server.items("7")? { kept.push(one.id.clone()) }
+        let same = std.text.join(kept, " ")
+        // A page knows where it looks once it has read its board.
+        if g.sides[0].roam.page.inside().held("board.camera") == "null" || g.sides[1].roam.page.inside().held("board.camera") == "null" { continue }
+        if g.sides[0].roam.page.inside().held("board.queue") == "0" && g.sides[1].roam.page.inside().held("board.queue") == "0" && ids(shapes(g.sides[0])) == same && ids(shapes(g.sides[1])) == same { return true }
+    }
+    false
+}
+
+/// The pages of the owner on a phone and of Kim on a desk, with one board, and the plugin's tables in a folder of the test's own.
+priv fn two_pages(seed: u64) -> Vec<Side> needs { Doing, kit.Real } fails { std.sys.IoError, std.Malformed, kit.Broke, sql.Error } {
+    let one = side("canvas", "board", "1", "Owner", true, 3 + seed)
+    let two = side("canvas", "board", "2", "Kim", false, 1_000_003 + seed)
+    one.roam.load("roam/t/7")?
+    two.roam.load("roam/t/7")?
+    if !kit.work_in(kit.folder()?) || !canvas.server.tables()? { fail kit.Broke { why: "no tables" } }
+    [one, two]
+}
+
+/// Both have the board open, with what an agent drew on it.
+priv fn both_draw(sides: Vec<Side>) -> Game needs { Doing, sql.Db, host.Reach, std.sys.Random, std.sys.Clock.TestControl } fails { sql.Error, host.Refused } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(1_000))
+    let _ = canvas.server.draw("7", [canvas.server.Draw { kind: "pencil", id: "a", points: [0.0, 0.0, 300.0, 0.0] }], roam.Who { kind: "agent", id: "5", name: "Agent" }, canvas.server.time())?
+    let g = Game { sides: sides.clone(), known: std.sync.Mutex.into_inner(canvas.server.nobody()), fates: std.Map.new() }
+    let _ = g.ends()?
+    g
+}
+
+test "a stroke is there at once, and is seen by the other while it is drawn" {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(1)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            let g = both_draw(sides)?
+            let (a, k) = (g.sides[0].roam.page.inside(), g.sides[1].roam.page.inside())
+            hand(g.sides[0], "pointerdown", 40.0, 480.0)
+            for n in 1..30 { hand(g.sides[0], "pointermove", 40.0 + 6.0 * n.to_f64(), 480.0) }
+            for _ in 0..4 { for i in 0..2 {
+                g.goes_by(i, 120)
+                g.sides[i].roam.page.news("data", "canvas")
+                g.goes_by(i, 20)
+                for q in g.sides[i].waits.clone() {
+                    let r = g.take(i, q)
+                    g.sides[i].roam.page.reply(q.id, r)
+                }
+                g.sides[i].waits = []
+                g.goes_by(i, 20)
+            } }
+            assert k.held("board.others").contains("\"kind\":\"pencil\"") && k.words(".who") == "Owner" && shapes(g.sides[1]).len() == 1
+            hand(g.sides[0], "pointerup", 220.0, 480.0)
+            assert shapes(g.sides[0]).len() == 2 && a.held("board.queue") == "1"
+            assert g.ends()? && shapes(g.sides[1]).len() == 2 && !k.held("board.others").contains("\"kind\":\"pencil\"")
+        }
+    }
+}
+
+test "a step back is about one's own, also after a reload, and an erased stroke comes back as it was" {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(2)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            let g = both_draw(sides)?
+            stroke(g.sides[0], [(40.0, 500.0), (80.0, 520.0)])
+            stroke(g.sides[1], [(60.0, 300.0), (90.0, 320.0)])
+            assert g.ends()?
+            let all = ids(shapes(g.sides[0]))
+            g.sides[0].waits = []
+            g.sides[0].roam.load_again(true)?
+            assert g.ends()? && all.split(" ").len() == 3
+            tool(g.sides[0], "Undo")
+            assert g.ends()?
+            // The phone's own stroke went, and Kim's is there.
+            let left = shapes(g.sides[1])
+            assert left.len() == 2 && left[0].id == "a"
+            tool(g.sides[0], "Redo")
+            assert g.ends()? && ids(shapes(g.sides[1])) == all
+            // An eraser takes anyone's, and what comes back is still the agent's.
+            wipe(g.sides[1], shapes(g.sides[1])[0])
+            assert g.ends()? && !ids(shapes(g.sides[0])).split(" ").contains("a")
+            tool(g.sides[1], "Undo")
+            assert g.ends()? && ids(shapes(g.sides[0])) == all && canvas.server.items("7")?[0].by.kind == "agent"
+        }
+    }
+}
+
+test "two fingers make the board larger around what is between them, and draw nothing" {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(3)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            let g = both_draw(sides)?
+            let p = g.sides[0].roam.page.inside()
+            let was = std.json.decode<Camera>(p.held("board.camera"))?
+            hand(g.sides[0], "pointerdown", 150.0, 300.0, 1)
+            hand(g.sides[0], "pointerdown", 250.0, 300.0, 2)
+            hand(g.sides[0], "pointermove", 100.0, 330.0, 1)
+            hand(g.sides[0], "pointermove", 300.0, 330.0, 2)
+            hand(g.sides[0], "pointerup", 100.0, 330.0, 1)
+            hand(g.sides[0], "pointerup", 300.0, 330.0, 2)
+            let now = std.json.decode<Camera>(p.held("board.camera"))?
+            let off = was.y + 300.0 / was.zoom - now.y - 330.0 / now.zoom
+            assert std.f64.abs(now.zoom / was.zoom - 2.0) < 0.05 && std.f64.abs(off) < 1.0 && shapes(g.sides[0]).len() == 1
+        }
+    }
+}
+
+test "words are written on the board and changed by another, and a press beside them only ends it" {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(4)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            let g = both_draw(sides)?
+            let (a, k) = (g.sides[0].roam.page.inside(), g.sides[1].roam.page.inside())
+            tool(g.sides[0], "Text")
+            stroke(g.sides[0], [(120.0, 250.0)])
+            assert a.focused("textarea")
+            a.write("Xin chào")
+            stroke(g.sides[0], [(300.0, 120.0)])
+            assert g.ends()? && !a.has(".field") && canvas.server.items("7")?[1].text == "Xin chào"
+            let it = canvas.server.items("7")?[1].clone()
+            let c = std.json.decode<Camera>(k.held("board.camera"))?
+            tool(g.sides[1], "Text")
+            stroke(g.sides[1], [((it.x + 4.0 - c.x) * c.zoom, (it.y + it.h / 2.0 - c.y) * c.zoom)])
+            assert k.value("textarea") == "Xin chào"
+            k.write(", Kim")
+            stroke(g.sides[1], [(20.0, 700.0)])
+            assert g.ends()? && canvas.server.items("7")?.len() == 2 && canvas.server.items("7")?[1].text == "Xin chào, Kim"
+        }
+    }
+}
+
+test "clearing asks first, and a view goes to the agent with its note" {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(5)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            let g = both_draw(sides)?
+            let p = g.sides[0].roam.page.inside()
+            tool(g.sides[0], "Send to agent")
+            p.write("Is step 3 right?")
+            p.press(".sheet .main")
+            g.goes_by(0, 100)
+            let sent = g.sides[0].waits.filter { q => method_of(q) == "send" }
+            assert sent.len() == 1 && sent[0].body.contains("\"note\":\"Is step 3 right?\"") && sent[0].body.contains("\"view\":{")
+            for q in g.sides[0].waits.clone() {
+                let a = if method_of(q) == "send" { Reply {} } else { g.take(0, q) }
+                g.sides[0].roam.page.reply(q.id, a)
+            }
+            g.sides[0].waits = []
+            g.goes_by(0, 20)
+            assert !p.has(".sheet")
+            tool(g.sides[0], "Clear")
+            assert g.ends()? && shapes(g.sides[0]).len() == 1
+            p.press(".sheet .danger")
+            assert g.ends()?
+            assert shapes(g.sides[0]).is_empty() && shapes(g.sides[1]).is_empty()
+            assert !p.has("#hint[hidden]")
+        }
+    }
+}
+
+/// Two people draw, wipe and take steps back at once, while requests are lost or come twice, the plugin and the server are killed and pages are loaded anew.
+/// `blood test -k "one board" --seeds 0:200` plays more games.
+test "two people on one board lose nothing and end with the same" (seed: u64) {
+    provide { kit.Real, host.Posix, Engine } {
+        let sides = two_pages(seed)?
+        provide { std.sys.Clock.Test, sql.sqlite.Open(canvas.server.FILE, trusted: true) } {
+            std.sys.Clock.TestControl.advance(std.time.seconds(1_000))
+            let g = Game { sides, known: std.sync.Mutex.into_inner(canvas.server.nobody()), fates: std.Map.new() }
+            assert g.ends()?
+            let t = std.tape.fresh(seed)
+            for n in 0..60 {
+                g.step(mut t, n)?
+                assert g.gone_missing(0) == "" && g.gone_missing(1) == ""
+            }
+            assert g.ends()?
+            let there = ids(shapes(g.sides[0])).split(" ")
+            for id in g.fates.keys() {
+                let f = g.fates.lookup(id) ?? continue
+                // Where two hands were at the same one, only that both have the same is sure.
+                if f.times > 2 || (g.sent.lookup(id) ?? []).len() > f.times { continue }
+                let n: u64 = 0
+                for x in there { if x == id { n += 1 } }
+                assert n == (if f.there { 1 } else { 0 })
+            }
+            assert g.fates.len() > 0
+            // A known mistake of the page: while the plugin is down it gives the frame `{problem}` in the place of the data, and the board's program stumbles over it once.
+            for s in g.sides { for e in s.roam.errors { assert e.starts_with("TypeError: cannot read property 'filter' of undefined\n    at hear") } }
+        }
+    }
+}

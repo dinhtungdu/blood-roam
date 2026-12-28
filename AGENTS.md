@@ -38,11 +38,11 @@ It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` say
     blood lint 2>&1 | grep warning  # an old silent_catch warning in server/main.blood is known
     blood run tools.build.main -- --dev --tests   # into bin/, only what changed. The first time takes minutes
     blood test                      # all, also what starts the programs in bin/, which has the tag "real"
-    for t in documents widgets canvas mcp browser control search; do test/$t.sh || break; done   # about 10 minutes
+    for t in widgets canvas mcp control search; do test/$t.sh || break; done   # about 10 minutes
 
 The tests use a stand-in model and need no key. Those with the tag `real` run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Each has a port and a data folder of its own, so they run side by side, also those of several worktrees.
 
-`LESSONS.md` says under "Testing" how to write one. Take the cheapest that can show the rule: a function by itself, then `test/inside`, then a real program in `test/real`, and a browser last. Break the code once by hand to see that a new test can fail. `blood test -k "WORDS"` runs only the tests with these words in their name.
+`LESSONS.md` says under "Testing" how to write one. Take the cheapest that can show the rule: a function by itself, then `test/inside` or `test/pretend` for the page, then a real program in `test/real`, and a browser in `test/chrome` last. Break the code once by hand to see that a new test can fail. `blood test -k "WORDS"` runs only the tests with these words in their name.
 
 What runs in a shell must work on both systems: a Mac has Bash 3.2 and other options for `stat`, `sed -i`, `find` and `base64`. `LESSONS.md` has the list.
 

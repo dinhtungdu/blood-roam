@@ -449,7 +449,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   let resting
   const rowsOf = (list) => [...list.querySelectorAll("[key]")].map((row) => row.getAttribute("key"))
   function holdsStill(box, next) {
-    const list = box.querySelector("[keep-still]")
+    // Only a list that this part drew itself. Around it stands the whole page, which goes on when a row was pressed.
+    const list = [...box.querySelectorAll("[keep-still]")].find((one) => one.closest("roam-part") === box)
     if (!list) return false
     const [stood, rows] = [rowsOf(list), rowsOf(next)]
     if (stood.every((key, i) => rows[i] === key)) return false

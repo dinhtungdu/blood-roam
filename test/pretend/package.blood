@@ -1,0 +1,54 @@
+/// Runs `server/web/core.js` and `app.js`, as they are, with the real page plugins, in the test's own process: in our QuickJS, on the page of `dom.blood`.
+/// So what a page draws and what a press does is tested without a browser, and with a clock that the test moves.
+Package {
+    name: "pretend"
+    deps: [
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true }
+        Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Process, .Random] }
+        Dep { name: "codemode.sandbox", caps: [.Env, .Stdio], allow_ffi: true }
+        Dep { name: "roam", caps: [] }
+        Dep { name: "server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "canvas.page", caps: [], allow_ffi: true }
+        Dep { name: "changes.page", caps: [], allow_ffi: true }
+        Dep { name: "chat.page", caps: [], allow_ffi: true }
+        Dep { name: "chats.page", caps: [], allow_ffi: true }
+        Dep { name: "commands.page", caps: [], allow_ffi: true }
+        Dep { name: "composer.page", caps: [], allow_ffi: true }
+        Dep { name: "computers.page", caps: [], allow_ffi: true }
+        Dep { name: "context.page", caps: [], allow_ffi: true }
+        Dep { name: "control.page", caps: [], allow_ffi: true }
+        Dep { name: "debug.page", caps: [], allow_ffi: true }
+        Dep { name: "documents.page", caps: [], allow_ffi: true }
+        Dep { name: "files.page", caps: [], allow_ffi: true }
+        Dep { name: "frame.page", caps: [], allow_ffi: true }
+        Dep { name: "home.page", caps: [], allow_ffi: true }
+        Dep { name: "inbox.page", caps: [], allow_ffi: true }
+        Dep { name: "keys.page", caps: [], allow_ffi: true }
+        Dep { name: "mcp.page", caps: [], allow_ffi: true }
+        Dep { name: "mentions.page", caps: [], allow_ffi: true }
+        Dep { name: "models.page", caps: [], allow_ffi: true }
+        Dep { name: "people.page", caps: [], allow_ffi: true }
+        Dep { name: "preferences.page", caps: [], allow_ffi: true }
+        Dep { name: "prompt.page", caps: [], allow_ffi: true }
+        Dep { name: "search.page", caps: [], allow_ffi: true }
+        Dep { name: "sidebar.page", caps: [], allow_ffi: true }
+        Dep { name: "subagents.page", caps: [], allow_ffi: true }
+        Dep { name: "terminals.page", caps: [], allow_ffi: true }
+        Dep { name: "things.page", caps: [], allow_ffi: true }
+        Dep { name: "widgets.page", caps: [], allow_ffi: true }
+    ]
+    test_deps: [
+        Dep { name: "canvas.server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "documents.server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
+        Dep { name: "kit", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "verify", source: .Blood }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["pt_*"]
+        common: Link { c_sources: ["engine.c"], c_flags: ["-O2", "-funsigned-char", "-DQUICKJS_NG_BUILD"] }
+    }
+}

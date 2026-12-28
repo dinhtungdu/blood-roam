@@ -14,6 +14,9 @@ test "an agent changes the server, puts it live and goes on, and the way back is
         assert r.ask("roam", "control/core", "null").pick("folder").is_empty() && r.ask("roam", "control/edit-core", "null").text.contains("core/source")
         let source = "${r.data}/core/source"
         for d in std.sys.Fs.list("$source/plugins")? { if !NEEDED.to_vec().contains(d.name) { std.sys.Fs.remove_tree("$source/plugins/${d.name}")? } }
+        // The tests of the page name every plugin, so they go too.
+        std.sys.Fs.remove_tree("$source/test/pretend")?
+        std.sys.write_text("$source/workspace.blood", std.sys.Fs.read_text("$source/workspace.blood")?.replace(" \"test/pretend\",", ""))?
         let _ = kit.ran("sh", ["-c", "cd \"$$1\" && \"$$HOME/.blood/bin/blood\" pkg lock", "sh", source.clone()], [])
         let _ = kit.ran("git", ["-C", source.clone(), "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qam", "Fewer plugins"], [])
         let code = std.sys.Fs.read_text("$source/server/main.blood")?

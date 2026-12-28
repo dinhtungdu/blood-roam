@@ -1,0 +1,11 @@
+/// A real browser: a headless Chrome of the test's own, used over its debugging port. It is slow, so only what nothing else can show is tested with it.
+/// `test/pretend` has all the rest of the page, without a browser.
+Package {
+    name: "chrome"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "kit", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

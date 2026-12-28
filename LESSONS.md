@@ -173,6 +173,9 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 | The agent's loop alone | `agent/loop_tests.blood`: `attend` with `kit.Model` as the wire |
 | A plugin's server side | `inside.be_plugin("NAME", about())` makes the test that plugin's program, and Roam answers it. Then ask its layer |
 | The same with roles, things of its own, and what Roam does by itself | `inside.run_plugin("NAME", about())` also has the layer in a program beside the test. `inside.ask(inside.kim(), at, "NAME/METHOD", json)` asks it as a person does, with every check |
+| What a page draws and what a press does | `test/pretend`: `let r = whole_roam()`, `r.chat("5", "Wood")`, `r.open("5")?`, `r.press(".named")`. `core.js`, `app.js` and all page plugins run in the test, on a small pretend page in our QuickJS, with a clock that the test moves |
+| Two pages on one thing, while answers are lost and programs crash | `test/pretend/boards_tests.blood` and `documents_tests.blood`: a game by a seed. `blood test -k "one board" --seeds 0:200` plays more of them |
+| What only a browser can show | `test/chrome`, with the tags `real` and `chrome`. Layout, a phone's keyboard, frames and their rules, canvases. Under a minute, so think twice before you add to it |
 | A crash, a restart, Stop, a build, plugins that ask each other | `let r = kit.start()?` and `defer r.end()` in `test/real`, with `@tag("real")` and a longer `@timeout`. It runs `bin/`, so build first |
 | Something that needs a plugin made for it | One in `test/plugins`, which `kit.start_with(["pages"])` puts in as if it was applied. Nothing is built during the test. `kit.plant` puts in another version while Roam runs |
 
@@ -206,7 +209,14 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - A plugin's parts stand in `<roam-slot><roam-part>`, so `nav > .row` finds nothing that a plugin drew. A dialog opened from a header is inside that header, and gets its styles too.
 - macOS looks at each program the first time it runs. All plugins of a new build are up after 3 to 7 seconds, longer on a busy Mac, and after 0.2 seconds from then on. So start a new build once on a folder of its own before you put it in use, as `roam apply` does, and don't trust a test that fails only right after a build.
 - A test runs what is in `bin/` and copies the libraries from the folder. To go on working meanwhile, run it from a copy of the folder, with `cp -Rp`, because a built-in plugin's version is the time of its file.
-- `test/browser.sh` uses the page in a headless Chrome with only Python. A press right after a redraw can miss, because the page still holds what was pressed in its place for 0.4 seconds. So it waits half a second there.
+- **The pretend page has no style.** It knows what is hidden, closed or only for another size, and that a line of words is 20 pixels high, which is enough for a list that holds its place. Don't teach it more. What needs a real layout goes to `test/chrome`.
+- `dom.blood` is the only JavaScript of the tests. A frame there has a window of its own, so the programs of boards and widgets run in it as they are.
+- QuickJS can't catch an `InternalError`. A plugin that crashes throws another kind there, because a browser's can be caught.
+- **Blood remembers a seed that failed and plays it first from then on.** So before a break by hand counts as caught, the unbroken code has to pass in the same way. Else it is the old failure that you see.
+- A game must not go by the real clock, or it plays another one on a busy computer.
+- In a game each request has to end somehow, also with an error. A browser never just forgets one, and a page waits for it forever.
+- Without a Chrome the tests in `test/chrome` pass and say so, which Blood shows only with `--show-output`.
+- When a frame goes away, Chrome never answers what it was asked there. It says `Target.detachedFromTarget`.
 - Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead. The test gives `visualViewport` another height for that, but only a real one shows how the page is pushed up.
 - Chrome with another `HOME` doesn't start on a Mac, and waits for a keychain. So a test gives another `HOME` only to the program that needs one.
 - What a part had open stays open when the person goes to another page and comes back, because its state is kept. A form that a plugin draws in another one's dialog so has to say when it is done.
@@ -215,7 +225,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 
 ## The page in a browser
 
-- Two branches can each give what `createPage` answers a function with the same name. Git merges that without a word, and the later one counts. `test/browser.sh` found it.
+- Two branches can each give what `createPage` answers a function with the same name. Git merges that without a word, and the later one counts. Only a test of the page finds it.
 - **Redrawing can turn one button into another.** The page changes an element into the next one of its kind when neither has a `key`. So whatever a press still needs of its button is read before the redraw.
 - **An iPhone brings its keyboard only for a field that gets the focus inside the press.** So the field is always on the page, out of sight and not hidden, and the box is drawn before the focus.
 - **A field for files has to stay on the page while the system's own list of files is open.** On a phone that takes the focus away, and the box around it then rests. So it is always drawn, and only out of sight.
@@ -251,7 +261,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - **Test it with random writers before there is a page.** Pages, an agent, late and lost answers and answers that come twice, all in one unit test with a mark of its own for each thing that was put in. It takes a second for 60 games, and it fails when one rule for the order is turned around.
 - **Two pages must never have one name.** A copied tab has the same state and the same count. So the name comes from the page each time it is opened, and not from the state.
 - **A field can show less than the page knows,** while a letter is made of several keys. So the field says what it had before, and what was typed is moved over what came in.
-- **Two changes that come at once leave a cursor between them,** and the one stretch in which the texts differ says nothing about its place. The page looks for the words around it. Only one of five random runs found this, so `SEED=7 test/documents.sh` is worth trying with other numbers after a change.
+- **Two changes that come at once leave a cursor between them,** and the one stretch in which the texts differ says nothing about its place. The page looks for the words around it. Only one of five random runs found this, so play more seeds after a change.
 - **What is on the screen stays while its plugin is down.** The page once put an error in the place of the data, and the field in which someone was typing went with it.
 - **Compare words apart from the spaces between them.** With the space in the word, "Kim" and "Kim today" had nothing in common, and a comment on "call Kim" was left with "call".
 - An agent may write from a text it read before its own last change. That would put its words in twice, so the server knows what each agent changed last, and says no.

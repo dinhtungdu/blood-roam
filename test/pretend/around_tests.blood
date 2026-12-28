@@ -1,0 +1,200 @@
+/// What is around a chat: the bars, the list, the menus, Home, the inbox and the steps of Back.
+namespace pretend
+
+/// Requests as the server lists them.
+priv fn listed(all: Vec<roam.Request>) -> str { std.json.encode(all) }
+
+priv fn two_chats(phone: bool) -> Roam {
+    let r = whole_roam()
+    if phone { r.on_phone() }
+    r.chat("5", "Wood")
+    r.chat("6", "Orders")
+    r.sessions[0].touched += 500
+    r
+}
+
+test "on a phone the list slides in, and Back closes it before it leaves the page" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(true)
+        r.open("5")?
+        let p = r.page
+        assert !p.has(".sidebar[on-back]")
+        r.press(".to-list")
+        assert p.has(".sidebar[on-back]") && p.standing().over == 1
+        r.back()
+        assert !p.has(".sidebar[on-back]") && p.hash() == "5"
+        // A second press on the app opens it too. From the list to another chat is one step back.
+        r.press(".dock [aria-current]")
+        r.press(".entry[data-value=\"6\"] a")
+        r.wait(50)
+        assert p.hash() == "6" && !p.has(".sidebar[on-back]")
+        r.back()
+        assert p.hash() == "5" && !p.has(".sidebar[on-back]")
+        // The foot of a phone has the apps by their signs, and Home leads back.
+        r.press(".dock a")
+        assert p.has(".home") && p.about(".dock div a", "aria-label") == "Chats"
+        r.press(".dock div a")
+        assert p.hash() == "5" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "what can be done with a chat is behind its name, on a phone in one sheet" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(true)
+        r.open("5")?
+        let p = r.page
+        r.press(".named")
+        assert p.words(".acts-row > button") == "Archive,Rename,Pin,More" && p.standing().over == 1
+        r.press(".acts-row [key=rename]")
+        assert p.value("dialog[open] input") == "Wood"
+        p.set("dialog[open] input", "Oak")
+        r.press("dialog[open] .primary")
+        r.wait(50)
+        assert r.sent("things@1/rename") == "{\"thing\":\"5\",\"name\":\"Oak\"}" && !p.has("dialog[open]") && p.standing().over == 0
+        r.sessions[0].title = "Oak"
+        r.tell("sessions", "5")
+        assert p.words(".bar .named") == "Oak" && p.standing().title == "Oak" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "on a desk a name is written where it stands, and Escape keeps the old one" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.open("5")?
+        let p = r.page
+        for ends in ["escape", "enter"] {
+            r.press(".bar .named")
+            r.press("dialog[open] [key=rename]")
+            r.wait(50)
+            assert p.focused(".bar .naming")
+            p.set(".bar .naming", "Pine")
+            r.key(ends)
+            assert !p.has(".naming") && r.was_asked("things@1/rename") == (ends == "enter")
+        }
+        assert r.wrong() == ""
+        p.close()
+    }
+}
+
+test "one press archives, another takes it back, and a pinned chat stands at the top" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.open("5")?
+        let p = r.page
+        r.press(".entry[data-value=\"6\"] .away")
+        assert r.sent("things@1/archive") == "{\"thing\":\"6\"}" && p.words(".done") == "ArchivedUndo"
+        r.sessions[1].archived = 9
+        r.tell("sessions", "6")
+        assert !p.has(".entry[data-value=\"6\"]") && p.has(".past") && p.hash() == "5"
+        r.press(".done button")
+        assert r.sent("things@1/restore") == "{\"thing\":\"6\"}" && !p.has(".done")
+        r.sessions[1].archived = 0
+        r.sessions[1].pinned = true
+        r.tell("sessions", "6")
+        assert p.words(".side-list h2") == "Pinned" && p.about(".entry[data-value]", "data-value") == "6" && !p.has(".past")
+        // The list can be hidden, and stays so in another tab.
+        r.press(".hides")
+        assert p.has(".side-list.slim") && p.count(".entry[data-value] .tile") == 2
+        r.new_tab()?
+        p = r.page
+        assert p.has(".side-list.slim") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a chat that is deleted leaves the person where chats begin" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.open("6")?
+        let p = r.page
+        r.press(".bar .named")
+        r.press("dialog[open] [key=delete]")
+        assert !r.was_asked("things@1/delete")
+        r.press("dialog[open] .danger")
+        r.wait(50)
+        assert r.sent("things@1/delete") == "{\"thing\":\"6\"}" && p.hash() == "-/new" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "Home says what each chat is at, holds still under a pointer, and a key goes there and back" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.answers.insert("/api/sessions/6/doing", "\"Running sleep 4\"")
+        r.open("5")?
+        let p = r.page
+        r.key("mod+j")
+        assert p.hash() == "" && p.words(".going .name") == "Wood,Orders"
+        // Someone points at the list while one of them begins to work.
+        p.event(".going li", "pointermove", "{}")
+        r.state("6", "working")
+        assert p.words(".going .name") == "Wood,Orders"
+        r.wait(1300)
+        assert p.words(".going h2") == "Working,Earlier" && p.words(".going .name") == "Orders,Wood" && p.words("[key=\"6\"] .at") == "Running sleep 4"
+        r.key("mod+j")
+        assert p.hash() == "5" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a press on Home opens the chat at once, though the list there was pointed at" {
+    provide { std.sys.Host, Engine } {
+        for phone in [false, true] {
+            let r = two_chats(phone)
+            r.open("")?
+            r.press(".going li a")
+            assert r.page.hash() == "5" && !r.page.has(".home") && r.page.has("#log") && r.wrong() == ""
+            r.page.close()
+        }
+    }
+}
+
+test "the creature of a chat goes from its row on Home to the bar, as one thing" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.open("")?
+        r.press(".going li a")
+        // What moves is a copy over the page, and the one in the bar comes to sight when it is there.
+        assert r.page.count("body > .tile") == 1 && r.page.count(".bar .tile") == 1
+        r.wait(700)
+        assert r.page.count("body > .tile") == 0 && r.wrong() == ""
+        r.page.close()
+    }
+}
+
+test "a press that comes right after rows changed places does nothing" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(false)
+        r.open("")?
+        let p = r.page
+        r.sessions[1].touched += 5000
+        r.tell("sessions", "6")
+        assert p.words(".going .name") == "Orders,Wood"
+        // What stood at this place before was the other one.
+        r.press(".going li a")
+        assert p.hash() == ""
+        r.wait(400)
+        r.press(".going li a")
+        assert p.hash() == "6" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a question in the inbox is the card of its chat, and the phone's foot counts it" {
+    provide { std.sys.Host, Engine } {
+        let r = two_chats(true)
+        r.answers.insert("/api/requests", listed([roam.Request { id: "5.1/t/0", by: roam.Who { kind: "agent", id: "5", name: "Wood" }, conversation: "5.1", call: "t", raised: 5, ask: .Some(roam.Question { question: "Which color?", decline: true, answers: [roam.Reply { label: "Red" }, roam.Reply { label: "Blue" }] }) }]))
+        r.open("-/inbox")?
+        let p = r.page
+        assert p.words(".dock .inbox-count") == "1" && p.words(".inbox-list .ask button") == "Red,Blue,Decline"
+        r.answers.insert("/api/requests", "[]")
+        r.press(".inbox-list .ask button:nth-of-type(2)")
+        assert r.sent("/api/sessions/5.1/answer") == "{\"call\":\"t\",\"value\":\"Blue\"}" && p.has(".inbox-none") && !p.has(".inbox-count")
+        r.answers.insert("/api/requests/past", listed([roam.Request { id: "x", by: roam.Who { kind: "agent", id: "5", name: "Wood" }, conversation: "5.1", state: "answered", answered: "Blue", answerer: person(), ask: .Some(roam.Question { question: "Which color?" }) }]))
+        r.go("-/inbox/history")
+        assert p.words(".inbox-list.past li p") == "Which color? · You answered: Blue" && r.wrong() == ""
+        p.close()
+    }
+}

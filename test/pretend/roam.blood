@@ -1,0 +1,242 @@
+/// A stand-in for the server, around one page. It has chats with a log, people, and what plugins answer, as the test says them, and it writes down what the page asked for.
+/// The parts of a log are cut by the server's own code.
+namespace pretend
+
+pub struct Roam {
+    pub page: Page
+    pub opening: Opening
+    /// `core.js` and `index.html`, read once, because a test can go to another folder.
+    pub core: Vec<u8> = []
+    pub index: str = ""
+    /// The plugins with a page side, each with the version of its code.
+    pub plugins: Vec<(str, str)> = []
+    pub me: roam.Me = roam.Me { id: "1", name: "Owner", owner: true, role: "admin" }
+    pub sessions: Vec<server.Seen> = []
+    /// By the conversation, as "5.1".
+    pub logs: std.Map<str, str> = std.Map.new()
+    /// What is asked by its path or by "PLUGIN/METHOD", also with its input behind a space, and the answer as JSON.
+    pub answers: std.Map<str, str> = std.Map.new()
+    /// Everything that was asked for, but for what the page always loads.
+    pub asked: Vec<Request> = []
+    pub errors: Vec<str> = []
+    /// Whether the server can't be reached.
+    pub away: bool = false
+}
+
+@derive(std.Json)
+struct Listed { name: str, version: str, own: bool = false, packed: bool = false }
+
+@derive(std.Json)
+struct Beginning { version: str, pack: str = "", plugins: Vec<Listed>, me: roam.Me, sessions: Vec<server.Seen>, all: bool = true }
+
+const EVERY: [str; 28] = ["canvas", "changes", "chat", "chats", "commands", "composer", "computers", "context", "control", "debug", "documents", "files", "frame", "home", "inbox", "keys", "mcp", "mentions", "models", "people", "preferences", "prompt", "search", "sidebar", "subagents", "terminals", "things", "widgets"]
+
+/// A Roam with these plugins, on a desk. Nothing is open yet, see `Roam.open`.
+pub fn roam_with(plugins: [str]) -> Roam {
+    let out = Roam { page: Page { at: 0 }, opening: Opening {} }
+    for name in plugins { out.plugins.push((name.clone(), "1")) }
+    out
+}
+
+/// One with all of Roam's own plugins.
+pub fn whole_roam() -> Roam { roam_with(EVERY) }
+
+pub fn Roam.on_phone(mut r: Roam) {
+    r.opening.width = 390
+    r.opening.height = 844
+    r.opening.coarse = true
+}
+
+/// A chat with an empty log. Its first conversation is "ID.1".
+pub fn Roam.chat(mut r: Roam, id: str, title: str) {
+    let at = r.opening.now - 1000
+    r.sessions.push(server.Seen { id: id.clone(), title: title.clone(), cwd: "/work", created: at, others: [], at: "roam", role: "admin", on: "", state: "", touched: at, answered: 0, read: 0, pinned: false, archived: 0 })
+    r.logs.insert("$id.1", "{\"kind\":\"start\",\"version\":1}\n")
+}
+
+/// Writes events in a log and tells the page, as the server does.
+pub fn Roam.log(mut r: Roam, conversation: str, all: [agent.Event]) needs { Doing } {
+    let log = r.logs.lookup(conversation) ?? ""
+    for e in all { log.push("${std.json.encode(e)}\n") }
+    r.logs.insert(conversation.clone(), log)
+    if r.page.at != 0 {
+        r.page.news("", conversation)
+        r.rest()
+    }
+}
+
+/// How many events a log has, which is the number of the next one.
+pub fn Roam.events(r: Roam, conversation: str) -> u64 { (r.logs.lookup(conversation) ?? "").lines().len() }
+
+priv fn Roam.beginning(r: Roam) -> Beginning {
+    let plugins: Vec<Listed> = []
+    for p in r.plugins { plugins.push(Listed { name: p.0.clone(), version: p.1.clone() }) }
+    Beginning { version: "here ${roam.VERSION}", plugins, me: r.me.clone(), sessions: r.sessions.clone() }
+}
+
+/// Opens the page at an address, and waits until it has come to rest.
+pub fn Roam.open(mut r: Roam, hash: str) needs { Doing, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    r.load(hash)?
+    r.rest()
+}
+
+/// The same, without an answer to anything yet.
+pub fn Roam.load(mut r: Roam, hash: str) needs { Doing, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    r.opening.hash = hash.clone()
+    if r.core.is_empty() {
+        r.opening.app = std.sys.Fs.read_text("server/web/app.js")?
+        r.opening.frame = std.sys.Fs.read_text("server/web/frame.html")?
+        r.core = std.sys.Fs.read("server/web/core.js")?
+        r.index = std.sys.Fs.read_text("server/web/index.html")?
+    }
+    r.opening.html = r.index.replace("<!-- beginning -->", "<script type=\"application/json\" id=\"beginning\">${std.json.encode(r.beginning()).replace("<", "\\u003c")}</script>")
+    r.page = Page { at: Engine.open(std.bytes.of_str(DOM), r.core, draw) }
+    let line = std.json.encode(r.opening)
+    let _ = say(r.page, "{\"do\":\"open\",${line[1..line.len()]}")
+    r.page.news("hello", "here ${roam.VERSION}")
+}
+
+/// Loads the page anew, as this browser would.
+pub fn Roam.reload(mut r: Roam) needs { Doing, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    r.load_again(true)?
+    r.rest()
+}
+
+/// Closes the tab and opens another one, which has only what the browser keeps for good.
+pub fn Roam.new_tab(mut r: Roam) needs { Doing, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    r.load_again(false)?
+    r.rest()
+}
+
+/// Another page in the place of this one, with what the browser kept, and nothing answered yet. `same` says that the tab is the same.
+pub fn Roam.load_again(mut r: Roam, same: bool) needs { Doing, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let hash = r.page.hash()
+    let kept = r.page.leave()
+    r.opening.now = r.page.turn(0).now + 100
+    r.opening.local = kept.local.clone()
+    r.opening.session = if same { kept.session.clone() } else { std.Map.new() }
+    r.opening.seed += 1000
+    r.page.close()
+    r.load(hash)?
+}
+
+priv fn plain(text: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode(mut out, text) ?? return text.clone()
+    out
+}
+
+/// What the server says to a request. What nobody told it is null.
+pub fn Roam.answer(mut r: Roam, q: Request) -> Reply {
+    if r.away { return Reply { status: 0 } }
+    let parts = q.path.split("/")
+    if q.path.starts_with("/code/") { return Reply { body: "${parts[2]} ${parts[3]}" } }
+    if q.path == "/api/page" { return Reply { body: std.json.encode(r.beginning().plugins) } }
+    if q.path == "/api/people/me" { return Reply { body: std.json.encode(r.me) } }
+    if q.path == "/api/sessions" && q.method == "GET" { return Reply { body: std.json.encode(r.sessions) } }
+    if q.path.starts_with("/api/sessions?of=") {
+        let only: Vec<server.Seen> = []
+        let ids = q.path[17..q.path.len()].clone().split(",")
+        for s in r.sessions { if ids.contains(s.id) { only.push(s.clone()) } }
+        return Reply { body: std.json.encode(only) }
+    }
+    if parts.len() == 7 && parts[4] == "part" { return Reply { body: std.text.from_utf8_lossy(server.part_of(std.bytes.of_str(r.logs.lookup(parts[3]) ?? ""), parts[5], std.num.parse_u64(parts[6]) ?? 0).view_of()) } }
+    if parts.len() == 6 && parts[4] == "log" {
+        let log = r.logs.lookup(parts[3]) ?? ""
+        return Reply { body: log[std.num.min(std.num.parse_u64(parts[5]) ?? 0, log.len())..log.len()].clone() }
+    }
+    if q.path == "/api/drawn" { return Reply { status: 204, body: "" } }
+    r.asked.push(q.clone())
+    let name = if q.path.starts_with("/api/ask/") { q.path[9..q.path.len()].clone() } else { q.path.clone() }
+    if r.answers.lookup("$name ${q.body}") is .Some(body) { return Reply { body } }
+    if r.answers.lookup(name) is .Some(body) { return if body.starts_with("!") { Reply { status: 400, body: body[1..body.len()].clone() } } else { Reply { status: if q.path.starts_with("/api/uploads/") { 201 } else { 200 }, body } } }
+    if q.path == "/api/requests" || q.path == "/api/requests/past" { return Reply { body: "[]" } }
+    if q.path == "/api/models" { return Reply { body: "[]" } }
+    if q.path == "/api/broke" { r.errors.push(q.body.clone()) }
+    Reply { body: if q.path.starts_with("/api/ask/") { "null" } else { "" } }
+}
+
+/// Lets time go by, and answers what the page asks for meanwhile at once.
+pub fn Roam.wait(mut r: Roam, ms: i64) needs { Doing } {
+    let left = ms
+    loop {
+        // In small steps, so that an answer comes before what the page does much later.
+        let now = if left > 50 { 50 } else { left }
+        let t = r.page.turn(now)
+        left -= now
+        for e in t.errors { r.errors.push(e.clone()) }
+        for q in t.requests {
+            let a = r.answer(q)
+            r.page.reply(q.id, a)
+        }
+        if left == 0 && t.requests.is_empty() { return }
+    }
+}
+
+/// Waits until nothing is on its way.
+pub fn Roam.rest(mut r: Roam) needs { Doing } { r.wait(20) }
+
+/// Waits for something to be on the page, for half a minute of its time at most.
+pub fn Roam.comes(mut r: Roam, what: str) -> bool needs { Doing } {
+    for _ in 0..600 {
+        if r.page.has(what) { return true }
+        r.wait(50)
+    }
+    false
+}
+
+pub fn Roam.press(mut r: Roam, what: str) needs { Doing } {
+    r.page.press(what)
+    r.wait(20)
+}
+
+pub fn Roam.write(mut r: Roam, text: str) needs { Doing } {
+    r.page.write(text)
+    r.wait(20)
+}
+
+pub fn Roam.key(mut r: Roam, keys: str) needs { Doing } {
+    r.page.key(keys)
+    r.wait(20)
+}
+
+pub fn Roam.go(mut r: Roam, to: str) needs { Doing } {
+    r.page.go(to)
+    r.wait(20)
+}
+
+pub fn Roam.back(mut r: Roam) needs { Doing } {
+    r.page.back()
+    r.wait(50)
+}
+
+/// What the page sent to a method or a path, the newest one. Empty when it sent nothing there.
+pub fn Roam.sent(r: Roam, name: str) -> str {
+    let i = r.asked.len()
+    while i > 0 {
+        i -= 1
+        if r.asked[i].path == name || r.asked[i].path == "/api/ask/$name" { return r.asked[i].body.clone() }
+    }
+    ""
+}
+
+/// Something in the stream of changes, and what the page does with it.
+pub fn Roam.tell(mut r: Roam, event: str, data: str) needs { Doing } {
+    r.page.news(event, data)
+    r.rest()
+}
+
+/// What went wrong on the page so far, in one text.
+pub fn Roam.wrong(r: Roam) -> str { std.text.join(r.errors, "; ") }
+
+/// Whether something was asked for, by its method or path.
+pub fn Roam.was_asked(r: Roam, name: str) -> bool {
+    for q in r.asked { if q.path == name || q.path == "/api/ask/$name" { return true } }
+    false
+}
+
+/// Changes what is known of a chat and tells the page.
+pub fn Roam.state(mut r: Roam, id: str, state: str) needs { Doing } {
+    for s in mut r.sessions { if s.id == id { s.state = state.clone() } }
+    r.tell("sessions", id)
+}

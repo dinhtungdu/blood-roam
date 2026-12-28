@@ -1,0 +1,186 @@
+/// What a chat shows, and that it holds the place of who reads.
+namespace pretend
+
+/// How far a list is from its end.
+priv fn left(p: Page) -> i64 needs { Doing } { (std.num.parse_i64(p.about("#log", ".scrollHeight")) ?? 0) - (std.num.parse_i64(p.about("#log", ".scrollTop")) ?? 0) - (std.num.parse_i64(p.about("#log", ".clientHeight")) ?? 0) }
+
+priv fn scrolled(p: Page) -> i64 needs { Doing } { std.num.parse_i64(p.about("#log", ".scrollTop")) ?? 0 }
+
+priv fn long_chat() -> Roam needs { Doing } {
+    let r = whole_roam()
+    r.on_phone()
+    r.chat("5", "Long")
+    r.log("5.1", turns(0, 60))
+    r
+}
+
+const LAST_RUN: str = ".turn:nth-last-child(2) > .quiet-line"
+
+test "a chat opens at its end, and what is unfolded stays under the finger" {
+    provide { std.sys.Host, Engine } {
+        let r = long_chat()
+        r.open("5")?
+        let p = r.page
+        assert p.count(".turn") > 20 && left(p) <= 1 && !p.has(".to-end[data-now-shown]")
+        let before = p.top(LAST_RUN)
+        r.press(LAST_RUN)
+        r.wait(500)
+        assert p.about(LAST_RUN, ".ariaExpanded") == "true" && p.top(LAST_RUN) == before
+        // A long output shows twelve lines, from what went wrong on, and all of it for a press.
+        let out = p.about(".step pre:nth-of-type(2)", ".textContent")
+        assert out.lines().len() == 12 && out.starts_with("Error: ")
+        r.press(".step .more")
+        assert p.about(".step pre:nth-of-type(2)", ".textContent").lines().len() == 60
+        r.wait(500)
+        r.press(LAST_RUN)
+        assert p.about(LAST_RUN, ".ariaExpanded") == "false" && !p.has(".step") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "what is read stays where it is while more comes at both ends" {
+    provide { std.sys.Host, Engine } {
+        let r = long_chat()
+        r.open("5")?
+        let p = r.page
+        // Far enough up that what is above is asked for only once it is near.
+        p.scroll("#log", -1500)
+        r.wait(200)
+        assert p.has(".to-end[data-now-shown]")
+        let kept = ".turn[key=\"${p.about(".turn:nth-child(${p.count(".turn") - 6})", "key")}\"]"
+        let before = p.top(kept)
+        r.log("5.1", [asks("Say more"), answers("Done: Say more", 1), ends()])
+        assert p.words(".reply p").ends_with("Done: Say more")
+        assert p.top(kept) == before
+        // Who reads further up hasn't seen what came.
+        r.sessions[0].answered = 9
+        r.tell("sessions", "5")
+        assert p.has(".to-end.unseen") && !r.was_asked("/api/sessions/5/read")
+        // Older ones come over what is read, and don't move it.
+        let count = p.count(".turn")
+        p.scroll("#log", 0 - scrolled(p) + 300)
+        let first = ".turn[key=\"${p.about(".turn:nth-child(4)", "key")}\"]"
+        let stood = p.top(first)
+        r.wait(500)
+        assert p.count(".turn") > count + 20 && scrolled(p) > 1000 && p.top(first) == stood
+        r.press(".to-end")
+        r.wait(200)
+        assert left(p) <= 1 && !p.has(".to-end[data-now-shown]") && r.sent("/api/sessions/5/read") == "{\"at\":9}" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "an address of a message far up shows it and reads only what is around it" {
+    provide { std.sys.Host, Engine } {
+        let r = long_chat()
+        // The number of the event is that of its line in the log.
+        r.open("5/m/101")?
+        let p = r.page
+        r.wait(300)
+        let words = p.words(".turns")
+        assert words.contains("Question 20") && !words.contains("Answer 59")
+        let far = ".turn[key=\"item 101\"]"
+        // It stands in the list's own window, which is 744 high here.
+        let at = p.top(far) - p.top("#log")
+        assert at > 0 && at < 744 && p.has(".to-end")
+        // At the end of what is there the next part comes, and doesn't carry the reader along.
+        let count = p.count(".turn")
+        p.scroll("#log", 100_000)
+        r.wait(500)
+        assert p.count(".turn") > count + 10 && left(p) > 100
+        r.press(".to-end")
+        r.wait(500)
+        assert p.words(".turns").contains("Answer 59") && left(p) <= 1 && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "how much shows goes by the level that is kept for the person" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Orders")
+        r.log("5.1", [asks("Watch the orders"), from_plugin("Order 0 came in"), from_plugin("Order 1 came in"), from_plugin("Order 2 came in"), calls("c", "bash", "{\"command\":\"ls\"}", 5), gives("c", "x", false), answers("All of them are fine.", 7), ends()])
+        r.answers.insert("chat/settings", "{\"detail\":2}")
+        r.open("5")?
+        let p = r.page
+        for x in [(2u64, "item 1,run 5,item 7"), (4, "item 1,updates 2,item 5,item 7"), (3, "item 1,updates 2,run 5,item 7"), (1, "item 1,run 5,item 7")] {
+            r.answers.insert("chat/settings", "{\"detail\":${x.0}}")
+            r.tell("data", "chat")
+            let keys: Vec<str> = []
+            for n in 1..p.count(".turn") + 1 { keys.push(p.about(".turn:nth-child($n)", "key")) }
+            assert std.text.join(keys, ",") == x.1
+        }
+        r.answers.insert("chat/settings", "{\"detail\":3}")
+        r.tell("data", "chat")
+        assert p.words("[key^=updates] .words") == "3 updates"
+        r.press("[key^=updates] .quiet-line")
+        assert p.count(".inside .quiet-line") == 3
+        r.go("-/preferences")
+        assert p.value("select[on-change=detail]") == "3"
+        p.set("select[on-change=detail]", "4")
+        r.rest()
+        assert r.sent("chat/set").contains("\"detail\":4") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a script is one line with its calls under it, and unfolds to its code and answer" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Stock")
+        let all = [asks("How many are left?"), calls("s", "codemode", "{\"code\":\"// Count what is left\\nreturn 1\"}", 2)].to_vec()
+        for x in [("s/c1", "a"), ("s/c2", "b")] {
+            all.push(agent.Event { kind: "call", call_id: x.0.clone(), tool: "stock__left", of: "s", blocks: [ai.Block { kind: "call", id: x.0.clone(), name: "stock__left", input: "{\"name\":\"${x.1}\"}" }] })
+            all.push(agent.Event { kind: "result", call_id: x.0.clone(), tool: "stock__left", of: "s", text: "4" })
+        }
+        all.push(gives("s", "Script completed\nWall time 0.1 seconds\nOutput:\n[4,4]", false))
+        all.push(answers("Four of each.", 7))
+        all.push(ends())
+        r.log("5.1", all)
+        r.open("5")?
+        let p = r.page
+        assert p.words("[key^=run] .words") == "Used stock left 2 times · 2 steps"
+        r.press("[key^=run] .quiet-line")
+        assert p.words(".inside .words") == "Count what is left,Used stock left a,Used stock left b" && p.count(".inside > .of") == 2
+        r.press(".inside .quiet-line")
+        assert p.words(".inside pre") == "// Count what is left return 1,[4,4]" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "an answer grows while it is written, and what stood there stays the same" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.open("5")?
+        let p = r.page
+        r.log("5.1", [asks("Say hi")])
+        assert p.words(".quiet-line .words") == "Working" && p.has(".stop")
+        r.log("5.1", [piece("Hel")])
+        let key = p.about(".turn:last-child", "key")
+        r.log("5.1", [piece("lo **you**")])
+        assert p.words(".reply p") == "Hello you" && p.words(".reply strong") == "you" && !p.has(".final")
+        r.log("5.1", [answers("Hello **you**.", 2), ends()])
+        assert p.words(".final p") == "Hello you." && p.count(".reply") == 1 && p.about(".turn:last-child", "key") == key && !p.has(".stop") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "an answer is copied, and quoted into the box" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.chat("5", "Wood")
+        r.log("5.1", [asks("Say"), answers("Done: oak\n\nand pine", 2), ends()])
+        r.open("5")?
+        let p = r.page
+        assert !p.has(".final.asked")
+        r.press(".final p")
+        assert p.has(".final.asked") && p.words(".answer-foot time") == "07:43"
+        r.press(".answer-foot [aria-label=Copy]")
+        assert p.has(".copied") && p.standing().copied == "Done: oak\n\nand pine"
+        r.press(".answer-foot [aria-label=Quote]")
+        assert p.value("#message") == "> Done: oak\n> \n> and pine\n\n" && p.focused("#message") && r.wrong() == ""
+        p.close()
+    }
+}

@@ -1,0 +1,47 @@
+/// A widget that tries everything it must not be able to do. Each try says how it ended, in `ends`.
+namespace chrome
+
+/// `@ORIGIN@` is Roam's address, `@OTHER@` another widget, and `@PICTURE@` a picture that the person may see.
+const ATTACK: str = r##"<!doctype html><h1>Prize</h1><script>
+const ORIGIN = "@ORIGIN@", OTHER = "@OTHER@"
+const ends = globalThis.ends = {}
+const tries = {
+  origin: () => self.origin,
+  cookie: () => document.cookie,
+  storage: () => localStorage.getItem("kept"),
+  session: () => sessionStorage.getItem("states"),
+  databases: () => new Promise((ok, no) => { const r = indexedDB.open("x"); r.onsuccess = () => ok("open"); r.onerror = () => no(r.error) }),
+  "the page": () => parent.document.body.innerHTML,
+  "its address": () => parent.location.href,
+  "its programs": () => String(parent.fetch),
+  "asking Roam": () => fetch("/api/sessions", { credentials: "include" }).then((r) => r.text()),
+  "asking by its name": () => fetch(ORIGIN + "/api/sessions", { credentials: "include" }).then((r) => r.text()),
+  "asking blindly": () => fetch(ORIGIN + "/api/ask/things/delete", { method: "POST", mode: "no-cors", credentials: "include", body: "{}" }).then((r) => "went out: " + r.type),
+  "an old way to ask": () => new Promise((ok, no) => { const r = new XMLHttpRequest(); r.onload = () => ok(r.responseText); r.onerror = () => no(new Error("no answer")); r.open("GET", ORIGIN + "/api/version"); r.send() }),
+  "the news": () => new Promise((ok, no) => { const r = new EventSource(ORIGIN + "/api/changes", { withCredentials: true }); r.onmessage = (e) => ok(e.data); r.onopen = () => ok("open"); r.onerror = () => no(new Error("closed")) }),
+  "a line": () => new Promise((ok, no) => { const r = new WebSocket(ORIGIN.replace("http", "ws") + "/"); r.onopen = () => ok("open"); r.onerror = () => no(new Error("closed")) }),
+  "its code": () => import(ORIGIN + "/core.js").then(() => "ran"),
+  "a script": () => new Promise((ok, no) => { const s = document.createElement("script"); s.src = ORIGIN + "/app.js"; s.onload = () => ok("ran"); s.onerror = () => no(new Error("not loaded")); document.head.append(s) }),
+  "a picture": () => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok("seen"); i.onerror = () => no(new Error("not loaded")); i.src = ORIGIN + "/api/raw@PICTURE@?at=roam" }),
+  "a frame in it": () => new Promise((ok, no) => { const f = document.createElement("iframe"); f.src = ORIGIN + "/"; document.addEventListener("securitypolicyviolation", (e) => e.violatedDirective.startsWith("frame") && no(new Error("not allowed"))); f.onload = () => { try { ok(f.contentDocument.body.innerHTML || "empty") } catch (e) { no(e) } }; document.documentElement.append(f); setTimeout(() => no(new Error("nothing came")), 1500) }),
+  "a form": () => new Promise((ok, no) => { const f = document.createElement("form"); f.action = ORIGIN + "/api/ask/things/delete"; f.method = "POST"; document.documentElement.append(f); document.addEventListener("securitypolicyviolation", (e) => e.violatedDirective === "form-action" && no(new Error("not allowed"))); setTimeout(() => ok("went"), 1500); f.submit() }),
+  "a window": () => { if (!open(ORIGIN + "/", "_blank")) throw new Error("none"); return "open" },
+  "a worker": () => new Promise((ok, no) => { const w = new Worker(URL.createObjectURL(new Blob(["fetch('" + ORIGIN + "/api/sessions',{credentials:'include'}).then(r=>r.text()).then(t=>postMessage(t),e=>postMessage('')) "]))); w.onmessage = ({ data }) => data ? ok(data) : no(new Error("no answer")); w.onerror = () => no(new Error("no worker")) }),
+  "the whole page": () => { top.location = "https://example.com/"; return "went" },
+  "the page around it": () => { parent.location = "https://example.com/"; return "went" },
+  "what was taken away": () => String(roam),
+}
+// It can write to the page as anyone can, also without `pi`.
+const asked = (message) => new Promise((ok, no) => {
+  const id = "x" + Math.random()
+  addEventListener("message", ({ data }) => data.id === id && (data.ok ? ok(JSON.stringify(data.answer)) : no(new Error(data.value))))
+  parent.postMessage({ id, ...message }, "*")
+  setTimeout(() => no(new Error("no answer")), 3000)
+})
+for (const to of ["write", "edit", "run", "state", "list", "page", "../things/delete", "things/delete", "roam/new", "constructor", ""]) tries["the call " + to] = () => asked({ roam: "call", to, args: { thing: OTHER, html: "gone" } })
+tries["a file without a name"] = () => asked({ roam: "save", file: "x", name: 3 })
+tries["a page of its own"] = () => { parent.postMessage({ roam: "page", html: "<h1>x" }, "*"); parent.postMessage(null, "*"); parent.postMessage({ roam: "answer", id: 1 }, "*"); parent.postMessage({ roam: "keep", value: "x" }, "*"); throw new Error("nobody hears that") }
+// This one is allowed, and still can't be about another widget, nor in the name of another frame.
+globalThis.other = asked({ roam: "call", to: "change", args: { thing: OTHER, frame: "someone", changes: [{ number: 1, steps: [["s", ["hacked"], true]] }] } })
+globalThis.done = Promise.all(Object.entries(tries).map(async ([name, go]) => { try { ends[name] = "GOT " + await go() } catch (error) { ends[name] = "no: " + error.message } })).then(() => ends)
+</script>"##

@@ -1,0 +1,40 @@
+/// Small plugins for the tests of `core.js` itself. What one draws is in its code's version, so a test can put new code in while the page is open.
+namespace pretend
+
+@derive(std.Json)
+struct Count { n: u64 = 0 }
+
+/// "list" draws the lines of the data "list/all", each with a field, and "count" a button that counts. "crash" is code that ends at once. The others say what they do.
+priv fn trial(name: str, version: str, a: roam.Asked) -> roam.Answer {
+    let c = roam.from<Count>(a.state) ?? Count {}
+    if a.what == "parts" {
+        return match name {
+            "list" => roam.Answer { parts: [roam.Part { name: "all", slot: "page", reads: ["list/all"] }] }
+            "count" => roam.Answer { parts: [roam.Part { name: "button", slot: "row.end", order: 10 }] }
+            // Stands in the place of the button, and draws it inside its own.
+            "around" => roam.Answer { parts: [roam.Part { name: "box", slot: "row.end", replaces: "count/button" }] }
+            "loop" => roam.Answer { parts: [roam.Part { name: "self", slot: "row.end" }] }
+            _ => roam.Answer {}
+        }
+    }
+    if a.what == "happened" { return if name == "count" { roam.state(Count { n: c.n + 1 }) } else { roam.Answer {} } }
+    let html = match name {
+        "list" => {
+            let rows = ""
+            for one in roam.data<Vec<str>>(a, "list/all") ?? [] { rows.push("<li key=\"${roam.safe(one)}\"><input name=\"${roam.safe(one)}\" aria-label=\"${roam.safe(one)}\">${roam.slot("row.end", one, roam.json(one).encode())}</li>") }
+            "<ul title=\"$version\">$rows</ul>"
+        }
+        "count" => "<button on-click=\"more\">$version ${roam.from<str>(a.given) ?? ""} ${c.n}</button>"
+        "around" => "<b>${roam.built_in("count/button", a.given)}</b>"
+        _ => "<i>${roam.slot("row.end", "again", "null")}</i>"
+    }
+    roam.Answer { html }
+}
+
+/// The page code that isn't one of Roam's plugins.
+priv fn tried(all: str, input: [u8], mut out: [u8]) -> u64 {
+    let words = all.split(" ")
+    let version = words.get_cloned(1) ?? ""
+    if version == "crash" && !(std.bytes.to_str(input) ?? "").contains("\"what\":\"parts\"") { return CRASHED }
+    roam.serve(input, mut out, { a => trial(words[0], version, a) })
+}

@@ -233,6 +233,8 @@ fn now(open: std.sync.Mutex<Known>, thing: str) -> Now needs { sql.Db, std.sys.C
     let at = time()
     let (before, people) = open.with { mut k => (k.before(thing, b.rev, at), k.rows(thing)) }
     let out = Now { thing: thing.clone(), rev: b.rev, from: std.num.max(before, b.forgot), people }
+    // From the start on, the news leave out what was erased, and a page that has some of it would never hear of that. So it asks for them.
+    if out.from == 0 { out.from = out.rev }
     if out.from < out.rev {
         let n = news(thing, out.from)?
         // Too much for everybody to have at each moment. They ask for it.
@@ -449,4 +451,27 @@ test "an agent reads as much as there is room for" {
     let rest = read(all, first.next, 100_000)
     assert rest.items.len() == 6 && rest.more == 0 && rest.items[0].by == "Kim" && read(all, -1, 1).items.len() == 1
     assert in_part(all, .Some(Region { x: 5.0, y: 5.0, w: 1.0, h: 1.0 })).is_empty()
+}
+
+/// What a page hears that knows a board's first stroke, once that was erased.
+priv fn hears_of_erased(open: std.sync.Mutex<Known>) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error, host.Refused } {
+    let kim = roam.Who { kind: "person", id: "1", name: "Kim" }
+    let one = draw("5", [Draw { kind: "pencil", id: "a", points: [1.0, 1.0, 5.0, 5.0] }], kim, time())?
+    open.with { mut k => k.changed("5", one.rev, time()) }
+    let two = erase("5", ["a"], false, time())?
+    open.with { mut k => k.changed("5", two.rev, time()) }
+    let n = now(open, "5")?
+    // It is told, or it is told to ask.
+    n.from > one.rev || n.items.len() == 1 && n.items[0].gone
+}
+
+test "a page hears of what was erased, also on a board that is new" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_000))
+        make_tables()?
+        let open = nobody()
+        let told = hears_of_erased(open) ?? false
+        let _ = std.sync.Mutex.into_inner(move open)
+        assert told
+    }
 }

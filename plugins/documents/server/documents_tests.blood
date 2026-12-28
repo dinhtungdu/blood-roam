@@ -1,0 +1,88 @@
+/// Documents as people and agents get them, through Roam's own checks. How a text is changed is tested next to its functions, and two pages at once in `test/pretend/documents_tests.blood`.
+namespace documents.server
+
+priv fn owner(at: str, method: str, input: str) -> str needs { host.Reach } { inside.ask(inside.owner(), at, "documents/$method", input) }
+
+priv fn text_of(thing: str) -> str needs { host.Reach } { kit.pick(owner("roam", "read", "{\"thing\":\"$thing\"}"), "text") }
+
+/// The entries of one kind in a chat's log.
+priv fn entries(dir: str, chat: str, kind: str) -> Vec<kit.Event> needs { std.sys.Fs } {
+    let out: Vec<kit.Event> = []
+    for e in (kit.Chat { data: "$dir/data", id: chat.clone() }).events() { if e.entry == kind { out.push(e.clone()) } }
+    out
+}
+
+priv fn gives(chat: str, who: str, role: str) needs { host.Reach } fails { host.Refused } { let _ = host.people(inside.from(inside.owner(), "roam"), "role", "{\"at\":\"$chat\",\"who\":\"$who\",\"role\":\"$role\"}")? }
+
+test "an agent makes a document in its chat, shows it and changes it" {
+    provide { kit.Real, host.Posix, Documents } {
+        let dir = inside.run_plugin("documents", about())?
+        defer kit.sweep(dir)
+        let one = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        let chat = host.session_of(one)
+        let pi = inside.agents(chat)
+        let plan = kit.pick(inside.ask(pi, one, "documents/make-document", "{\"at\":\"$chat\",\"name\":\"Plan\",\"input\":{\"text\":\"# Plan\\r\\n\\n- buy milk\\n- go home\\n\"}}"), "")
+        assert text_of(plan) == "# Plan\n\n- buy milk\n- go home\n"
+        let shows = inside.from(pi, one)
+        shows.method = "show"
+        shows.call = "t1"
+        shows.input = "{\"thing\":\"$plan\"}"
+        assert host.Plugin.call(shows)? == "\"shown\"" && host.Plugin.call(shows)? == "\"shown\""
+        let shown = entries(dir, chat, "documents/shown")
+        assert shown.len() == 1 && (kit.Chat { data: "$dir/data", id: chat.clone() }).log().contains("\"name\":\"Plan\"")
+        assert inside.ask(pi, one, "documents/edit", "{\"thing\":\"$plan\",\"edits\":[{\"old\":\"milk\",\"new\":\"oat milk\"}]}") == "\"changed\""
+        assert inside.ask(pi, one, "documents/edit", "{\"thing\":\"$plan\",\"edits\":[{\"old\":\"o\",\"new\":\"x\"}]}").contains("more than once") && text_of(plan).contains("- buy oat milk\n")
+        // Someone else writes, so the text before is kept.
+        assert owner("roam", "edit", "{\"thing\":\"$plan\",\"edits\":[{\"old\":\"go home\",\"new\":\"walk home\"}]}") == "\"changed\"" && kit.each(owner("roam", "history", "{\"thing\":\"$plan\"}"), "id") == "1"
+        assert owner("roam", "edit", "{\"thing\":\"$plan\",\"edits\":[{\"old\":\"# Plan\",\"new\":\"${"x".repeat(600_000)}\"}]}").contains("larger than 500 KB")
+        assert kit.each(owner("roam", "list", "null"), "name") == "Plan"
+        // What is kept of one goes with it.
+        assert !(std.sys.Fs.list("earlier")?.is_empty())
+        host.change(inside.from(inside.owner(), "roam"), "delete", plan, "")?
+        assert kit.soon { => (std.sys.Fs.list("earlier") ?? []).is_empty() && !(std.sys.Fs.exists("things/$plan.json") ?? true) }
+        assert owner("roam", "list", "null") == "[]"
+    }
+}
+
+test "comments go to the agent of the chat once, and a closed one isn't read any more" {
+    provide { kit.Real, host.Posix, Documents } {
+        let dir = inside.run_plugin("documents", about())?
+        defer kit.sweep(dir)
+        let one = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        let chat = host.session_of(one)
+        let plan = kit.pick(owner(chat, "make-document", "{\"at\":\"$chat\",\"name\":\"Plan\",\"input\":{\"text\":\"call Kim\"}}"), "")
+        assert inside.ask(inside.agents(chat), one, "documents/comment", "{\"thing\":\"$plan\",\"quote\":\"call Kim\",\"text\":\"Which Kim?\"}") == "1"
+        assert owner(chat, "reply", "{\"thing\":\"$plan\",\"comment\":1,\"text\":\"The <tall> one\"}") == "\"answered\""
+        assert owner("roam", "send", "{\"thing\":\"$plan\"}").contains("Open it from a chat")
+        assert owner(chat, "send", "{\"thing\":\"$plan\"}") == "\"sent\"" && owner(chat, "send", "{\"thing\":\"$plan\"}") == "\"sent\""
+        let told = entries(dir, chat, "documents/comments")
+        assert told.len() == 1 && told[0].text.contains("<text by=\"Agent\">Which Kim?</text><text by=\"Owner\">The &lt;tall&gt; one</text>")
+        assert inside.ask(inside.agents(chat), one, "documents/resolve", "{\"thing\":\"$plan\",\"comment\":1}") == "\"done\"" && kit.pick(owner(chat, "read", "{\"thing\":\"$plan\"}"), "comments") == "[]"
+    }
+}
+
+test "who only looks can't write, and an agent reads only what its chat may see" {
+    provide { kit.Real, host.Posix, Documents } {
+        let dir = inside.run_plugin("documents", about())?
+        defer kit.sweep(dir)
+        let one = host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?
+        let chat = host.session_of(one)
+        let other = host.session_of(host.begin_conversation(host.Begin { text: "b", cwd: dir.clone() })?)
+        let plan = kit.pick(owner(chat, "make-document", "{\"at\":\"$chat\",\"name\":\"Plan\",\"input\":{\"text\":\"oat milk\"}}"), "")
+        let far = kit.pick(owner(other, "make-document", "{\"at\":\"$other\",\"name\":\"Far\",\"input\":{\"text\":\"secret\"}}"), "")
+        gives(chat, "person/5", "viewer")?
+        assert kit.pick(inside.ask(inside.kim(), chat, "documents/read", "{\"thing\":\"$plan\"}"), "text") == "oat milk"
+        for try_it in [("edit", "{\"thing\":\"$plan\",\"edits\":[{\"old\":\"milk\",\"new\":\"x\"}]}"), ("put", "{\"thing\":\"$plan\",\"sent\":{\"version\":1,\"page\":\"p\",\"number\":1,\"change\":[{\"put\":\"x\"}]}}"), ("write", "{\"thing\":\"$plan\",\"version\":1,\"text\":\"x\"}"), ("comment", "{\"thing\":\"$plan\",\"quote\":\"oat\",\"text\":\"x\"}"), ("restore", "{\"thing\":\"$plan\",\"id\":1}")] {
+            assert inside.ask(inside.kim(), chat, "documents/${try_it.0}", try_it.1).contains("role")
+        }
+        assert inside.ask(inside.kim(), chat, "documents/send", "{\"thing\":\"$plan\"}").contains("You may not write to the agent") && text_of(plan) == "oat milk"
+        // A message names one, and the agent of the chat reads it. One from elsewhere is closed to it.
+        let names = inside.from(inside.agents(chat), chat)
+        names.method = "expand"
+        names.input = "{\"of\":{\"thing\":\"$plan\"},\"label\":\"Plan\"}"
+        let near = host.Plugin.call(names)?
+        names.input = "{\"of\":{\"thing\":\"$far\"},\"label\":\"Far\"}"
+        let closed = host.Plugin.call(names)?
+        assert kit.pick(near, "text") == "oat milk" && closed.contains("can't see that document") && !closed.contains("secret")
+    }
+}

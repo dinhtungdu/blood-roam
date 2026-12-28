@@ -1,0 +1,105 @@
+/// What `core.js` promises to every plugin: a redraw changes only what differs, new code goes in while the page is open, and one plugin's crash stays its own.
+namespace pretend
+
+priv fn with_list(plugins: [str]) -> Roam {
+    let r = roam_with(plugins)
+    r.answers.insert("list/all", "[\"a\",\"b\",\"c\"]")
+    r
+}
+
+/// Says that the list is another one now.
+priv fn lists(mut r: Roam, json: str) needs { Doing } {
+    r.answers.insert("list/all", json.clone())
+    r.tell("data", "list")
+}
+
+/// Puts new code of a plugin in.
+priv fn comes_anew(mut r: Roam, name: str, version: str) needs { Doing } {
+    for p in mut r.plugins { if p.0 == name { p.1 = version.clone() } }
+    r.tell("page", "")
+}
+
+test "a redraw keeps the cursor and what was typed, while rows come and go around it" {
+    provide { std.sys.Host, Engine } {
+        let r = with_list(["list"])
+        r.open("")?
+        let p = r.page
+        p.focus("[name=b]")
+        r.write("half")
+        for order in ["[\"b\",\"c\"]", "[\"x\",\"y\",\"b\"]", "[\"x\",\"b\",\"z\"]"] {
+            lists(mut r, order)
+            assert p.focused("[name=b]") && p.value("[name=b]") == "half" && p.value("li:not([key=b]) input").is_empty()
+        }
+        // One that changes places itself keeps its words.
+        lists(mut r, "[\"b\",\"x\"]")
+        assert p.value("[name=b]") == "half"
+        // A row that is gone takes its words along.
+        lists(mut r, "[\"x\"]")
+        lists(mut r, "[\"b\"]")
+        assert p.value("[name=b]") == "" && p.focused("body") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "new code takes over while the page is open, and what a part remembered stays" {
+    provide { std.sys.Host, Engine } {
+        let r = with_list(["list", "count"])
+        r.open("")?
+        let p = r.page
+        r.press("[key=b] button")
+        r.press("[key=b] button")
+        assert p.words("button") == "1 a 0,1 b 2,1 c 0"
+        p.focus("[name=a]")
+        r.write("mine")
+        comes_anew(mut r, "count", "2")
+        assert p.words("button") == "2 a 0,2 b 2,2 c 0"
+        assert p.value("[name=a]") == "mine" && p.focused("[name=a]")
+        // Code that can't draw what is on the page doesn't go in, and the server hears why.
+        comes_anew(mut r, "count", "crash")
+        assert p.words("button") == "2 a 0,2 b 2,2 c 0"
+        assert r.sent("/api/broke").contains("\"plugin\":\"count\"")
+        // A plugin that is gone leaves nothing behind.
+        r.plugins = [("list", "1")]
+        r.tell("page", "")
+        assert !p.has("button") && p.count("li") == 3
+        p.close()
+    }
+}
+
+test "a part that crashes says so in its own place, once, and the rest of the page works" {
+    provide { std.sys.Host, Engine } {
+        let r = with_list(["list", "count"])
+        r.plugins[1].1 = "crash"
+        r.open("")?
+        let p = r.page
+        assert p.count("li input") == 3 && p.words(".error").contains("count/button crashed. The rest of the page still works.")
+        let told: u64 = 0
+        for q in r.asked { if q.path == "/api/broke" { told += 1 } }
+        assert told == 1
+        lists(mut r, "[\"z\"]")
+        assert p.count("li") == 1 && p.count(".error") == 1
+        p.close()
+    }
+}
+
+test "a part can stand in the place of another one and draw it inside its own" {
+    provide { std.sys.Host, Engine } {
+        let r = with_list(["list", "count", "around"])
+        r.open("")?
+        let p = r.page
+        assert p.words("li b button") == "1 a 0,1 b 0,1 c 0" && p.count("button") == 3
+        r.press("[key=c] b button")
+        assert p.words("[key=c] button") == "1 c 1" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a part that draws itself ends, and says so" {
+    provide { std.sys.Host, Engine } {
+        let r = with_list(["list", "loop"])
+        r.answers.insert("list/all", "[\"a\"]")
+        r.open("")?
+        assert r.sent("/api/broke").contains("draws itself without end") && r.page.has("[name=a]")
+        r.page.close()
+    }
+}

@@ -5,7 +5,7 @@
 It starts bin/roam with a data folder and a port of its own, and ends it. All times are the middle of several tries.
 - page: the first load on a phone over a slow line (1.6 Mbit/s, 150 ms) with a processor four times slower, and once more with what the browser kept.
 - long: a chat of many messages on that phone: opening it, a far message by its address, scrolling back, an answer coming in, and typing.
-`page` and `long` need a Chrome, as test/browser.sh does.
+`page` and `long` need a Chrome.
 """
 import argparse, http.client, json, os, random, shutil, signal, socket, statistics, subprocess, sys, tempfile, time
 

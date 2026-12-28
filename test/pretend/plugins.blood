@@ -1,0 +1,41 @@
+/// The page side of every plugin. In a browser each is WebAssembly of its own, and here all are in the test itself.
+namespace pretend
+
+/// What a part answers when its plugin's code crashed.
+const CRASHED: u64 = std.u64.MAX
+
+/// Asks a plugin's page code, by its name and version, as in "chat 1".
+fn draw(name: [u8], input: [u8], mut out: [u8]) -> u64 {
+    let all = std.bytes.to_str(name) ?? ""
+    match all[0..all.find(" ") ?? all.len()] {
+        "canvas" => roam.serve(input, mut out, { a => canvas.page.answer(a) })
+        "changes" => roam.serve(input, mut out, { a => changes.page.answer(a) })
+        "chat" => roam.serve(input, mut out, { a => chat.page.answer(a) })
+        "chats" => roam.serve(input, mut out, { a => chats.page.answer(a) })
+        "commands" => roam.serve(input, mut out, { a => commands.page.answer(a) })
+        "composer" => roam.serve(input, mut out, { a => composer.page.answer(a) })
+        "computers" => roam.serve(input, mut out, { a => computers.page.answer(a) })
+        "context" => roam.serve(input, mut out, { a => context.page.answer(a) })
+        "control" => roam.serve(input, mut out, { a => control.page.answer(a) })
+        "debug" => roam.serve(input, mut out, { a => debug.page.answer(a) })
+        "documents" => roam.serve(input, mut out, { a => documents.page.answer(a) })
+        "files" => roam.serve(input, mut out, { a => files.page.answer(a) })
+        "frame" => roam.serve(input, mut out, { a => frame.page.answer(a) })
+        "home" => roam.serve(input, mut out, { a => home.page.answer(a) })
+        "inbox" => roam.serve(input, mut out, { a => inbox.page.answer(a) })
+        "keys" => roam.serve(input, mut out, { a => keys.page.answer(a) })
+        "mcp" => roam.serve(input, mut out, { a => mcp.page.answer(a) })
+        "mentions" => roam.serve(input, mut out, { a => mentions.page.answer(a) })
+        "models" => roam.serve(input, mut out, { a => models.page.answer(a) })
+        "people" => roam.serve(input, mut out, { a => people.page.answer(a) })
+        "preferences" => roam.serve(input, mut out, { a => preferences.page.answer(a) })
+        "prompt" => roam.serve(input, mut out, { a => prompt.page.answer(a) })
+        "search" => roam.serve(input, mut out, { a => search.page.answer(a) })
+        "sidebar" => roam.serve(input, mut out, { a => sidebar.page.answer(a) })
+        "subagents" => roam.serve(input, mut out, { a => subagents.page.answer(a) })
+        "terminals" => roam.serve(input, mut out, { a => terminals.page.answer(a) })
+        "things" => roam.serve(input, mut out, { a => things.page.answer(a) })
+        "widgets" => roam.serve(input, mut out, { a => widgets.page.answer(a) })
+        _ => tried(all, input, mut out)
+    }
+}

@@ -1,0 +1,218 @@
+/// One Chrome with one page, for a phone or a desk. `Browser.run` runs a line of JavaScript there, `press` is a real finger or mouse, and `write` real keys.
+///
+///     let c = chrome.open(390, 844)? ?? return
+///     defer c.end()
+///     c.visit("${r.url}/?token=${r.token}")?
+///     assert c.until("document.querySelector('main a') !== null")
+namespace chrome
+
+/// What using one needs. A test has the last one by itself.
+pub bundle Driving = { std.sys.Net, std.sys.Clock, std.test.Asserts }
+
+/// The program, the line to it, and the page. `errors` is what went wrong on the page, and `frames` are the frames with an origin of their own, each as (session, address).
+pub linear struct Browser { child: std.sys.IoChild, line: std.os.Fd, got: std.bytes.Bytes, last: u64, dir: str, tab: str, wide: u64, pub errors: Vec<str>, pub frames: Vec<(str, str)> }
+
+const PLACES: [str; 4] = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/usr/bin/google-chrome", "/usr/bin/chromium"]
+
+/// Where a Chrome is on this computer. CHROME names one that is somewhere else.
+pub fn place() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("CHROME") is .Some(own) { return .Some(own.clone()) }
+    for one in PLACES { if std.sys.Fs.exists(one) ?? false { return .Some(one.clone()) } }
+    .None
+}
+
+/// Its own profile, and the flags it needs. `$0` is the program and `$1` the folder. Its input is ours, so it goes with the test, however that ends.
+const STARTS: str = "\"$$0\" --headless=new --remote-debugging-port=0 --user-data-dir=\"$$1\" --no-first-run --no-sandbox --disable-features=BackForwardCache about:blank > /dev/null 2>&1 & chrome=$$!; cat > /dev/null; kill -9 $$chrome"
+
+priv fn broke(why: str) -> kit.Broke { kit.Broke { why: "the browser: $why" } }
+
+/// Starts one with an empty page of this size. Under 768 wide it is a phone, which is used with a finger. None when there is no Chrome here, and then it says so.
+pub fn open(wide: u64, high: u64) -> Option<Browser> needs { kit.Real, std.test.Asserts } fails { kit.Broke } {
+    let program = place() ?? {
+        std.sys.Stdio.eprintln("There is no Chrome on this computer, so what only a real browser can show was NOT tested.")
+        return .None
+    }
+    let dir = kit.folder()?
+    let cmd = std.sys.command("sh")
+    for a in ["-c", STARTS.clone(), program.clone(), "$dir/profile"] { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { e => fail broke("$e") }
+    let port_file = "$dir/profile/DevToolsActivePort"
+    let is_up = kit.soon { => (std.sys.Fs.read_text(port_file) ?? "").lines().len() == 2 }
+    let told = (std.sys.Fs.read_text(port_file) ?? "").lines()
+    if !is_up || told.len() < 2 {
+        child.abort()
+        fail broke("it did not start")
+    }
+    let line = connect(std.num.parse_u64(told[0]) ?? 0, told[1]) catch { kit.Broke { why } => {
+        child.abort()
+        fail kit.Broke { why }
+    } }
+    let b = Browser { child: move child, line: move line, got: std.bytes.Bytes.new(), last: 0, dir, tab: "", wide, errors: [], frames: [] }
+    let page = kit.pick(b.send("", "Target.createTarget", "{\"url\":\"about:blank\"}"), "targetId")
+    b.tab = kit.pick(b.send("", "Target.attachToTarget", "{\"targetId\":\"$page\",\"flatten\":true}"), "sessionId")
+    for name in ["Page.enable", "Runtime.enable"] { let _ = b.send(b.tab.clone(), name, "{}") }
+    let _ = b.send(b.tab.clone(), "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}")
+    b.size(wide, high)
+    .Some(move b)
+}
+
+/// The line to a Chrome: a WebSocket.
+priv fn connect(port: u64, path: str) -> std.os.Fd needs { std.sys.Net } fails { kit.Broke } {
+    let fd = std.sys.Net.connect(.localhost(port.to_u16()), .None) catch { e => fail broke("$e") }
+    std.sys.Net.send(fd, std.bytes.of_str("GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")) ?? ()
+    let head = std.bytes.Bytes.new()
+    // One byte at a time, so that nothing of what follows is taken.
+    while !std.text.from_utf8_lossy(head.view_of()).ends_with("\r\n\r\n") {
+        if (std.sys.Net.recv_upto(fd, mut head, 1) ?? 0) == 0 {
+            std.sys.Net.close_quiet(move fd)
+            fail broke("it doesn't speak")
+        }
+    }
+    fd
+}
+
+/// The next message.
+priv fn Browser.hears(mut b: Browser) -> str needs { std.sys.Net } {
+    let whole: Vec<u8> = []
+    loop {
+        match http.ws_decode_frame(b.got.view_of(), 1 << 28) {
+            .Frame { frame, consumed } => {
+                b.got.consume(consumed)
+                if frame.opcode > 2 { continue }
+                for c in frame.payload { whole.push(c) }
+                if frame.fin { return std.text.from_utf8_lossy(whole) }
+            }
+            .Incomplete => { if (std.sys.Net.recv_upto(b.line, mut b.got, 1 << 20) ?? 0) == 0 { return "{\"id\":0,\"error\":{\"message\":\"the browser went away\"}}" } }
+            _ => return "{\"id\":0,\"error\":{\"message\":\"that can't be read\"}}"
+        }
+    }
+}
+
+/// What a message says that is no answer.
+priv fn Browser.takes(mut b: Browser, text: str) {
+    match kit.pick(text, "method") {
+        "Runtime.exceptionThrown" => b.errors.push(kit.pick(text, "params.exceptionDetails.exception.description"))
+        "Runtime.consoleAPICalled" => if kit.pick(text, "params.type") == "error" { b.errors.push(kit.pick(text, "params.args")) }
+        "Target.attachedToTarget" => if kit.pick(text, "params.targetInfo.type") == "iframe" { b.frames.push((kit.pick(text, "params.sessionId"), kit.pick(text, "params.targetInfo.url"))) }
+        "Target.detachedFromTarget" => b.frames.retain { f => f.0 != kit.pick(text, "params.sessionId") }
+        _ => ()
+    }
+}
+
+/// Asks for something of the debugging protocol and answers its result as JSON.
+pub fn Browser.send(mut b: Browser, session: str, method: str, params: str) -> str needs { Driving } {
+    let text = b.asks(session, method, params)
+    let problem = kit.pick(text, "error.message")
+    if !problem.is_empty() { std.test.fail_msg("$method: $problem") }
+    kit.pick(text, "result")
+}
+
+/// The same with the whole answer, also when it is a no.
+priv fn Browser.asks(mut b: Browser, session: str, method: str, params: str) -> str needs { std.sys.Net } {
+    b.last += 1
+    let on = if session.is_empty() { "" } else { ",\"sessionId\":\"$session\"" }
+    std.sys.Net.send(b.line, http.ws_encode_frame(true, 1, std.bytes.of_str("{\"id\":${b.last},\"method\":\"$method\",\"params\":$params$on}"), .Some([0, 0, 0, 0])).view_of()) ?? ()
+    loop {
+        let text = b.hears()
+        let id = kit.pick(text, "id")
+        if id == "${b.last}" || id == "0" { return text }
+        b.takes(text)
+        // A frame that goes away answers nothing any more.
+        if !session.is_empty() && kit.pick(text, "method") == "Target.detachedFromTarget" && kit.pick(text, "params.sessionId") == session { return "{\"error\":{\"message\":\"the frame is gone\"}}" }
+    }
+}
+
+/// What a line of JavaScript comes to on the page, as JSON. It can wait for a promise.
+pub fn Browser.run(mut b: Browser, code: str) -> str needs { Driving } { b.run_in(b.tab.clone(), code) }
+
+/// The same in a frame of `frames`.
+pub fn Browser.run_in(mut b: Browser, session: str, code: str) -> str needs { Driving } {
+    let got = b.send(session, "Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${kit.quoted("(async () => JSON.stringify((await ($code)) ?? null))()")}}")
+    let wrong = kit.pick(got, "exceptionDetails.exception.description")
+    if !wrong.is_empty() { std.test.fail_msg("$code: $wrong") }
+    kit.pick(got, "result.value")
+}
+
+/// What a line comes to in the newest frame, or nothing while that is about to be another one.
+pub fn Browser.peek(mut b: Browser, code: str) -> str needs { std.sys.Net } {
+    if b.frames.is_empty() {
+        // The browser tells of a new one only along with an answer.
+        let _ = b.asks(b.tab.clone(), "Runtime.evaluate", "{\"expression\":\"1\"}")
+        return ""
+    }
+    let session = b.frames[b.frames.len() - 1].0.clone()
+    kit.pick(b.asks(session, "Runtime.evaluate", "{\"returnByValue\":true,\"expression\":${kit.quoted("JSON.stringify($code)")}}"), "result.result.value")
+}
+
+/// Waits until a line of JavaScript comes to something, for 20 seconds at most.
+pub fn Browser.until(mut b: Browser, code: str) -> bool needs { Driving } {
+    let end = kit.now_ms() + 20_000
+    while kit.now_ms() < end {
+        if b.run("Boolean($code)") == "true" { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    std.sys.Clock.sleep(std.time.millis(1))
+    false
+}
+
+/// Whether something is on the page, or comes.
+pub fn Browser.shows(mut b: Browser, what: str) -> bool needs { Driving } { b.until("document.querySelector(${kit.quoted(what)})") }
+
+pub fn Browser.visit(mut b: Browser, url: str) needs { Driving } { let _ = b.send(b.tab.clone(), "Page.navigate", "{\"url\":${kit.quoted(url)}}") }
+
+pub fn Browser.size(mut b: Browser, wide: u64, high: u64) needs { Driving } {
+    b.wide = wide
+    let _ = b.send(b.tab.clone(), "Emulation.setDeviceMetricsOverride", "{\"width\":$wide,\"height\":$high,\"deviceScaleFactor\":1,\"mobile\":${wide < 768}}")
+    let _ = b.send(b.tab.clone(), "Emulation.setTouchEmulationEnabled", "{\"enabled\":${wide < 768}}")
+}
+
+/// Goes to an address in Roam, without what stands before the #.
+pub fn Browser.go(mut b: Browser, to: str) needs { Driving } { let _ = b.run("location.hash = ${kit.quoted(to)}") }
+
+/// A finger on a phone and a mouse on a desk, at a place of the window. `kind` is down, move or up.
+pub fn Browser.hand(mut b: Browser, kind: str, x: f64, y: f64) needs { Driving } {
+    let _ = if b.wide < 768 {
+        let name = match kind { "down" => "touchStart", "move" => "touchMove", _ => "touchEnd" }
+        b.send(b.tab.clone(), "Input.dispatchTouchEvent", "{\"type\":\"$name\",\"touchPoints\":${if kind == "up" { "[]" } else { "[{\"x\":$x,\"y\":$y}]" }}}")
+    } else {
+        let name = match kind { "down" => "mousePressed", "move" => "mouseMoved", _ => "mouseReleased" }
+        b.send(b.tab.clone(), "Input.dispatchMouseEvent", "{\"type\":\"$name\",\"x\":$x,\"y\":$y,\"button\":\"left\",\"buttons\":1,\"clickCount\":1}")
+    }
+}
+
+/// The left, top, width and height of the first that fits, in the window. None when it isn't there or has no size.
+pub fn Browser.box(mut b: Browser, what: str) -> Option<Vec<f64>> needs { Driving } {
+    let got = std.json.decode<Vec<f64>>(b.run("(() => { const r = document.querySelector(${kit.quoted(what)})?.getBoundingClientRect(); return r?.width ? [r.x, r.y, r.width, r.height] : [] })()")) ?? []
+    if got.len() == 4 { .Some(got) } else { .None }
+}
+
+/// Presses the middle of something, once it is there and stands still.
+pub fn Browser.press(mut b: Browser, what: str) -> bool needs { Driving } {
+    let last: Option<Vec<f64>> = Option.None
+    for _ in 0..200 {
+        let now = b.box(what)
+        if now is .Some(r) { if last == now {
+            b.hand("down", r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+            b.hand("up", r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+            return true
+        } }
+        last = now
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
+}
+
+/// Types where the cursor is.
+pub fn Browser.write(mut b: Browser, text: str) needs { Driving } { let _ = b.send(b.tab.clone(), "Input.insertText", "{\"text\":${kit.quoted(text)}}") }
+
+/// What is wider than the window or than its own box, so that it scrolls sideways. Empty when nothing does.
+pub fn Browser.sideways(mut b: Browser) -> str needs { Driving } {
+    kit.pick("{\"x\":${b.run("[document.documentElement, ...document.querySelectorAll('.view, .pane, .thing, .log, dialog')].filter((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).overflowX !== 'visible' || e === document.documentElement && e.scrollWidth > innerWidth).map((e) => e.className || e.tagName).join()")}}", "x")
+}
+
+pub fn Browser.end(move b: Browser) needs { kit.Real } {
+    let Browser { child, line, dir, .. } = move b
+    std.sys.Net.close_quiet(move line)
+    child.abort()
+    kit.sweep(dir)
+}

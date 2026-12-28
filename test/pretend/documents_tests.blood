@@ -1,0 +1,299 @@
+/// Two people write in one document. The field, its cursor and what is sent are the page's own, and `plugins/documents/server` answers from its files.
+/// `roam/together_tests.blood` has the rules of the text itself.
+namespace pretend
+
+const FIELD: str = "#doc-field"
+
+priv fn ask_document(c: host.Call) -> Reply needs { host.Reach } { try { Reply { body: documents.server.answer(c)? } } catch { host.Refused { message } => Reply { status: 400, body: message.clone() } } }
+
+priv fn document_call(s: Side, q: Request) -> host.Call { host.Call { method: method_of(q), input: q.body.clone(), by: roam.Who { kind: "person", id: s.roam.me.id.clone(), name: s.roam.me.name.clone() } } }
+
+/// How long the browser thinks a text is.
+priv fn units(text: str) -> u64 {
+    let out: u64 = 0
+    for c in text.chars() { out += if c >= 0x10000 { 2 } else { 1 } }
+    out
+}
+
+struct Writing { sides: Vec<Side> }
+
+priv fn Writing.take(mut w: Writing, i: u64, q: Request) -> Reply needs { host.Reach } {
+    let out = ask_document(document_call(w.sides[i], q))
+    if method_of(q) != "now" { for s in mut w.sides { s.news += 1 } }
+    out
+}
+
+/// All that is on its way from one side arrives, and so do the answers.
+priv fn Writing.arrive(mut w: Writing, i: u64) needs { Doing, host.Reach } {
+    for q in w.sides[i].waits.clone() {
+        let a = w.take(i, q)
+        w.sides[i].roam.page.reply(q.id, a)
+    }
+    w.sides[i].waits = []
+}
+
+/// An agent changes a word.
+priv fn Writing.agent(mut w: Writing, old: str, new: str) -> bool needs { host.Reach } {
+    let done = try documents.server.edit(documents.server.Edit { thing: "7", edits: [documents.server.Replace { old: old.clone(), new: new.clone() }] }, roam.Who { kind: "agent", id: "5", name: "Pi" })
+    for s in mut w.sides { s.news += 1 }
+    done.is_ok()
+}
+
+/// Everything arrives, until both fields and the plugin have one text and nothing waits.
+priv fn Writing.ends(mut w: Writing) -> str needs { Doing, host.Reach } {
+    for round in 0..60 {
+        for i in 0..2 {
+            w.sides[i].roam.page.news("data", "documents")
+            w.sides[i].turn("documents", 300)
+            w.arrive(i)
+            w.sides[i].turn("documents", 300)
+        }
+        let now = host.thing("7", documents.server.Doc {}).body.text.clone()
+        let same = true
+        for s in w.sides { if s.roam.page.has(FIELD) && s.roam.page.value(FIELD) != now || s.roam.page.has(".doc-state") { same = false } }
+        // What the second one did in a round is news for the first one in the next.
+        if same && round > 0 { return now }
+    }
+    "they never agree"
+}
+
+/// Both have the document open, with this text in it, and write.
+priv fn both_write(text: str, seed: u64) -> Writing needs { Doing, host.Reach, kit.Real } fails { std.sys.IoError, std.Malformed, kit.Broke, host.Refused } {
+    let one = side("documents", "document", "1", "Owner", false, 3 + seed)
+    let two = side("documents", "document", "2", "Kim", true, 1_000_003 + seed)
+    one.roam.load("roam/t/7")?
+    two.roam.load("roam/t/7")?
+    if !kit.work_in(kit.folder()?) { fail kit.Broke { why: "no folder" } }
+    documents.server.edit(documents.server.Edit { thing: "7", edits: [] }, person()) ?? ()
+    let d = documents.server.Doc {}
+    let _ = d.body.make([roam.together.Piece { put: text.clone() }])
+    host.save_thing("7", d)?
+    let w = Writing { sides: [one, two] }
+    let _ = w.ends()
+    for i in 0..2 {
+        w.sides[i].roam.page.press("[on-click=write]")
+        w.sides[i].turn("documents", 20)
+    }
+    let _ = w.ends()
+    w
+}
+
+/// Puts the cursor before some words and types.
+priv fn types(mut w: Writing, i: u64, before: str, words: str) needs { Doing } {
+    let now = w.sides[i].roam.page.value(FIELD)
+    let at = units(now[0..now.find(before) ?? 0])
+    w.sides[i].roam.page.put(FIELD, at, at)
+    w.sides[i].roam.page.write(words)
+    w.sides[i].turn("documents", 20)
+}
+
+const PLAN: str = "# The plan\n\n- buy oat milk\n- call Kim today\n- walk home\n"
+
+test "each sees the other's words, and their own cursor stays at its word" {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write(PLAN, 1)?
+        let (a, b) = (w.sides[0].roam.page, w.sides[1].roam.page)
+        assert a.focused(FIELD) && b.value(FIELD) == PLAN
+        // What Kim selected stays selected when something comes in over it.
+        let home = units(PLAN[0..PLAN.find("home")?])
+        b.put(FIELD, home, home + 4)
+        types(mut w, 0, "# The plan", "Top é🙂\n\n")
+        assert w.ends().starts_with("Top é🙂\n\n# The plan")
+        assert b.value(FIELD).starts_with("Top é🙂") && b.about(FIELD, ".selectionStart") == "${home + 9}" && b.about(FIELD, ".selectionEnd") == "${home + 13}"
+        // Two changes at once, on both sides of the cursor, leave it at its word.
+        let now = b.value(FIELD)
+        let kim = units(now[0..now.find("call Kim")?])
+        b.put(FIELD, kim, kim)
+        assert w.agent("# The plan", "# This is the plan") && w.agent("home", "all the way home")
+        let _ = w.ends()
+        now = b.value(FIELD)
+        assert b.about(FIELD, ".selectionStart") == "${units(now[0..now.find("call Kim")?])}" && a.value(FIELD) == now
+        // The browser's own undo gives a field its text of before, and that goes to everyone.
+        types(mut w, 0, "- buy", "wrong ")
+        assert w.ends().contains("wrong - buy")
+        a.set(FIELD, now)
+        assert w.ends() == now && b.value(FIELD) == now
+        a.close()
+        b.close()
+    }
+}
+
+test "a letter that is made of several keys isn't broken off by what comes in" {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write(PLAN, 2)?
+        let b = w.sides[1].roam.page
+        let home = units(PLAN[0..PLAN.find("home")?])
+        b.put(FIELD, home, home)
+        b.compose("に", false)
+        types(mut w, 0, "# The plan", "Meanwhile\n\n")
+        w.arrive(0)
+        b.news("data", "documents")
+        w.sides[1].turn("documents", 50)
+        w.arrive(1)
+        w.sides[1].turn("documents", 50)
+        assert !b.value(FIELD).contains("Meanwhile") && b.value(FIELD).contains("に")
+        b.compose("にほ", false)
+        b.compose("日本 ", true)
+        let now = w.ends()
+        assert now.contains("Meanwhile\n\n# The plan") && now.contains("walk 日本 home") && b.value(FIELD) == now
+        b.close()
+    }
+}
+
+test "what wasn't saved says so and outlives a reload" {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write(PLAN, 3)?
+        types(mut w, 1, "home", "unsaved ")
+        assert w.sides[1].roam.page.words(".doc-state") == "Not saved yet"
+        w.sides[1].waits = []
+        w.sides[1].roam.load_again(true)?
+        let now = w.ends()
+        assert now.split("unsaved home").len() == 2 && w.sides[1].roam.page.value(FIELD) == now && w.sides[1].roam.wrong() == ""
+    }
+}
+
+test "words that are selected get a comment, which is read, answered and closed on both pages" {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write("# The plan\n\nEverybody brings a **box**, and Kim has the keys.\n", 4)?
+        let (a, b) = (w.sides[0].roam.page, w.sides[1].roam.page)
+        for i in 0..2 { w.sides[i].roam.page.press("[on-click=read]") }
+        let _ = w.ends()
+        assert !a.has(FIELD) && a.words(".doc-text strong") == "box"
+        a.choose(".doc-text p", "Kim has the keys")
+        w.sides[0].turn("documents", 300)
+        a.press(".doc-pick button")
+        assert a.words("dialog[open] blockquote") == "“Kim has the keys”" && a.focused("dialog[open] textarea")
+        a.write("Since when?")
+        a.key("enter")
+        let _ = w.ends()
+        assert !a.has("dialog[open]") && a.words(".doc-text mark") == "Kim has the keys" && b.words(".doc-text mark") == "Kim has the keys"
+        let _ = documents.server.reply(documents.server.Reply { thing: "7", comment: 1, text: "Since Monday." }, roam.Who { kind: "agent", id: "5", name: "Pi" })?
+        let _ = w.ends()
+        assert b.words(".doc-comments .name") == "Since Monday."
+        // A press on the words opens it.
+        b.press(".doc-text mark")
+        assert b.count("dialog[open] .doc-words li") == 2
+        b.press("dialog[open] [on-click=resolve]")
+        let _ = w.ends()
+        assert !b.has("dialog[open]") && !a.has(".doc-text mark") && a.words(".doc-comments summary") == "1 resolved" && w.sides[0].roam.wrong() == "" && w.sides[1].roam.wrong() == ""
+    }
+}
+
+test "an earlier text is looked at and brought back" {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write(PLAN, 5)?
+        w.sides[0].roam.page.press("[on-click=read]")
+        documents.server.write(documents.server.Write { thing: "7", version: host.thing("7", documents.server.Doc {}).body.version, text: "All new" }, person())?
+        documents.server.write(documents.server.Write { thing: "7", version: host.thing("7", documents.server.Doc {}).body.version, text: "Newer" }, person())?
+        let _ = w.ends()
+        let a = w.sides[0].roam.page
+        a.press("[aria-label=\"Earlier texts\"]")
+        let _ = w.ends()
+        a.press("dialog[open] .list button:last-child")
+        let _ = w.ends()
+        let old = a.words("dialog[open] .doc-old")
+        assert !old.is_empty() && old != "Newer"
+        a.press("dialog[open] [on-click=restore]")
+        let _ = w.ends()
+        assert !a.has("dialog[open]") && a.words(".doc-text") == old && w.sides[1].roam.page.value(FIELD) != "Newer"
+    }
+}
+
+/// What the agent shows in a chat, just now.
+priv fn shows(thing: str, at: i64) -> agent.Event { agent.Event { kind: "entry", entry: "documents/shown", by: .Some(roam.Who { kind: "plugin", id: "documents", name: "documents" }), data: .Some(std.json.Value.parse("{\"thing\":\"$thing\",\"name\":\"Plan\"}") ?? .Null), at: .Some(at) } }
+
+test "what the agent shows opens beside the chat on a desk, once, and on a phone it is a line to press" {
+    provide { std.sys.Host, Engine } {
+        for phone in [false, true] {
+            let r = whole_roam()
+            if phone { r.on_phone() }
+            r.chat("5", "Wood")
+            r.log("5.1", [shows("8", 1_799_999_000_000)])
+            r.open("5")?
+            // One from before opens nothing.
+            assert r.page.has(".doc-link") && r.page.hash() == "5"
+            r.log("5.1", [shows("7", r.opening.now)])
+            r.rest()
+            assert r.page.hash() == (if phone { "5" } else { "5/t/7" })
+            if phone { r.press(".turn:last-child .doc-link") }
+            assert r.page.hash() == "5/t/7"
+            r.go("5")
+            r.wait(100)
+            assert r.page.hash() == "5" && r.wrong() == ""
+            r.page.close()
+        }
+    }
+}
+
+test "Home lists what plugins have, and a new document begins empty" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.answers.insert("documents/list", "[{\"id\":\"7\",\"name\":\"Plan\",\"at\":\"roam\",\"touched\":5}]")
+        r.answers.insert("canvas/list", "[{\"id\":\"8\",\"name\":\"Sketch\",\"at\":\"roam\",\"touched\":4}]")
+        r.answers.insert("widgets/list", "[{\"id\":\"9\",\"name\":\"Clock\",\"at\":\"roam\",\"touched\":3}]")
+        r.answers.insert("things@1/get \"roam/7\"", "{\"thing\":{\"id\":\"7\",\"kind\":\"documents/document\",\"name\":\"Plan\",\"at\":\"roam\",\"role\":\"admin\"},\"from\":\"roam\",\"takes\":true}")
+        r.answers.insert("documents/now", "{\"thing\":\"7\",\"body\":{\"version\":1}}")
+        r.open("")?
+        assert r.page.words(".going .name") == "Plan,Sketch,Clock"
+        r.press(".going li a")
+        r.wait(50)
+        assert r.page.words(".thing h1") == "Plan" && r.page.words(".doc .note") == "Nothing is written yet." && r.page.words(".doc-bar button") == "Write" && r.wrong() == ""
+        r.page.close()
+    }
+}
+
+/// One step of the game: someone types at the start of a word, an agent changes one, something arrives, is lost or comes twice, the plugin is down, or a page is loaded anew.
+priv fn Writing.step(mut w: Writing, mut t: std.Tape, n: u64, mut marks: Vec<str>) needs { Doing, host.Reach, kit.Real } fails { std.sys.IoError, std.Malformed } {
+    let i = t.pick(2)
+    let what = t.pick(16)
+    if what < 7 && w.sides[i].roam.page.has(FIELD) {
+        let now = w.sides[i].roam.page.value(FIELD)
+        let starts: Vec<u64> = [0]
+        for at in 1..now.len() + 1 { if now.is_char_boundary(at) && (now[at - 1..at] == " " || now[at - 1..at] == "\n") { starts.push(at) } }
+        let at = units(now[0..starts[t.pick(starts.len())]])
+        w.sides[i].roam.page.put(FIELD, at, at)
+        w.sides[i].roam.page.write("m$n. ")
+        marks.push("m$n.")
+    } else if what == 7 { if w.agent("home", "home g$n.") { marks.push("g$n.") } } else if what < 12 && !w.sides[i].waits.is_empty() {
+        let q = w.sides[i].waits.remove(t.pick(w.sides[i].waits.len())) ?? return
+        let fate = t.pick(8)
+        if fate == 1 { let _ = w.take(i, q) }
+        let a = if fate == 0 { Reply { status: 503, body: "it is down" } } else { w.take(i, q) }
+        w.sides[i].roam.page.reply(q.id, if fate == 2 { Reply { status: 0 } } else { a })
+    } else if what < 14 && w.sides[i].news > 0 {
+        w.sides[i].news = 0
+        w.sides[i].roam.page.news("data", "documents")
+    } else if what == 14 {
+        for k in 0..2 {
+            for q in w.sides[k].waits.clone() {
+                if t.pick(3) == 0 { let _ = w.take(k, q) }
+                w.sides[k].roam.page.reply(q.id, Reply { status: 503, body: "it is down" })
+            }
+            w.sides[k].waits = []
+        }
+    } else if what == 15 {
+        for q in w.sides[i].waits.clone() { if t.pick(2) == 0 { let _ = w.take(i, q) } }
+        w.sides[i].waits = []
+        w.sides[i].roam.load_again(true)?
+    }
+    w.sides[i].turn("documents", if t.pick(4) == 0 { 900 } else { 30 })
+}
+
+/// `blood test -k "one document" --seeds 0:200` plays more games.
+test "two people and an agent in one document: every word is there once" (seed: u64) {
+    provide { kit.Real, host.Posix, Engine } {
+        let w = both_write(PLAN, 10 + seed)?
+        let t = std.tape.fresh(seed)
+        let marks: Vec<str> = []
+        for n in 0..70 { w.step(mut t, n, mut marks)? }
+        let now = w.ends()
+        let words = std.text.split_whitespace(now)
+        let wrong: Vec<str> = []
+        for m in marks {
+            let n: u64 = 0
+            for x in words { if x == m { n += 1 } }
+            if n != 1 { wrong.push("$m $n times") }
+        }
+        assert std.text.join(wrong, ", ") == "" && marks.len() > 10 && w.sides[0].roam.wrong() == "" && w.sides[1].roam.wrong() == ""
+    }
+}

@@ -1,0 +1,218 @@
+/// The box to write in, as on a phone.
+namespace pretend
+
+test "a phone's box is a pill until it is pressed, and Back, the keyboard and a press beside it put it away" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.chat("5", "Wood")
+        r.open("5")?
+        let p = r.page
+        assert p.has(RESTS) && !p.focused("textarea")
+        r.press(".write")
+        assert p.has(WHOLE) && p.focused("#message")
+        // A keyboard that makes the page shorter, and is put down.
+        p.size(390, 500, false)
+        assert p.about("html", "data-keyboard") == "beside"
+        p.size(390, 844, false)
+        r.rest()
+        assert p.about("html", "data-keyboard") == "" && p.has(RESTS) && p.focused("body")
+        // One that lies over the page, as on an iPhone.
+        r.press(".write")
+        p.covered(500)
+        r.wait(300)
+        assert p.about("html", "data-keyboard") == "over" && p.has(WHOLE) && p.focused("#message")
+        p.covered(0)
+        r.rest()
+        assert p.has(RESTS)
+        r.press(".write")
+        assert p.standing().over == 1
+        r.back()
+        assert p.has(RESTS) && p.hash() == "5" && p.standing().over == 0
+        // With words in it, it stays as it is.
+        r.press(".write")
+        r.write("hello")
+        p.blur()
+        r.wait(300)
+        assert p.has(WHOLE) && !p.has(".send:disabled")
+        r.press(".send")
+        assert std.text.join(r.errors, "; ") == ""
+        assert p.has(RESTS) && r.sent("/api/sessions/5.1/say").contains("\"text\":\"hello\"") && std.text.join(r.errors, "; ") == ""
+        p.close()
+    }
+}
+
+test "a question is a card with the recommended answer first, and one quiet line once it is answered" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.log("5.1", [asks("Which?"), calls("t1", "chat__ask", "{}", 2), waits("t1", roam.Question { question: "Which wood?", decline: true, answers: [roam.Reply { label: "Oak", why: "It lasts" }, roam.Reply { label: "Pine" }] })])
+        r.open("5")?
+        let p = r.page
+        assert p.words(".ask strong") == "Which wood?" && p.words(".answers button") == "Oak,Pine,Decline" && p.words(".answers .primary") == "Oak"
+        r.press(".answers .primary")
+        assert r.sent("/api/sessions/5.1/answer") == "{\"call\":\"t1\",\"value\":\"Oak\"}"
+        // The line is there with the answer itself, before the tool is done.
+        r.log("5.1", [signals("t1", "\"Oak\"")])
+        assert p.words(".quiet-line .how") == "Oak" && !p.has(".ask")
+        r.log("5.1", [gives("t1", "Oak", false), answers("Oak it is", 6), ends()])
+        assert std.text.join(r.errors, "; ") == ""
+        assert p.words(".quiet-line .how") == "Oak" && p.words(".final p") == "Oak it is" && !p.has(".stop")
+        p.close()
+    }
+}
+
+test "the first message in no chat makes one and goes to it" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.chat("5", "Wood")
+        r.answers.insert("/api/sessions", "{\"id\":\"6\"}")
+        r.open("-/new")?
+        let p = r.page
+        assert p.has(WHOLE) && !p.has(".write")
+        p.focus("#message")
+        r.write("Say hi")
+        r.press(".send")
+        let sent = r.sent("/api/sessions")
+        assert sent.contains("\"text\":\"Say hi\"") && sent.contains("\"at\":\"roam\"") && p.hash() == "6"
+        // Its chat is there with the next list.
+        r.chat("6", "Say hi")
+        r.log("6.1", [asks("Say hi")])
+        r.tell("sessions", "6")
+        assert p.words(".user .words") == "Say hi" && p.has(RESTS) && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "files and names go with a message" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.answers.insert("/api/uploads/wood%20list.txt", "{\"file\":\"ab-wood list.txt\",\"picture\":false}")
+        r.answers.insert("/api/uploads/image.png", "{\"file\":\"cd-image.png\",\"picture\":true}")
+        r.answers.insert("mentions/search", "{\"text\":\"wood\",\"rows\":[{\"kind\":\"files/file\",\"label\":\"wood list.txt\",\"of\":{\"path\":\"/work/wood list.txt\"},\"score\":90}]}")
+        r.open("5")?
+        let p = r.page
+        p.files(".composer input[type=file]", [File { name: "wood list.txt", text: "oak\n" }], false)
+        r.rest()
+        assert p.words(".attached .file") == "wood list.txt4 B"
+        // What is dropped on the chat goes in its box.
+        p.files(".log", [File { name: "image.png", text: "x" }], true)
+        r.rest()
+        assert p.about(".attached img", "src") == "/api/uploads/cd-image.png"
+        p.focus("#message")
+        r.write("Read @wood")
+        assert p.words(".menu .name") == "wood list.txt" && p.count(".menu [aria-selected]") == 1
+        r.key("enter")
+        assert p.value("#message") == "Read @wood list.txt " && p.focused("#message")
+        r.key("enter")
+        let sent = r.sent("/api/sessions/5.1/say")
+        assert sent.contains("\"files\":[\"ab-wood list.txt\",\"cd-image.png\"]") && sent.contains("\"label\":\"wood list.txt\"") && p.value("#message") == ""
+        // And the chat shows them.
+        r.log("5.1", [agent.Event { files: ["ab-wood list.txt", "cd-image.png"], mentions: [roam.Mention { kind: "files/file", label: "wood list.txt", of: std.json.Value.parse("{\"path\":\"/work/wood list.txt\"}")? }], ..asks("Read @wood list.txt") }])
+        assert p.about(".theirs img", "src") == "/api/sessions/5/files/cd-image.png" && p.words(".sent-files .name") == "wood list.txt" && p.words(".mentioned") == "@wood list.txt" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a file that is still on its way holds the message, and one that fails says why" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.answers.insert("/api/uploads/a.txt", "!the disk is full")
+        r.open("5")?
+        let p = r.page
+        p.files(".composer input[type=file]", [File { name: "a.txt", text: "x" }], false)
+        r.rest()
+        assert p.words(".failed-one .bad") == "the disk is full"
+        r.press(".send")
+        assert !r.was_asked("/api/sessions/5.1/say") && p.words(".composer-problem,.error").contains("a file is missing")
+        r.press(".failed-one .drop")
+        assert !p.has(".attached") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "what is sent while the agent works waits below, comes back to be changed, and a stop gives it back" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.log("5.1", [asks("Work"), calls("t", "bash", "{\"command\":\"sleep 60\"}", 2)])
+        r.open("5")?
+        let p = r.page
+        r.log("5.1", [agent.Event { kind: "output", call_id: "t", text: "first words" }])
+        r.press(".quiet-line.wide")
+        assert p.words(".step pre:last-of-type") == "first words"
+        p.focus("#message")
+        r.write("soon")
+        r.key("enter")
+        assert r.sent("/api/sessions/5.1/say").contains("\"later\":false")
+        r.write("after")
+        r.key("alt+enter")
+        assert r.sent("/api/sessions/5.1/say").contains("\"later\":true")
+        r.log("5.1", [asks("soon"), agent.Event { kind: "queued", ..asks("after") }])
+        assert p.words(".queued > span") == "At the next step,Once the work is done"
+        // Edit takes the last one back into the box.
+        r.press(".turn:last-child .queued button")
+        assert r.sent("/api/sessions/5.1/take") == "{\"message\":\"5\"}" && p.value("#message") == "after"
+        r.log("5.1", [agent.Event { kind: "taken", seen: 5 }])
+        assert p.count(".queued") == 1
+        r.press(".stop")
+        assert r.was_asked("/api/sessions/5.1/stop")
+        r.log("5.1", [agent.Event { kind: "stopped", by: .Some(person()), at: .Some(1_799_999_009_000) }])
+        assert p.value("#message") == "soon\n\nafter" && !p.has(".queued") && !p.has(".stop") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "holding Send is for after the work, and a short press is not" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.log("5.1", [asks("Work")])
+        r.open("5")?
+        let p = r.page
+        p.focus("#message")
+        r.write("later")
+        p.event(".send", "pointerdown", "{\"button\":0}")
+        r.wait(500)
+        assert r.sent("/api/sessions/5.1/say").contains("\"later\":true")
+        p.event(".send", "pointerup", "{}")
+        r.wait(100)
+        p.focus("#message")
+        r.write("now")
+        r.press(".send")
+        assert r.sent("/api/sessions/5.1/say").contains("\"text\":\"now\"") && r.sent("/api/sessions/5.1/say").contains("\"later\":false") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a message is sent again with the same key while nobody knows whether it arrived, and what was written outlives a reload" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.open("5")?
+        let p = r.page
+        p.focus("#message")
+        r.write("half a tho")
+        r.reload()?
+        p = r.page
+        assert p.value("#message") == "half a tho"
+        r.away = true
+        p.focus("#message")
+        r.write("ught")
+        r.key("enter")
+        r.wait(600)
+        assert p.value("#message") == ""
+        r.away = false
+        r.wait(1500)
+        assert r.sent("/api/sessions/5.1/say").contains("\"text\":\"half a thought\"") && !p.has(".error")
+        // One that is refused comes back into the box, with why.
+        r.answers.insert("/api/sessions/5.1/say", "!the chat is full")
+        r.write("more")
+        r.key("enter")
+        assert p.value("#message") == "more" && p.words(".error.reading") == "Not sent: the chat is full"
+        p.close()
+    }
+}

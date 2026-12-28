@@ -1,0 +1,213 @@
+/// What works next to a chat: its subagents, projects, the command menu and keys.
+namespace pretend
+
+priv fn helper(n: str, name: str, state: str, touched: i64) -> roam.Conversation { roam.Conversation { id: "5.$n", title: name.clone(), name: name.clone(), parent: "5.1", state: state.clone(), touched, since: 1_799_999_990_000 } }
+
+const BESIDE: str = ".half.side .pane.chat"
+const MAIN: str = ".half:not(.side)"
+
+priv fn with_helpers(phone: bool) -> Roam {
+    let r = whole_roam()
+    if phone { r.on_phone() }
+    r.chat("5", "Wood")
+    r.sessions[0].others = [helper("2", "scout", "working", 1), helper("3", "poet", "", 5)]
+    r.logs.insert("5.2", "{\"kind\":\"start\",\"version\":1}\n${std.json.encode(asks("Look around"))}\n")
+    r.logs.insert("5.3", "{\"kind\":\"start\",\"version\":1}\n")
+    r
+}
+
+test "a subagent opens next to the chat with a box of its own, and what is done there is done to that one" {
+    provide { std.sys.Host, Engine } {
+        let r = with_helpers(false)
+        r.open("5")?
+        let p = r.page
+        assert p.words(".agents-chip") == "Subagents · 1 running"
+        r.press(".agents-chip")
+        r.wait(1100)
+        assert p.words(".agent-row .name") == "scout,poet" && p.words(".agent-row .time").starts_with("1")
+        r.press(".agent-row a")
+        r.wait(50)
+        assert p.hash() == "5/-/subagents/2" && !p.has("dialog[open]") && p.words(".tabs .agent-tab") == "scout" && p.about("$BESIDE textarea", "placeholder") == "Message scout…"
+        r.press("$BESIDE .stop")
+        assert r.was_asked("/api/sessions/5.2/stop") && !r.was_asked("/api/sessions/5.1/stop")
+        r.log("5.2", [agent.Event { kind: "stopped" }])
+        assert !p.has("$BESIDE .stop")
+        p.focus("$BESIDE #message")
+        r.write("and you")
+        r.press("$BESIDE .send")
+        assert r.sent("/api/sessions/5.2/say").contains("and you") && !r.was_asked("/api/sessions/5.1/say")
+        r.log("5.2", [asks("and you"), answers("Done: and you", 4), ends()])
+        assert p.words("$BESIDE .final p") == "Done: and you" && !p.words(MAIN).contains("and you")
+        // A quote goes to the box beside it, and not to the other one.
+        r.press("$BESIDE [aria-label=Quote]")
+        assert p.value("$BESIDE #message") == "> Done: and you\n\n" && p.value("$MAIN #message") == "" && p.focused(".side #message") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a subagent that was put away is under Archived, and its box says what a message does" {
+    provide { std.sys.Host, Engine } {
+        let r = with_helpers(false)
+        r.open("5/-/subagents/2")?
+        let p = r.page
+        r.press(".agents-chip")
+        r.press("[aria-label=\"Archive scout\"]")
+        assert r.sent("subagents/archive") == "{\"conversations\":[\"5.2\"],\"archived\":true}"
+        r.sessions[0].others[0].archived = 9
+        r.tell("sessions", "5")
+        assert p.words(".agent-row .name") == "poet" && p.about("$BESIDE #message", "placeholder") == "Sending restores this subagent"
+        r.press(".agents-away")
+        assert p.words(".agent-row .name") == "poet,scout"
+        // The list stays when all are away, and the line goes once it is closed.
+        r.sessions[0].others[1].archived = 9
+        r.tell("sessions", "5")
+        assert p.count(".agents-rows [on-click=restore]") == 2
+        r.key("escape")
+        r.wait(50)
+        assert !p.has(".agents")
+        r.sessions[0].others[0].archived = 0
+        r.sessions[0].others[0].state = ""
+        r.tell("sessions", "5")
+        assert p.words(".agents-chip") == "scout" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "on a phone Back puts the pane's box down first, and closes the list of subagents" {
+    provide { std.sys.Host, Engine } {
+        let r = with_helpers(true)
+        r.open("5")?
+        let p = r.page
+        r.press(".agents-chip")
+        assert p.has("dialog[open].agents-list")
+        r.back()
+        assert !p.has("dialog[open]") && p.hash() == "5"
+        r.press(".agents-chip")
+        r.press(".agent-row > a")
+        r.wait(50)
+        assert p.hash() == "5/-/subagents/2" && !p.has("dialog[open]") && p.has("$BESIDE .composer.rests")
+        r.press(".side .write")
+        assert p.focused(".side #message") && p.has("$BESIDE .composer:not(.rests)")
+        r.back()
+        assert p.has("$BESIDE .composer.rests") && p.hash() == "5/-/subagents/2"
+        // From there it is the chat again, and not the sheet.
+        r.back()
+        assert p.hash() == "5" && !p.has("dialog[open]") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a project stands under the one it is in, and is made, renamed and put away from the settings" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.me.projects = [roam.Project { id: "8", name: "Shop", role: "admin" }]
+        let shop = "{\"id\":\"8\",\"kind\":\"chats/project\",\"name\":\"Shop\",\"at\":\"roam\",\"role\":\"admin\"}"
+        r.answers.insert("things@1/place \"8\"", "{\"here\":$shop,\"around\":[],\"things\":[],\"away\":[],\"makes\":[{\"kind\":\"chats/project\",\"title\":\"Project\",\"place\":true},{\"kind\":\"documents/document\",\"title\":\"Document\"}]}")
+        r.answers.insert("things/make", "\"9\"")
+        r.open("8")?
+        let p = r.page
+        r.press(".bar a[href$=\"/-/place\"]")
+        assert p.words(".holds h1") == "Shop"
+        r.press(".holds .row button")
+        r.press("dialog[open] [data-value=\"chats/project\"]")
+        p.set("dialog[open] input", "Till")
+        r.press("dialog[open] .primary")
+        assert r.sent("things/make") == "{\"kind\":\"chats/project\",\"name\":\"Till\",\"at\":\"8\"}"
+        r.me.projects.push(roam.Project { id: "9", name: "Till", at: "8", role: "admin" })
+        r.tell("people", "")
+        assert p.hash() == "9" && p.words(".entry.project .name") == "Shop,Till" && p.about(".entry.project:nth-of-type(2)", "style").contains("16px")
+        // Its menu, and where it goes when it is put away.
+        r.answers.insert("things@1/get \"9\"", "{\"thing\":{\"id\":\"9\",\"kind\":\"chats/project\",\"name\":\"Till\",\"at\":\"8\",\"role\":\"admin\"},\"takes\":true}")
+        for act in [("rename", "things/rename"), ("move", "things/move"), ("archive", "things/archive")] {
+            r.press(".entry.project[data-value=\"9\"] button[aria-haspopup]")
+            r.press("dialog[open] [key=${act.0}]")
+            if act.0 == "rename" {
+                p.set("dialog[open] input", "Counter")
+                r.press("dialog[open] .primary")
+            }
+            if act.0 == "move" { r.press("dialog[open] [data-value=roam]") }
+            r.wait(50)
+            assert r.sent(act.1).contains("\"thing\":\"9\"") && !p.has("dialog[open]")
+        }
+        assert r.sent("things/rename").contains("Counter") && r.sent("things/move").contains("\"to\":\"roam\"") && p.hash() == "8/-/place" && p.words(".done") == "ArchivedUndo" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "what was put away in a project is brought back from its settings, also on a phone" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.me.projects = [roam.Project { id: "8", name: "Shop", role: "admin" }]
+        let till = "{\"id\":\"9\",\"kind\":\"chats/project\",\"name\":\"Till\",\"at\":\"8\",\"role\":\"admin\",\"archived\":5}"
+        r.answers.insert("things@1/place \"8\"", "{\"here\":{\"id\":\"8\",\"kind\":\"chats/project\",\"name\":\"Shop\",\"at\":\"roam\",\"role\":\"admin\"},\"around\":[],\"things\":[],\"away\":[$till],\"makes\":[]}")
+        r.answers.insert("things@1/get \"8/9\"", "{\"thing\":$till,\"from\":\"8\",\"takes\":true}")
+        r.open("8/-/place")?
+        assert r.page.words(".holds h3").contains("In the archive")
+        r.press(".holds .entry button")
+        r.press("dialog[open] [key=restore]")
+        r.wait(50)
+        assert r.sent("things/restore") == "{\"thing\":\"9\"}" && !r.page.has("dialog[open]") && r.wrong() == ""
+        r.page.close()
+    }
+}
+
+const MENU: str = "dialog.command-menu[open]"
+
+test "the command menu finds what the page can do and where it can go, by keys alone" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.open("5")?
+        let p = r.page
+        r.key("mod+k")
+        assert p.focused("#command-find") && p.texts("$MENU [picks] .name")[0] == "New chat" && r.sent("commands/known").contains("\"id\":\"chats/new\"")
+        r.write("open fi")
+        assert p.words("$MENU [picks] [aria-selected] .name") == "Open files"
+        r.key("enter")
+        r.wait(50)
+        assert p.hash() == "5/-/files" && !p.has(MENU)
+        r.key("mod+k")
+        assert p.has(MENU)
+        r.key("mod+k")
+        r.wait(50)
+        assert !p.has(MENU)
+        r.key("mod+k")
+        r.write("keyboard")
+        r.key("enter")
+        r.wait(50)
+        assert p.hash() == "-/shortcuts" && !p.has(MENU) && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a person's own key of two steps is written down as it is pressed, and works" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.answers.insert("commands/keys", "{\"all\":{},\"own\":{}}")
+        r.open("-/shortcuts")?
+        let p = r.page
+        r.press("[on-click=add][data-value=\"chats/new\"]")
+        assert p.focused("[on-chord]")
+        r.key("mod+m n")
+        assert p.value("[on-chord]") == "mod+m n"
+        r.key("enter")
+        assert r.sent("commands/set") == "{\"command\":\"chats/new\",\"add\":[\"mod+m n\"],\"remove\":[]}"
+        r.answers.insert("commands/keys", "{\"all\":{},\"own\":{\"chats/new\":{\"add\":[\"mod+m n\"],\"remove\":[]}}}")
+        r.tell("data", "commands")
+        assert p.count("li[key=\"chats/new\"] .key-of") == 1 && !p.has("[on-chord]")
+        r.key("mod+m")
+        assert p.hash() == "-/shortcuts"
+        r.key("n")
+        r.wait(50)
+        assert p.hash() == "-/new"
+        // Escape after the first step takes it back.
+        r.go("-/shortcuts")
+        r.key("mod+m escape n")
+        assert p.hash() == "-/shortcuts"
+        r.press("[on-click=reset]")
+        assert r.sent("commands/set") == "{\"command\":\"chats/new\",\"add\":[],\"remove\":[]}" && r.wrong() == ""
+        p.close()
+    }
+}

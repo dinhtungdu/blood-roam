@@ -139,16 +139,19 @@ fn text_part(a: roam.Asked) -> roam.Answer {
     roam.Answer { html: drawn(s, d, t, may, to_agent, me, visit) }
 }
 
+/// What a change is called when its answer comes. Another one can be on its way by then, when the first answer was lost and the page asked again.
+fn kept(sent: roam.together.Sent) -> str { "kept ${sent.page} ${sent.number}" }
+
 /// Sends what waits, when nothing is on its way.
 fn sends(mut s: State, thing: str) -> Vec<roam.Call> {
     let sent = s.mine.next(s.visit) ?? return []
-    [roam.Call { to: "documents/put", args: roam.json(Put { thing: thing.clone(), sent }), then: "kept", again: true }]
+    [roam.Call { to: "documents/put", then: kept(sent), args: roam.json(Put { thing: thing.clone(), sent }), again: true }]
 }
 
 /// Sends what is on its way once more. It counts once.
 fn sends_again(mut s: State, thing: str) -> Vec<roam.Call> {
     let sent = s.mine.again() ?? return sends(mut s, thing)
-    [roam.Call { to: "documents/put", args: roam.json(Put { thing: thing.clone(), sent }), then: "kept", again: true }]
+    [roam.Call { to: "documents/put", then: kept(sent), args: roam.json(Put { thing: thing.clone(), sent }), again: true }]
 }
 
 fn happened(h: roam.Happened, mut s: State, d: Now, thing: str, visit: str) -> Vec<roam.Call> {
@@ -169,20 +172,6 @@ fn happened(h: roam.Happened, mut s: State, d: Now, thing: str, visit: str) -> V
         "here" | "again" => {
             s.visit = visit.clone()
             return sends_again(mut s, thing)
-        }
-        "kept" => {
-            if !h.ok {
-                s.problem = h.value.clone()
-                return []
-            }
-            let took = roam.from<Took>(h.answer) ?? return []
-            s.mine.learn(took.body)
-            // Seen already, by the data of the page.
-            if s.mine.sent.clone() is .Some(one) { if took.body.has(one.page, one.number) { s.mine.sent = .None } }
-            s.problem = took.refused.clone()
-            // It wasn't taken, so it goes again as a new one, on today's text.
-            s.mine.refused()
-            return if s.problem.is_empty() { sends(mut s, thing) } else { [] }
         }
         "chosen" => if s.sheet.is_empty() {
             s.pick = .None
@@ -220,10 +209,29 @@ fn happened(h: roam.Happened, mut s: State, d: Now, thing: str, visit: str) -> V
         } else { s.says = h.value.clone() }
         "did" => s.says = if h.ok { "" } else { h.value.clone() }
         "send" => return [call("send", roam.json(Which { thing: thing.clone() }), "")]
-        _ => ()
+        _ => if h.name.starts_with("kept ") { return answered(h, mut s, thing) }
     }
     let _ = d
     []
+}
+
+/// What came of a change that was sent. The answer to an older one only tells what the text is now: that the one on its way isn't in it says nothing yet.
+fn answered(h: roam.Happened, mut s: State, thing: str) -> Vec<roam.Call> {
+    let mine = false
+    if s.mine.again() is .Some(sent) { mine = h.name == kept(sent) }
+    if !h.ok {
+        if mine { s.problem = h.value.clone() }
+        return []
+    }
+    let took = roam.from<Took>(h.answer) ?? return []
+    s.mine.learn(took.body)
+    if !mine { return sends(mut s, thing) }
+    // Seen already, by the data of the page.
+    if s.mine.sent.clone() is .Some(one) { if took.body.has(one.page, one.number) { s.mine.sent = .None } }
+    s.problem = took.refused.clone()
+    // It wasn't taken, so it goes again as a new one, on today's text.
+    s.mine.refused()
+    if s.problem.is_empty() { sends(mut s, thing) } else { [] }
 }
 
 fn number(text: Option<str>) -> u64 { std.num.parse_u64(text ?? "") ?? 0 }
@@ -562,4 +570,20 @@ test "words with a comment are marked, and never inside a tag" {
     // The mark falls in the address.
     let at = text.find("y/a") ?? 0
     assert !blocks(text, [(at, at + 3, 5)]).contains("<mark") && !blocks(text, [(at, at + 3, 5)]).contains(BEGINS)
+}
+
+test "a late answer to an older change says nothing of the one on its way" {
+    let s = State { visit: "a", mine: roam.together.Mine { version: 7, text: "one", number: 6, sent: .Some(roam.together.Taken { page: "a", number: 6, change: [roam.together.Piece { put: "new " }] }) } }
+    let d = Now { thing: "7", body: roam.together.Text { version: 7 } }
+    // The plugin has everything up to the fifth change.
+    let body = roam.together.Text { text: "one", version: 7, pages: [roam.together.Last { page: "a", number: 5 }] }
+    let late = roam.Happened { name: "kept a 2", answer: roam.json(Took { body: body.clone() }) }
+    assert happened(late, mut s, d, "7", "a").is_empty() && s.mine.sent.is_some() && s.mine.number == 6
+    // Nor does it when it failed.
+    let lost = roam.Happened { name: "kept a 2", ok: false, value: "it is down" }
+    assert happened(lost, mut s, d, "7", "a").is_empty() && s.problem.is_empty()
+    // Its own answer does, and a change from too long ago goes again as a new one.
+    let own = roam.Happened { name: "kept a 6", answer: roam.json(Took { body }) }
+    let calls = happened(own, mut s, d, "7", "a")
+    assert calls.len() == 1 && calls[0].then == "kept a 7" && s.mine.number == 7
 }

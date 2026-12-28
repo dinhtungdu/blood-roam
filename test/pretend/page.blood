@@ -1,0 +1,168 @@
+/// A page that runs in the test's own process, and what a person does on it. Each function is one line to `dom.blood`.
+namespace pretend
+
+/// What `engine.c` has.
+pub extern service Engine {
+    fn open(dom: [u8], core: [u8], draw: fn([u8], [u8], mut [u8]) -> u64) -> u64 = "pt_open"
+    fn hear(page: u64, line: [u8]) -> u64 = "pt_hear"
+    fn said(page: u64, mut out: [u8]) -> u64 = "pt_said"
+    fn close(page: u64) = "pt_close"
+}
+
+/// What everything here needs. A test has the second one by itself.
+pub bundle Doing = { Engine, std.test.Asserts }
+
+/// The number of a page in `engine.c`. It lives until `close`.
+@derive(Copy)
+pub struct Page { at: u64, frame: bool = false }
+
+/// How a page is opened. `frame` is what a frame loads at first, and `local` and `session` are what this browser kept.
+@derive(std.Json)
+pub struct Opening {
+    pub width: u64 = 1280
+    pub height: u64 = 800
+    /// Whether it is used with a finger.
+    pub coarse: bool = false
+    pub dark: bool = false
+    pub path: str = "/"
+    pub hash: str = ""
+    pub html: str = ""
+    pub app: str = ""
+    pub frame: str = ""
+    pub local: std.Map<str, str> = std.Map.new()
+    pub session: std.Map<str, str> = std.Map.new()
+    pub now: i64 = 1_800_000_000_000
+    pub seed: u64 = 1
+    pub mac: bool = true
+}
+
+/// What the page asks for. `at` is the place that it asks from.
+@derive(std.Json)
+pub struct Request { pub id: u64, pub method: str, pub path: str, pub at: str = "", pub body: str = "" }
+
+/// With the status 0 the line broke.
+pub struct Reply { pub status: u32 = 200, pub body: str = "null" }
+
+@derive(std.Json)
+pub struct Turned { pub requests: Vec<Request>, pub errors: Vec<str>, pub reload: bool, pub now: i64 }
+
+@derive(std.Json)
+pub struct Saved { pub name: str, pub of: str }
+
+/// Where the page is. `over` is how many layers of it Back closes first, and `steps` how far it is in this tab's history.
+@derive(std.Json)
+pub struct Standing { pub hash: str, pub over: u64, pub steps: u64, pub title: str, pub copied: str, pub saved: Vec<Saved>, pub opened: Vec<str> }
+
+@derive(std.Json)
+pub struct Kept { pub local: std.Map<str, str>, pub session: std.Map<str, str> }
+
+@derive(std.Json)
+pub struct File { pub name: str, pub text: str }
+
+/// The same page, but what is done and asked is in its frame.
+pub fn Page.inside(p: Page) -> Page { Page { at: p.at, frame: true } }
+
+/// One thing that is done or asked, as a line. What isn't needed is left out.
+@derive(std.Json)
+struct Line {
+    @std.Json(rename: "do") does: str
+    @std.Json(omit_empty: true) what: str = ""
+    @std.Json(omit_empty: true) name: str = ""
+    text: str = ""
+    @std.Json(omit_empty: true) event: str = ""
+    @std.Json(omit_empty: true) data: str = ""
+    @std.Json(omit_empty: true) to: str = ""
+    ms: i64 = 0
+    id: u64 = 0
+    status: u32 = 0
+    body: str = ""
+    by: i64 = 0
+    from: i64 = -1
+    until: i64 = 0
+    done: bool = false
+    drop: bool = false
+    right: bool = false
+    dark: bool = false
+    width: u64 = 0
+    height: u64 = 0
+    @std.Json(omit_empty: true) files: Vec<File> = []
+    @std.Json(omit_empty: true) more: Option<std.json.Value> = Option.None
+    @std.Json(rename: "type", omit_empty: true) kind: str = ""
+}
+
+/// Says a line to the page. What goes wrong there ends the test, with what it was.
+priv fn say(p: Page, line: str) -> str needs { Doing } {
+    let line = if p.frame { "{\"in\":\"iframe\",${line[1..line.len()]}" } else { line.clone() }
+    let size = Engine.hear(p.at, std.bytes.of_str(line))
+    let out: Vec<u8> = Vec.filled(size, 0)
+    let _ = Engine.said(p.at, mut out)
+    let text = std.text.from_utf8_lossy(out)
+    if text.starts_with("!") { std.test.fail_msg("the page: ${text[1..text.len()]}\n  after: ${line[0..line.floor_char_boundary(std.num.min(line.len(), 300))]}") }
+    text
+}
+
+priv fn done(p: Page, l: Line) needs { Doing } { let _ = say(p, std.json.encode(l)) }
+
+pub fn Page.close(p: Page) needs { Doing } { Engine.close(p.at) }
+
+/// Lets time go by. Answers what the page asked for in it, and what went wrong.
+pub fn Page.turn(p: Page, ms: i64) -> Turned needs { Doing } { std.json.decode<Turned>(say(p, std.json.encode(Line { does: "turn", ms }))) ?? Turned { requests: [], errors: ["the turn can't be read"], reload: false, now: 0 } }
+pub fn Page.reply(p: Page, id: u64, r: Reply) needs { Doing } { done(p, Line { does: "reply", id, status: r.status, body: r.body.clone() }) }
+/// Something in the stream of changes.
+pub fn Page.news(p: Page, event: str, data: str) needs { Doing } { done(p, Line { does: "news", event: event.clone(), data: data.clone() }) }
+
+// ---- What a person does
+
+/// Presses the first one in sight, with a mouse or a finger. It fails when there is none.
+pub fn Page.press(p: Page, what: str) needs { Doing } { done(p, Line { does: "press", what: what.clone() }) }
+pub fn Page.press_right(p: Page, what: str) needs { Doing } { done(p, Line { does: "press", what: what.clone(), right: true }) }
+/// Types where the cursor is.
+pub fn Page.write(p: Page, text: str) needs { Doing } { done(p, Line { does: "write", text: text.clone() }) }
+/// Keys as in "mod+shift+e", with a space between two.
+pub fn Page.key(p: Page, keys: str) needs { Doing } { done(p, Line { does: "key", text: keys.clone() }) }
+/// Puts the cursor in a field.
+pub fn Page.focus(p: Page, what: str) needs { Doing } { done(p, Line { does: "focus", what: what.clone() }) }
+/// Selects what is between two places in a field, or puts the cursor there. A place counts as the browser does: letters outside the first plane are two.
+pub fn Page.put(p: Page, what: str, from: u64, until: u64) needs { Doing } { done(p, Line { does: "focus", what: what.clone(), from: from.to_i64(), until: until.to_i64() }) }
+pub fn Page.blur(p: Page) needs { Doing } { done(p, Line { does: "blur" }) }
+/// Gives a field another value, as a choice in a list or a whole text at once.
+pub fn Page.set(p: Page, what: str, text: str) needs { Doing } { done(p, Line { does: "set", what: what.clone(), text: text.clone() }) }
+/// A letter that is made of several keys, as far as it is, and its end.
+pub fn Page.compose(p: Page, text: str, ends: bool) needs { Doing } { done(p, Line { does: "compose", text: text.clone(), done: ends }) }
+/// Selects words.
+pub fn Page.choose(p: Page, what: str, text: str) needs { Doing } { done(p, Line { does: "choose", what: what.clone(), text: text.clone() }) }
+/// Files that are chosen in a field, or dropped on something.
+pub fn Page.files(p: Page, what: str, files: [File], drop: bool) needs { Doing } { done(p, Line { does: "files", what: what.clone(), files: files.to_vec(), drop }) }
+pub fn Page.scroll(p: Page, what: str, by: i64) needs { Doing } { done(p, Line { does: "scroll", what: what.clone(), by }) }
+/// Any event, with what is in it as JSON.
+pub fn Page.event(p: Page, what: str, kind: str, more: str) needs { Doing } { done(p, Line { does: "event", what: what.clone(), kind: kind.clone(), more: (try std.json.Value.parse(more)).ok() }) }
+pub fn Page.go(p: Page, to: str) needs { Doing } { done(p, Line { does: "go", to: to.clone() }) }
+pub fn Page.back(p: Page) needs { Doing } { done(p, Line { does: "back" }) }
+pub fn Page.size(p: Page, width: u64, height: u64, dark: bool) needs { Doing } { done(p, Line { does: "size", width, height, dark }) }
+/// How much of the page is seen while a keyboard lies over it, as on an iPhone. 0 for all of it.
+pub fn Page.covered(p: Page, height: u64) needs { Doing } { done(p, Line { does: "covered", height }) }
+/// The tab is closed or loaded anew. Answers what the browser keeps.
+pub fn Page.leave(p: Page) -> Kept needs { Doing } { std.json.decode<Kept>(say(p, "{\"do\":\"leave\"}")) ?? Kept { local: std.Map.new(), session: std.Map.new() } }
+
+// ---- What is on it
+
+pub fn Page.count(p: Page, what: str) -> u64 needs { Doing } { std.num.parse_u64(say(p, std.json.encode(Line { does: "count", what: what.clone() }))) ?? 0 }
+pub fn Page.has(p: Page, what: str) -> bool needs { Doing } { p.count(what) > 0 }
+/// Whether one of them is in sight, as far as that is told by what is hidden, closed or only for another size.
+pub fn Page.sees(p: Page, what: str) -> bool needs { Doing } { say(p, std.json.encode(Line { does: "seen", what: what.clone() })) == "true" }
+/// The words of each, with one space between them.
+pub fn Page.texts(p: Page, what: str) -> Vec<str> needs { Doing } { std.json.decode<Vec<str>>(say(p, std.json.encode(Line { does: "texts", what: what.clone() }))) ?? [] }
+/// All of them in one line, with a comma between.
+pub fn Page.words(p: Page, what: str) -> str needs { Doing } { std.text.join(p.texts(what), ",") }
+/// An attribute of the first one in sight, or with a dot before its name a property, such as `.value`.
+pub fn Page.about(p: Page, what: str, name: str) -> str needs { Doing } { std.json.decode<str>(say(p, std.json.encode(Line { does: "about", what: what.clone(), name: name.clone() }))) ?? "" }
+pub fn Page.value(p: Page, what: str) -> str needs { Doing } { p.about(what, ".value") }
+pub fn Page.html(p: Page, what: str) -> str needs { Doing } { std.json.decode<str>(say(p, std.json.encode(Line { does: "html", what: what.clone() }))) ?? "" }
+/// How far it is from the window's top, where a line of words is 20 high.
+pub fn Page.top(p: Page, what: str) -> i64 needs { Doing } { std.f64.round(std.num.parse_f64(say(p, std.json.encode(Line { does: "top", what: what.clone() }))) ?? 0.0).to_i64() }
+/// What a program on the page has under a name, as JSON.
+pub fn Page.held(p: Page, what: str) -> str needs { Doing } { say(p, std.json.encode(Line { does: "held", what: what.clone() })) }
+pub fn Page.focused(p: Page, what: str) -> bool needs { Doing } { say(p, std.json.encode(Line { does: "focused", what: what.clone() })) == "true" }
+pub fn Page.standing(p: Page) -> Standing needs { Doing } { std.json.decode<Standing>(say(p, "{\"do\":\"state\"}")) ?? Standing { hash: "?", over: 0, steps: 0, title: "", copied: "", saved: [], opened: [] } }
+/// What follows the # in its address.
+pub fn Page.hash(p: Page) -> str needs { Doing } { p.standing().hash }

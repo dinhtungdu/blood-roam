@@ -1,0 +1,1003 @@
+/// A page for tests: as much of a browser as `core.js`, `app.js` and what runs in a frame need, and no more. It is the only JavaScript of the tests, because QuickJS has no page.
+///
+/// It has elements with attributes, events, focus, forms and dialogs, the steps of Back, frames with a window of their own, and a clock that only the test moves.
+/// It knows no style. What is high is so by its words, 20 pixels for a line, which is enough to see what a list does that holds its place.
+/// WebAssembly, `fetch` and the stream of changes are only as wide as the page uses them. What the page asks for goes to the test, and `page.blood` answers.
+namespace pretend
+
+const DOM: str = r##"(function dom(native) {
+  "use strict"
+  const top = { now: 0, timers: [], last: 0, requests: [], sources: [], errors: [], saved: [], opened: [], copied: "", reload: false, random: 1, frame: "", local: null, session: null, looks: [] }
+  let shared = top
+  let stamp = 0 // grows with each change, so that what was measured is known to be old
+  const touch = () => { stamp++ }
+  const words = (error) => (error instanceof Object && "stack" in error ? `${error}\n${error.stack}` : String(error))
+  const oops = (error) => {
+    const event = new Event("error", { error, message: String(error), cancelable: true })
+    shared.errors.push(words(error))
+    send(windows, event)
+  }
+
+  // ---- Time
+
+  const later = (ms, go, every = 0) => {
+    shared.timers.push({ id: ++shared.last, at: shared.now + Math.max(0, ms || 0), go, every })
+    return shared.last
+  }
+  const drop = (id) => { shared.timers = shared.timers.filter((one) => one.id !== id) }
+  function turn(ms) {
+    const end = shared.now + ms
+    for (let n = 0; ; n++) {
+      if (n > 200_000) throw new Error("the page never comes to rest")
+      settled()
+      const one = shared.timers.reduce((a, b) => (b.at <= end && (!a || b.at < a.at || (b.at === a.at && b.id < a.id)) ? b : a), null)
+      if (!one) break
+      if (one.at > shared.now) native.clock((shared.now = one.at))
+      if (one.every) one.at = shared.now + one.every
+      else drop(one.id)
+      try { one.go() } catch (error) { oops(error) }
+    }
+    if (end > shared.now) native.clock((shared.now = end))
+  }
+  const settled = () => {
+    do {
+      const error = native.jobs()
+      if (error !== undefined) oops(error)
+    } while (shared.looks.map((look) => look()).some(Boolean))
+  }
+
+  // ---- Events
+
+  class Event {
+    constructor(type, more = {}) { Object.assign(this, { bubbles: false, cancelable: false, target: null, defaultPrevented: false }, more, { type }) }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true }
+    stopPropagation() { this.stopped = true }
+    stopImmediatePropagation() { this.stopped = this.over = true }
+  }
+  class EventTarget {
+    addEventListener(type, go, how = false) {
+      const { capture = false, once = false, signal } = typeof how === "object" ? how : { capture: how }
+      this.ears ??= []
+      if (!this.ears.some((one) => one.type === type && one.go === go && one.capture === capture)) this.ears.push({ type, go, capture, once, signal })
+    }
+    removeEventListener(type, go, how = false) {
+      const capture = typeof how === "object" ? Boolean(how.capture) : how
+      this.ears = this.ears?.filter((one) => one.type !== type || one.go !== go || one.capture !== capture)
+    }
+    dispatchEvent(event) { return send(this, event) }
+  }
+  const windows = new EventTarget()
+  function send(target, event) {
+    event.target ??= target
+    const path = []
+    for (let at = target; at; at = at.parentNode) path.push(at)
+    if (path.at(-1) === document && target !== document) path.push(windows)
+    else if (target === document) path.push(windows)
+    const call = (at, capture) => {
+      event.currentTarget = at
+      for (const one of [...(at.ears ?? [])]) {
+        if (event.over) return
+        if (one.type !== event.type || one.capture !== capture || one.signal?.aborted || !at.ears.includes(one)) continue
+        if (one.once) at.ears = at.ears.filter((other) => other !== one)
+        try { one.go.call(at, event) } catch (error) { oops(error) }
+      }
+      const own = capture ? null : (at === windows ? globalThis : at)["on" + event.type]
+      if (typeof own === "function" && !event.over) try { own.call(at, event) } catch (error) { oops(error) }
+    }
+    for (const at of path.toReversed()) if (at !== target && !event.stopped) call(at, true)
+    if (!event.stopped) call(target, true)
+    if (!event.stopped) call(target, false)
+    if (event.bubbles) for (const at of path) if (at !== target && !event.stopped) call(at, false)
+    return !event.defaultPrevented
+  }
+  const tell = (el, type, more) => send(el, new Event(type, { bubbles: true, cancelable: true, ...more }))
+
+  // ---- Elements
+
+  const VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "))
+  const RAW = new Set("script style textarea title noscript".split(" "))
+  const BLOCK = new Set("article aside blockquote body canvas details dialog div dl fieldset figure footer form h1 h2 h3 h4 h5 h6 header hr html iframe li main nav ol p pre section summary table tbody thead tr ul".split(" "))
+  const SIGNS = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" }
+  const plain = (text) => text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, number, name) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : number ? String.fromCodePoint(number) : (SIGNS[name] ?? all)))
+  const safe = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+
+  class Node extends EventTarget {
+    parentNode = null
+    childNodes = []
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null }
+    get firstChild() { return this.childNodes[0] ?? null }
+    get lastChild() { return this.childNodes.at(-1) ?? null }
+    get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null }
+    get children() { return this.childNodes.filter((n) => n.nodeType === 1) }
+    get firstElementChild() { return this.childNodes.find((n) => n.nodeType === 1) ?? null }
+    get lastElementChild() { return this.childNodes.findLast((n) => n.nodeType === 1) ?? null }
+    get isConnected() {
+      let at = this
+      while (at.parentNode) at = at.parentNode
+      return at === document
+    }
+    contains(other) {
+      for (let at = other; at; at = at.parentNode) if (at === this) return true
+      return false
+    }
+    insertBefore(node, before) {
+      if (node.nodeType === 11) {
+        for (const one of [...node.childNodes]) this.insertBefore(one, before)
+        return node
+      }
+      node.remove()
+      const at = before ? this.childNodes.indexOf(before) : this.childNodes.length
+      if (at < 0) throw new Error("NotFoundError: insertBefore")
+      this.childNodes.splice(at, 0, node)
+      node.parentNode = this
+      touch()
+      if (node.nodeType === 1 && node.isConnected) for (const frame of [node, ...node.querySelectorAll("iframe")]) frame.loads?.()
+      return node
+    }
+    appendChild(node) { return this.insertBefore(node, null) }
+    append(...all) { for (const one of all) this.appendChild(typeof one === "string" ? new Text(one) : one) }
+    prepend(...all) { for (const one of all.toReversed()) this.insertBefore(typeof one === "string" ? new Text(one) : one, this.firstChild) }
+    replaceChildren(...all) {
+      for (const one of [...this.childNodes]) one.remove()
+      this.append(...all)
+    }
+    remove() {
+      if (!this.parentNode) return
+      // A field that goes away says that it was left, before it goes.
+      if (document.focused && this.contains(document.focused)) document.focused.blur()
+      if (!this.parentNode) return
+      this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1)
+      this.parentNode = null
+      touch()
+    }
+    get textContent() { return this.childNodes.map((n) => (n.nodeType === 8 ? "" : n.textContent)).join("") }
+    set textContent(text) { this.replaceChildren(...(text === "" ? [] : [new Text(String(text))])) }
+    querySelectorAll(what) {
+      const fits = selector(what), out = []
+      const walk = (at) => { for (const one of at.childNodes) if (one.nodeType === 1) { if (fits(one)) out.push(one); walk(one) } }
+      walk(this)
+      return out
+    }
+    querySelector(what) {
+      const fits = selector(what)
+      const walk = (at) => {
+        for (const one of at.childNodes) if (one.nodeType === 1) {
+          const found = fits(one) ? one : walk(one)
+          if (found) return found
+        }
+        return null
+      }
+      return walk(this)
+    }
+  }
+  class Text extends Node {
+    nodeType = 3
+    nodeName = "#text"
+    constructor(data) { super(); this.held = data }
+    get data() { return this.held }
+    set data(text) { this.held = String(text); touch() }
+    get textContent() { return this.held }
+    cloneNode() { return new Text(this.held) }
+  }
+  class Comment extends Text { nodeType = 8; nodeName = "#comment" }
+  class Fragment extends Node { nodeType = 11; nodeName = "#document-fragment" }
+
+  const FLAGS = ["hidden", "disabled", "required", "multiple", "autofocus"]
+  const TEXTS = ["id", "title", "name", "placeholder", "src", "rel", "target", "download"]
+  class Element extends Node {
+    nodeType = 1
+    held = new Map()
+    scrolled = 0
+    constructor(tag) {
+      super()
+      this.localName = tag.toLowerCase()
+      this.tagName = this.nodeName = tag.toUpperCase()
+      if (this.localName === "template") this.content = new Fragment()
+      if (this.localName === "canvas") this.getContext = () => (this.pen ??= pen())
+      if (this.localName === "iframe") this.loads = () => frameLoads(this)
+    }
+    get attributes() { return [...this.held].map(([name, value]) => ({ name, value })) }
+    getAttribute(name) { return this.held.get(name) ?? null }
+    hasAttribute(name) { return this.held.has(name) }
+    setAttribute(name, value) {
+      this.held.set(name, String(value))
+      touch()
+      if (name === "src" && this.isConnected) this.loads?.()
+    }
+    removeAttribute(name) { this.held.delete(name); touch() }
+    toggleAttribute(name, on = !this.held.has(name)) { on ? this.held.has(name) || this.setAttribute(name, "") : this.removeAttribute(name) }
+    get className() { return this.getAttribute("class") ?? "" }
+    set className(text) { this.setAttribute("class", text) }
+    get classList() {
+      const all = () => this.className.split(/\s+/).filter(Boolean)
+      const put = (name, on) => { this.className = [...all().filter((one) => one !== name), ...(on ? [name] : [])].join(" ") }
+      return { contains: (name) => all().includes(name), add: (name) => put(name, true), remove: (name) => put(name, false), toggle: (name, on = !all().includes(name)) => put(name, on) }
+    }
+    get dataset() {
+      const of = (name) => "data-" + name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())
+      return new Proxy({}, { get: (_, name) => this.held.get(of(name)), set: (_, name, value) => (this.setAttribute(of(name), value), true), deleteProperty: (_, name) => (this.removeAttribute(of(name)), true) })
+    }
+    // What the page sets here stays apart from the attribute. Nothing asks for both.
+    get style() {
+      return (this.looks ??= Object.defineProperties({}, { setProperty: { value(name, value) { this[name] = value } }, removeProperty: { value(name) { delete this[name] } }, getPropertyValue: { value(name) { return this[name] ?? "" } } }))
+    }
+    get type() { return this.getAttribute("type") ?? { INPUT: "text", BUTTON: "submit", TEXTAREA: "textarea", SELECT: "select-one" }[this.nodeName] }
+    set type(text) { this.setAttribute("type", text) }
+    get href() { return new Address(this.getAttribute("href") ?? "").href }
+    set href(text) { this.setAttribute("href", text) }
+    get hash() { return new Address(this.getAttribute("href") ?? "").hash }
+    get form() { return this.closest("form") }
+    get open() { return this.hasAttribute("open") }
+    set open(on) { this.toggleAttribute("open", Boolean(on)) }
+    get innerHTML() { return (this.content ?? this).childNodes.map(html).join("") }
+    set innerHTML(text) { (this.content ?? this).replaceChildren(...parsed(String(text), this.localName)) }
+    get outerHTML() { return html(this) }
+    get innerText() { return this.textContent }
+    matches(what) { return selector(what)(this) }
+    closest(what) {
+      const fits = selector(what)
+      for (let at = this; at?.nodeType === 1; at = at.parentNode) if (fits(at)) return at
+      return null
+    }
+    cloneNode(deep) {
+      const out = new Element(this.nodeName)
+      for (const [name, value] of this.held) out.held.set(name, value)
+      if (deep) for (const one of this.childNodes) out.appendChild(one.cloneNode(true))
+      return out
+    }
+
+    // ---- Fields
+    isField() { return /^(INPUT|TEXTAREA|SELECT)$/.test(this.nodeName) }
+    writes() { return this.nodeName === "TEXTAREA" || (this.nodeName === "INPUT" && !/^(checkbox|radio|file|button|submit|range|color|hidden)$/.test(this.type)) }
+    get options() { return this.querySelectorAll("option") }
+    get value() {
+      if (this.nodeName === "SELECT") {
+        const one = this.options.find((o) => o.picked) ?? this.options.find((o) => o.hasAttribute("selected")) ?? this.options[0]
+        return one?.value ?? ""
+      }
+      if (this.nodeName === "OPTION") return this.getAttribute("value") ?? this.textContent
+      if (!this.isField()) return this.nodeName === "BUTTON" ? (this.getAttribute("value") ?? "") : undefined
+      return this.written ?? (this.nodeName === "TEXTAREA" ? this.textContent : (this.getAttribute("value") ?? (this.type === "checkbox" ? "on" : "")))
+    }
+    set value(text) {
+      if (this.nodeName === "SELECT") return this.options.forEach((o) => (o.picked = o.value === String(text)))
+      if (!this.isField()) return this.setAttribute("value", text)
+      const old = this.value
+      this.written = String(text)
+      if (old !== this.written) this.from = this.to = this.written.length
+      touch()
+    }
+    set selected(on) {
+      if (on) this.closest("select")?.options.forEach((o) => (o.picked = false))
+      this.picked = on
+    }
+    get selected() { return this.closest("select")?.value === this.value }
+    get checked() { return this.ticked ?? this.hasAttribute("checked") }
+    set checked(on) { this.ticked = Boolean(on) }
+    get maxLength() { return Number(this.getAttribute("maxlength") ?? -1) }
+    set maxLength(n) { this.setAttribute("maxlength", n) }
+    get selectionStart() { return this.writes() ? Math.min(this.from ?? this.value.length, this.value.length) : null }
+    get selectionEnd() { return this.writes() ? Math.min(this.to ?? this.value.length, this.value.length) : null }
+    get selectionDirection() { return "none" }
+    setSelectionRange(from, to) { [this.from, this.to] = [Math.min(from, this.value.length), Math.min(to, this.value.length)] }
+    get elements() { return this.querySelectorAll("input, textarea, select, button") }
+    requestSubmit(submitter) {
+      const empty = this.elements.find((el) => el.required && !el.value)
+      if (empty) return empty.focus()
+      tell(this, "submit", { submitter })
+    }
+
+    // ---- Focus and presses
+    canFocus() { return !this.disabled && this.checkVisibility() && (this.isField() || this.nodeName === "BUTTON" || (this.nodeName === "A" && this.hasAttribute("href")) || this.nodeName === "SUMMARY" || this.hasAttribute("tabindex") || this.nodeName === "IFRAME") }
+    focus() {
+      if (document.activeElement === this || !this.isConnected || !this.canFocus()) return
+      document.activeElement.blur()
+      document.focused = this
+      send(this, new Event("focus"))
+      tell(this, "focusin")
+    }
+    blur() {
+      if (document.focused !== this) return
+      document.focused = null
+      send(this, new Event("blur"))
+      tell(this, "focusout", { relatedTarget: null })
+    }
+    click() { click(this, {}) }
+    showModal() {
+      if (this.open) return
+      this.before = document.focused
+      this.open = true
+      const first = this.querySelector("[autofocus]") ?? this.querySelectorAll("*").find((el) => el.canFocus())
+      if (first) first.focus()
+      else document.activeElement.blur()
+    }
+    close() {
+      if (!this.open) return
+      this.open = false
+      if (this.before?.isConnected) this.before.focus()
+      later(0, () => send(this, new Event("close")))
+    }
+    setPointerCapture() {}
+    animate() { return {} }
+
+    // ---- Where it is
+    checkVisibility() { return this.isConnected && seen(this) }
+    getBoundingClientRect() { return rect(this) }
+    getClientRects() { return this.checkVisibility() && getComputedStyle(this).display !== "contents" ? [rect(this)] : [] }
+    get offsetHeight() { return Math.round(rect(this).height) }
+    get offsetWidth() { return Math.round(rect(this).width) }
+    get offsetLeft() { return 0 }
+    get clientHeight() { return this.offsetHeight }
+    get clientWidth() { return this.offsetWidth }
+    get scrollWidth() { return this.offsetWidth }
+    get scrollHeight() { return scrolls(this) ? Math.max(inside(this), this.offsetHeight) : this.offsetHeight }
+    get scrollTop() { return Math.max(0, Math.min(this.scrolled, this.scrollHeight - this.clientHeight)) }
+    set scrollTop(to) {
+      const was = this.scrollTop
+      this.scrolled = to
+      this.scrolled = this.scrollTop
+      if (was === this.scrolled) return
+      touch()
+      // The browser tells of it with the next frame.
+      this.tells ||= later(16, () => { this.tells = 0; send(this, new Event("scroll")) })
+    }
+    scrollTo({ top }) { this.scrollTop = top }
+    scrollIntoView({ block = "start" } = {}) {
+      const list = this.parentElement && closestList(this.parentElement)
+      if (!list) return
+      const [me, its] = [rect(this), rect(list)]
+      if (block === "nearest" && me.top >= its.top && me.bottom <= its.bottom) return
+      list.scrollTop += block === "center" ? me.top + me.height / 2 - its.top - its.height / 2 : me.top - its.top
+    }
+  }
+  for (const name of FLAGS) Object.defineProperty(Element.prototype, name, { get() { return this.hasAttribute(name) }, set(on) { this.toggleAttribute(name, Boolean(on)) } })
+  for (const name of TEXTS) Object.defineProperty(Element.prototype, name, { get() { return this.getAttribute(name) ?? "" }, set(text) { this.setAttribute(name, text) } })
+  for (const name of ["Label", "Expanded", "Pressed"]) Object.defineProperty(Element.prototype, "aria" + name, { get() { return this.getAttribute("aria-" + name.toLowerCase()) } })
+  Object.defineProperty(Element.prototype, "contentWindow", { get() { return this.window ?? null } })
+
+  function html(n) {
+    if (n.nodeType !== 1) return n.nodeType === 8 ? `<!--${n.data}-->` : safe(n.data)
+    const own = [...n.held].map(([name, value]) => (value === "" ? ` ${name}` : ` ${name}="${safe(value).replaceAll('"', "&quot;")}"`)).join("")
+    return `<${n.localName}${own}>${VOID.has(n.localName) ? "" : `${RAW.has(n.localName) ? n.textContent : n.innerHTML}</${n.localName}>`}`
+  }
+  function parsed(text, within = "") {
+    const root = new Fragment()
+    const open = [root]
+    const here = () => open.at(-1).content ?? open.at(-1)
+    const say = (words) => {
+      if (words === "") return
+      const last = here().lastChild
+      if (last?.nodeType === 3) last.held += words
+      else here().appendChild(new Text(words))
+    }
+    const TAG = /<!--([\s\S]*?)-->|<!doctype[^>]*>|<\/([\w-]+)\s*>|<([a-z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
+    if (RAW.has(within)) return [new Text(within === "textarea" || within === "title" ? plain(text) : text)]
+    let at = 0
+    for (let found; (found = TAG.exec(text)); ) {
+      say(plain(text.slice(at, found.index)))
+      at = TAG.lastIndex
+      const [all, comment, end, tag, own] = found
+      if (comment !== undefined) here().appendChild(new Comment(comment))
+      else if (end) {
+        const n = open.findLastIndex((el) => el.localName === end.toLowerCase())
+        if (n > 0) open.length = n
+      } else if (tag) {
+        const name = tag.toLowerCase()
+        // What a browser closes by itself.
+        const last = open.at(-1).localName
+        if ((last === "p" && BLOCK.has(name)) || (["li", "option", "tr", "td", "th"].includes(name) && last === name) || (name === "tr" && last === "td")) open.pop()
+        const el = new Element(name)
+        for (const [, key, two, one, bare] of own.matchAll(/([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) if (!el.held.has(key)) el.held.set(key, plain(two ?? one ?? bare ?? ""))
+        here().appendChild(el)
+        if (VOID.has(name) || own.trimEnd().endsWith("/")) continue
+        if (RAW.has(name)) {
+          const close = text.toLowerCase().indexOf(`</${name}`, at)
+          const to = close < 0 ? text.length : close
+          const words = text.slice(at, to)
+          if (words) el.childNodes.push(Object.assign(new Text(name === "textarea" || name === "title" ? plain(words).replace(/^\n/, "") : words), { parentNode: el }))
+          at = TAG.lastIndex = close < 0 ? text.length : text.indexOf(">", to) + 1
+        } else open.push(el)
+      }
+    }
+    say(plain(text.slice(at)))
+    return [...root.childNodes]
+  }
+
+  // ---- Selectors: names, ids, classes, attributes, some of the words with a colon, and what is in or right in something.
+
+  const known = new Map()
+  function selector(text) {
+    if (!known.has(text)) known.set(text, list(text))
+    return known.get(text)
+  }
+  const cut = (text, at, end = ",") => { // up to the comma or the bracket that belongs to this level
+    let deep = 0
+    for (let i = at, quote = ""; i <= text.length; i++) {
+      const c = text[i]
+      if (c === "\\") i++
+      else if (quote) quote = c === quote ? "" : quote
+      else if (c === '"' || c === "'") quote = c
+      else if (c === "(" || c === "[") deep++
+      else if (deep && (c === ")" || c === "]")) deep--
+      else if (c === undefined || (!deep && c === end)) return i
+    }
+    return text.length
+  }
+  function list(text) {
+    const all = []
+    for (let at = 0; at <= text.length; ) {
+      const end = cut(text, at)
+      all.push(path(text.slice(at, end).trim()))
+      at = end + 1
+    }
+    return (el) => all.some((fits) => fits(el))
+  }
+  function path(text) {
+    const steps = [] // { fits, by }
+    let by = "", at = 0, now = []
+    const name = () => {
+      const found = /^(?:\\.|[\w\u0080-\uffff-])+/.exec(text.slice(at))
+      if (!found) throw new Error(`selector: ${text} at ${at}`)
+      at += found[0].length
+      return found[0].replace(/\\(.)/g, "$1")
+    }
+    const next = (how) => { steps.push({ by, all: now }); by = how; now = [] }
+    while (at < text.length) {
+      const c = text[at]
+      if (/[\s>+~]/.test(c)) {
+        const [all, how] = /^\s*([>+~]?)\s*/.exec(text.slice(at))
+        at += all.length
+        next(how || " ")
+      } else if (c === "*") at++, now.push(() => true)
+      else if (c === ".") { at++; const one = name(); now.push((el) => el.className.split(/\s+/).includes(one)) }
+      else if (c === "#") { at++; const one = name(); now.push((el) => el.id === one) }
+      else if (c === "[") {
+        const [all, key, how, two, one, bare] = /^\[\s*([\w-]+)\s*(?:([~^$*]?=)\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\]\s]+)))?\s*\]/.exec(text.slice(at)) ?? (() => { throw new Error(`selector: ${text}`) })()
+        at += all.length
+        const value = (two ?? one ?? bare)?.replace(/\\(.)/g, "$1")
+        now.push((el) => {
+          const has = el.held.get(key)
+          if (has === undefined || !how) return has !== undefined
+          return how === "=" ? has === value : how === "^=" ? has.startsWith(value) : how === "$=" ? has.endsWith(value) : how === "*=" ? has.includes(value) : has.split(/\s+/).includes(value)
+        })
+      } else if (c === ":") {
+        at++
+        const what = name()
+        let of = ""
+        if (text[at] === "(") { const end = cut(text, at + 1, ")"); of = text.slice(at + 1, end); at = end + 1 }
+        const place = (el, same, last) => { const all = el.parentNode.children.filter((one) => !same || one.nodeName === el.nodeName); return (last ? all.length - all.indexOf(el) : all.indexOf(el) + 1) === Number(of || 1) }
+        const inner = ["not", "is", "where", "has"].includes(what) ? list(of) : null
+        now.push({
+          not: (el) => !inner(el), is: (el) => inner(el), where: (el) => inner(el), has: (el) => el.querySelectorAll("*").some(inner),
+          disabled: (el) => el.disabled, enabled: (el) => !el.disabled, checked: (el) => el.checked, hover: (el) => el.contains(document.pointed ?? null), focus: (el) => document.activeElement === el,
+          "first-child": (el) => place(el), "last-child": (el) => place(el, false, true), "nth-child": (el) => place(el), "nth-last-child": (el) => place(el, false, true), "nth-of-type": (el) => place(el, true), "last-of-type": (el) => place(el, true, true),
+        }[what] ?? (() => { throw new Error(`selector: :${what}`) })())
+      } else { const one = name().toUpperCase(); now.push((el) => el.nodeName.toUpperCase() === one) }
+    }
+    next("")
+    const fits = (el, n) => {
+      if (el?.nodeType !== 1 || !steps[n].all.every((one) => one(el))) return false
+      const how = steps[n].by
+      if (n === 0) return true
+      if (how === ">") return fits(el.parentNode, n - 1)
+      if (how === "+") return fits(el.parentNode.children[el.parentNode.children.indexOf(el) - 1], n - 1)
+      if (how === "~") return el.parentNode.children.slice(0, el.parentNode.children.indexOf(el)).some((one) => fits(one, n - 1))
+      for (let at = el.parentNode; at?.nodeType === 1; at = at.parentNode) if (fits(at, n - 1)) return true
+      return false
+    }
+    return (el) => fits(el, steps.length - 1)
+  }
+
+  // ---- Where things are. A list that scrolls is one with `keep-end` or `scrolls`, and has the height of the window less its bars.
+
+  const view = { width: 1280, height: 800, coarse: false, dark: false }
+  const LINE = 20
+  const isNarrow = () => view.width < 768
+  const scrolls = (el) => el.hasAttribute("keep-end") || el.hasAttribute("scrolls")
+  const closestList = (el) => el.closest("[keep-end], [scrolls]")
+  const OFF = new Set("HEAD STYLE SCRIPT TEMPLATE TITLE NOSCRIPT META LINK".split(" "))
+  const shows = (el) => !(OFF.has(el.nodeName) || el.hidden || (el.nodeName === "DIALOG" && !el.open) || (el.parentNode?.nodeName === "DETAILS" && !el.parentNode.open && el.nodeName !== "SUMMARY") || el.style.display === "none" || (isNarrow() ? /(^| )wide-only( |$)/ : /(^| )(phone|narrow)-only( |$)/).test(el.className))
+  const seen = (el) => { for (let at = el; at?.nodeType === 1; at = at.parentNode) if (!shows(at)) return false; return true }
+  const measured = (el, key, make) => {
+    if (el.stamped !== stamp) el.stamped = stamp, el.known = {}
+    return (el.known[key] ??= make())
+  }
+  const linesOf = (text, wide) => text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil((line.length * 8) / wide)), 0)
+  const holdsBlocks = (el) => measured(el, "blocks", () => el.children.some((one) => shows(one) && (BLOCK.has(one.localName) || ((one.localName.startsWith("roam-") || !BLOCK.has(one.localName)) && holdsBlocks(one)))))
+  const inside = (el) => measured(el, "inside", () => {
+    if (el.nodeName === "TEXTAREA") return linesOf(el.value, view.width) * LINE
+    if (el.nodeName === "PRE") return linesOf(el.textContent.trimEnd(), Infinity) * LINE
+    if (el.nodeName === "IFRAME") return view.height - 100
+    if (el.nodeName === "IMG") return 4 * LINE
+    if (el.isField() || el.nodeName === "BUTTON") return LINE
+    if (!holdsBlocks(el)) {
+      const text = el.textContent.trim()
+      return text ? linesOf(text.replace(/\s+/g, " "), view.width) * LINE : el.querySelector("img, button, input, textarea, svg, i") ? LINE : 0
+    }
+    return el.childNodes.reduce((sum, one) => sum + (one.nodeType === 1 ? high(one) : one.nodeType === 3 && one.data.trim() ? LINE : 0), 0)
+  })
+  const high = (el) => (!shows(el) ? 0 : scrolls(el) ? view.height - 100 : inside(el))
+  const above = (el) => measured(el, "top", () => {
+    const up = el.parentElement
+    if (!up) return 0
+    let y = above(up) - (scrolls(up) ? up.scrollTop : 0)
+    for (const one of up.childNodes) {
+      if (one === el) break
+      if (one.nodeType === 1 && (BLOCK.has(one.localName) || holdsBlocks(one))) y += high(one)
+    }
+    return y
+  })
+  function rect(el) {
+    const on = el.isConnected && seen(el)
+    const [y, height, width] = on ? [above(el), high(el), view.width] : [0, 0, 0]
+    return { x: 0, left: 0, right: width, y, top: y, bottom: y + height, width, height }
+  }
+  // `shared.looks` look at sizes after each step, and say whether they told of a change.
+  class ResizeObserver {
+    constructor(go) { this.go = go; this.all = new Map(); shared.looks.push(() => this.look()) }
+    observe(el) { this.all.set(el, undefined) }
+    unobserve(el) { this.all.delete(el) }
+    disconnect() { this.all.clear() }
+    look() {
+      const news = []
+      for (const [el, was] of this.all) {
+        if (!el.isConnected) continue
+        const { width, height } = rect(el)
+        if (was === `${width}x${height}`) continue
+        this.all.set(el, `${width}x${height}`)
+        news.push({ target: el, contentRect: { width, height } })
+      }
+      if (news.length) try { this.go(news, this) } catch (error) { oops(error) }
+      return news.length > 0
+    }
+  }
+  class IntersectionObserver {
+    constructor(go, { root = null, rootMargin = "0" } = {}) { Object.assign(this, { go, root, more: parseInt(rootMargin), all: new Map() }); shared.looks.push(() => this.look()) }
+    observe(el) { this.all.set(el, undefined) }
+    disconnect() { this.all.clear() }
+    look() {
+      const news = []
+      for (const [el, was] of this.all) {
+        const [me, its] = [rect(el), this.root ? rect(this.root) : { top: 0, bottom: view.height }]
+        const on = el.isConnected && seen(el) && me.bottom >= its.top - this.more && me.top <= its.bottom + this.more
+        if (on === was) continue
+        this.all.set(el, on)
+        news.push({ target: el, isIntersecting: on })
+      }
+      if (news.length) this.go(news, this)
+      return news.length > 0
+    }
+  }
+  function pen() {
+    const calls = []
+    const own = { calls, font: "16px x", measureText: (text) => ({ width: [...text].length * parseFloat(/[\d.]+px/.exec(own.font)?.[0] ?? 16) * 0.5 }) }
+    return new Proxy(own, { get: (_, name) => own[name] ?? ((...args) => void (calls.length < 5000 && calls.push([name, ...args.filter((one) => typeof one !== "object")]))), set: (_, name, value) => ((own[name] = value), true) })
+  }
+
+  // ---- What a person does, and what the browser does then
+
+  function click(el, more) {
+    if (el.disabled) return
+    const box = el.closest("button, a, input, label, summary, select, textarea")
+    if (box?.disabled) return
+    const ticks = box?.nodeName === "INPUT" && /^(checkbox|radio)$/.test(box.type)
+    const was = ticks && box.checked
+    if (ticks) {
+      if (box.type === "radio") for (const one of (box.form ?? document).querySelectorAll("input[type=radio]")) if (one.name === box.name) one.checked = false
+      box.checked = box.type === "radio" || !was
+    }
+    const goes = tell(el, "click", { clientX: 0, clientY: rect(el).top, detail: 1, button: 0, ...more })
+    if (!goes) return void (ticks && (box.checked = was))
+    if (!box) return
+    if (ticks && box.checked !== was) tell(box, "input"), tell(box, "change")
+    if (box.nodeName === "A" && box.hasAttribute("href")) {
+      if (box.hasAttribute("download")) shared.saved.push({ name: box.download, of: box.getAttribute("href") })
+      else if (box.target === "_blank" || !box.getAttribute("href").startsWith("#")) shared.opened.push(box.href)
+      else location.hash = box.getAttribute("href")
+    }
+    if (box.nodeName === "BUTTON" && box.type === "submit" && box.isConnected) box.form?.requestSubmit(box)
+    if (box.nodeName === "SUMMARY") box.parentNode.open = !box.parentNode.open
+    if (box.nodeName === "LABEL" && !el.isField()) {
+      const field = box.querySelector("input, textarea, select") ?? document.getElementById(box.getAttribute("for") ?? "")
+      field?.focus()
+      if (field?.nodeName === "INPUT") click(field, {})
+    }
+  }
+  function press(el, more = {}) {
+    if (el.disabled) return
+    const { top, height } = rect(el)
+    const at = { button: 0, clientX: 1, clientY: top + height / 2, pointerId: 1, pointerType: view.coarse ? "touch" : "mouse", ...more }
+    document.pointed = el
+    if (!view.coarse) tell(el, "pointermove", at), tell(el, "mousemove", at)
+    tell(el, "pointerdown", at)
+    if (view.coarse) tell(el, "touchstart", { touches: [at] }), tell(el, "touchend", { touches: [] })
+    if (tell(el, "mousedown", at)) {
+      let field = el
+      while (field?.nodeType === 1 && !field.canFocus()) field = field.parentNode
+      if (field?.nodeType === 1) field.focus()
+      else document.activeElement.blur()
+    }
+    if (el.isConnected) tell(el, "pointerup", at), tell(el, "mouseup", at)
+    else send(windows, new Event("pointerup", at))
+    if (el.isConnected) click(el, at)
+  }
+  function write(text) {
+    const el = document.activeElement
+    if (!el.writes?.() || el.disabled) return false
+    const [from, to] = [el.selectionStart, el.selectionEnd]
+    el.value = el.value.slice(0, from) + text + el.value.slice(to)
+    el.setSelectionRange(from + text.length, from + text.length)
+    tell(el, "input", { data: text })
+    return true
+  }
+  const KEYS = { enter: ["Enter", "Enter"], escape: ["Escape", "Escape"], tab: ["Tab", "Tab"], up: ["ArrowUp", "ArrowUp"], down: ["ArrowDown", "ArrowDown"], left: ["ArrowLeft", "ArrowLeft"], right: ["ArrowRight", "ArrowRight"], backspace: ["Backspace", "Backspace"], space: [" ", "Space"], ";": [";", "Semicolon"] }
+  function key(text) {
+    const held = text.split("+"), name = held.pop()
+    const [sign, code] = KEYS[name] ?? [name, /^\d$/.test(name) ? `Digit${name}` : `Key${name.toUpperCase()}`]
+    const el = document.activeElement
+    const more = { key: held.includes("shift") && sign.length === 1 ? sign.toUpperCase() : sign, code, metaKey: held.includes("mod"), ctrlKey: held.includes("ctrl"), altKey: held.includes("alt"), shiftKey: held.includes("shift"), isComposing: false, repeat: false }
+    if (tell(el, "keydown", more)) {
+      const alone = !more.metaKey && !more.ctrlKey && !more.altKey
+      if (name === "escape") document.querySelectorAll("dialog[open]").at(-1)?.close()
+      else if (name === "enter" && el.nodeName === "INPUT") el.form?.requestSubmit()
+      else if (name === "enter" && /^(BUTTON|A)$/.test(el.nodeName)) el.click()
+      else if (name === "enter" && el.nodeName === "TEXTAREA") write("\n")
+      else if (name === "backspace" && el.writes?.()) {
+        if (el.selectionStart === el.selectionEnd) el.setSelectionRange(Math.max(0, el.selectionStart - 1), el.selectionEnd)
+        write("")
+      } else if (sign.length === 1 && alone) write(more.key)
+    }
+    if (el.isConnected) tell(el, "keyup", more)
+  }
+
+  // ---- The window
+
+  class Address {
+    constructor(text) { this.text = String(text) }
+    get hash() { const at = this.text.indexOf(`#`); return at < 0 || at === this.text.length - 1 ? "" : this.text.slice(at) }
+    get pathname() { return new RegExp("^(?:https?://[^/#?]*)?([^#?]*)").exec(this.text)[1] || "/" }
+    get href() { return /^\w+:/.test(this.text) ? this.text : `${location.origin}${this.text.startsWith("/") ? "" : location.pathname}${this.text}` }
+  }
+  const steps = [{ hash: "", state: null }]
+  let step = 0
+  const moved = (was) => { if (steps[step].hash !== was) later(0, () => send(windows, new Event("hashchange"))) }
+  const hashOf = (text) => (text === "" || text === `#` ? "" : text.startsWith(`#`) ? text : `#${text}`)
+  let pathname = "/"
+  const location = {
+    origin: "https://roam.example",
+    get pathname() { return pathname },
+    get href() { return `${this.origin}${pathname}${steps[step].hash}` },
+    get hash() { return steps[step].hash },
+    set hash(to) {
+      const was = this.hash, now = hashOf(String(to))
+      if (now === was) return
+      steps.splice(++step, Infinity, { hash: now, state: null })
+      moved(was)
+    },
+    replace(to) { const was = this.hash; steps[step] = { hash: hashOf(new Address(to).hash), state: null }; moved(was) },
+    assign(to) { shared.opened.push(new Address(to).href) },
+    reload() { shared.reload = true },
+  }
+  const history = {
+    get state() { return steps[step].state },
+    get length() { return steps.length },
+    pushState(state) { steps.splice(++step, Infinity, { hash: steps[step - 1].hash, state }) },
+    replaceState(state, _, to) { steps[step] = { hash: to === undefined ? steps[step].hash : new Address(to).hash, state } },
+    go(n) {
+      later(0, () => {
+        if (step + n < 0 || step + n >= steps.length || !n) return
+        const was = steps[step].hash
+        step += n
+        send(windows, new Event("popstate", { state: steps[step].state }))
+        moved(was)
+      })
+    },
+    back() { this.go(-1) },
+  }
+  class Storage {
+    getItem(name) { return Object.hasOwn(this, name) ? this[name] : null }
+    setItem(name, text) { this[name] = String(text) }
+    removeItem(name) { delete this[name] }
+  }
+  class Range {
+    setStart(node, at) { [this.startContainer, this.startOffset] = [node, at]; if (!this.endContainer) this.setEnd(node, at) }
+    setEnd(node, at) { [this.endContainer, this.endOffset] = [node, at] }
+    setEndAfter(node) { this.setEnd(node.parentNode, node.parentNode.childNodes.indexOf(node) + 1) }
+    cloneRange() { return Object.assign(new Range(), this) }
+    toString() {
+      // The words between two places, each of them before a letter of a text or before a child of an element.
+      let out = "", on = false, over = false
+      const root = document
+      const visit = (node) => {
+        if (over) return
+        if (node.nodeType === 3) {
+          const from = node === this.startContainer ? this.startOffset : 0, to = node === this.endContainer ? this.endOffset : node.data.length
+          if (node === this.startContainer) on = true
+          if (on) out += node.data.slice(from, to)
+          if (node === this.endContainer) over = true
+          return
+        }
+        for (let i = 0; i <= node.childNodes.length && !over; i++) {
+          if (node === this.startContainer && i === this.startOffset) on = true
+          if (node === this.endContainer && i === this.endOffset) return void (over = true)
+          if (node.childNodes[i]) visit(node.childNodes[i])
+        }
+      }
+      visit(root)
+      return out
+    }
+  }
+  const selection = {
+    range: null,
+    get isCollapsed() { return !this.range || String(this.range) === "" },
+    get rangeCount() { return this.range ? 1 : 0 },
+    getRangeAt() { return this.range },
+    removeAllRanges() { this.range = null; later(0, () => send(document, new Event("selectionchange"))) },
+    addRange(range) { this.range = range; later(0, () => send(document, new Event("selectionchange"))) },
+    toString() { return this.range ? String(this.range) : "" },
+  }
+  // A texture of bytes, as a text. Nothing here looks into one.
+  class Blob {
+    constructor(parts = [], { type = "" } = {}) { this.held = parts.map((one) => (one instanceof Blob ? one.held : String(one))).join(""); this.type = type }
+    get size() { return native.encode(this.held).byteLength }
+    slice(from, to, type) { return new Blob([this.held], { type }) }
+  }
+  class File extends Blob { constructor(parts, name, more) { super(parts, more); this.name = name } }
+
+  class Response {
+    constructor(status, body) { this.status = status; this.body = body; this.ok = status >= 200 && status < 300 }
+    async text() { return this.body }
+    async json() { return JSON.parse(this.body) }
+    async arrayBuffer() { return native.encode(this.body) }
+  }
+  const ask = (method, path, headers, body, done) => shared.requests.push({ id: ++shared.last, method, path, headers, body: body ?? "", done, told: false })
+  class XMLHttpRequest {
+    upload = {}
+    headers = {}
+    open(method, path) { this.method = method; this.path = path }
+    setRequestHeader(name, value) { this.headers[name] = value }
+    send(file) {
+      ask(this.method, this.path, this.headers, file.held, (status, body) => {
+        this.status = status
+        this.responseText = body
+        this.upload.onprogress?.({ total: file.size, loaded: file.size })
+        status ? this.onload?.() : this.onerror?.()
+      })
+    }
+  }
+  class EventSource extends EventTarget {
+    constructor(path) { super(); this.path = path; shared.sources.push(this) }
+    close() { shared.sources = shared.sources.filter((one) => one !== this) }
+  }
+  class AbortSignal { static timeout(ms) { const end = shared.now + ms; return { get aborted() { return shared.now >= end } } } }
+
+  // The page side of a plugin. Its code is only its name here, and what it does runs outside, on a memory that is as in the browser.
+  class Module { constructor(name) { this.name = name } }
+  class Instance {
+    constructor({ name }) {
+      if (name === "broken") throw new Error("CompileError: not a module")
+      const memory = { buffer: new ArrayBuffer(1 << 18) }
+      let at = 16, held = 0
+      this.exports = {
+        memory,
+        blood_alloc(size) {
+          const from = at
+          at += (size + 15) & ~15
+          held++
+          if (at > memory.buffer.byteLength) {
+            const more = new ArrayBuffer(at * 2)
+            new Uint8Array(more).set(new Uint8Array(memory.buffer))
+            memory.buffer = more
+          }
+          return from
+        },
+        blood_free() { if (--held === 0) at = 16 },
+        part: (from, length, to, room) => native.part(name, memory.buffer, from, length, to, room),
+      }
+    }
+  }
+
+  const document = new Node()
+  Object.assign(document, {
+    nodeType: 9, nodeName: "#document", focused: null, pointed: null, visibilityState: "visible",
+    createElement: (tag) => new Element(tag), createTextNode: (text) => new Text(text), createRange: () => new Range(),
+    getElementById: (id) => (id ? document.querySelectorAll("[id]").find((el) => el.id === id) ?? null : null), hasFocus: () => true,
+    open() { windows.ears = []; document.writing = "" }, write(text) { document.writing += text }, close() { fill(document.writing) },
+  })
+  Object.defineProperties(document, {
+    documentElement: { get: () => document.firstElementChild }, body: { get: () => document.documentElement.children.find((el) => el.nodeName === "BODY") }, head: { get: () => document.documentElement.children.find((el) => el.nodeName === "HEAD") },
+    activeElement: { get: () => (document.focused?.isConnected ? document.focused : document.body) },
+    title: { get: () => document.querySelector("title")?.textContent ?? "", set: (text) => { document.querySelector("title").textContent = text } },
+  })
+  // Reads a whole page, and runs its scripts in their order.
+  function fill(text) {
+    const root = new Element("html"), head = new Element("head"), body = new Element("body")
+    root.append(head, body)
+    let at = head
+    for (const one of parsed(text.replace(/<\/?(html|head|body)\b[^>]*>/gi, (tag) => (/^<body/i.test(tag) ? "<body-here></body-here>" : "")))) {
+      if (one.nodeName === "BODY-HERE" || (at === head && one.nodeType === 1 && !OFF.has(one.nodeName))) at = body
+      if (one.nodeName !== "BODY-HERE") at.appendChild(one)
+    }
+    document.childNodes.length = 0
+    document.focused = null
+    document.appendChild(root)
+    for (const one of root.querySelectorAll("script")) {
+      const { type } = one
+      if (type === "module" || one.src || type === "application/json") continue
+      try { native.script(one.textContent, "page.js", false) } catch (error) { oops(error) }
+      if (!root.isConnected) return // it wrote another page over this one
+    }
+  }
+
+  // ---- Frames. Each has a window of its own, and knows the one around it only by its messages.
+
+  const copy = (value) => (value instanceof shared.Blob ? value : Array.isArray(value) ? value.map(copy) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([name, one]) => [name, copy(one)])) : value)
+  function frameLoads(el) {
+    el.loaded = shared.frames = (shared.frames ?? 0) + 1
+    const mine = el.loaded
+    later(0, () => {
+      if (!el.isConnected || el.loaded !== mine) return
+      const inner = native.realm(`(${dom})`)
+      el.inner = inner
+      const own = (el.window = { postMessage(message) { later(0, () => el.isConnected && el.inner === inner && inner.hears(message)) } })
+      inner.begin({ shared, view, html: shared.frame, reload: () => frameLoads(el), tell: (message) => later(0, () => el.isConnected && el.inner === inner && send(windows, new Event("message", { source: own, data: message }))) })
+    })
+  }
+
+  // ---- What the test says
+
+  const one = (what) => {
+    const found = document.querySelectorAll(what)
+    return found.find((el) => el.checkVisibility()) ?? found[0]
+  }
+  const need = (what) => one(what) ?? (() => { throw new Error(`there is no ${what} on the page`) })()
+  const DOES = {
+    open({ width, height, coarse, dark, path, hash, html: page, app, frame, local, session, now, seed, mac }) {
+      Object.assign(view, { width, height, coarse, dark })
+      Object.assign(shared, { now, frame, random: seed, local: Object.assign(new Storage(), local), session: Object.assign(new Storage(), session) })
+      native.clock(now)
+      pathname = path
+      steps[0].hash = hashOf(hash)
+      globals(mac)
+      fill(page)
+      native.script(app, "app.js", true)
+    },
+    turn({ ms }) {
+      turn(ms)
+      const requests = shared.requests.filter((r) => !r.told).map(({ id, method, path, headers, body }) => ({ id, method, path, at: headers["X-Roam-At"] ?? "", body }))
+      for (const r of shared.requests) r.told = true
+      const errors = shared.errors.splice(0)
+      return { requests, errors, reload: shared.reload, now: shared.now }
+    },
+    // With the status 0 the line broke.
+    reply({ id, status, body }) {
+      const at = shared.requests.findIndex((r) => r.id === id)
+      shared.requests.splice(at, 1)[0].done(status, body)
+    },
+    news({ event, data }) { for (const source of shared.sources) send(source, new Event(event || "message", { data })) },
+    size({ width, height, dark }) {
+      const was = asks.map((ask) => ask.matches)
+      Object.assign(view, { width, height, dark })
+      touch()
+      asks.forEach((ask, i) => ask.matches !== was[i] && send(ask, new Event("change", { matches: ask.matches })))
+      send(windows, new Event("resize"))
+      send(viewport, new Event("resize"))
+    },
+    // How much of the page is seen, when a keyboard lies over it. 0 for all of it.
+    covered({ height }) { viewport.seen = height; send(viewport, new Event("resize")) },
+    leave() { send(windows, new Event("pagehide")); return { local: { ...shared.local }, session: { ...shared.session } } },
+    press({ what, right }) { right ? tell(need(what), "contextmenu", { clientX: 1, clientY: 1 }) : press(need(what)) },
+    event({ what, type, more }) { tell(what ? need(what) : document.body, type, more) },
+    write({ text }) { if (!write(text)) throw new Error(`nothing to write in: ${document.activeElement.nodeName}`) },
+    key({ text }) { for (const one of text.split(" ")) key(one) },
+    focus({ what, from, until }) { const el = need(what); el.focus(); if (from >= 0) el.setSelectionRange(from, until) },
+    blur() { document.activeElement.blur() },
+    set({ what, text }) { const el = need(what); el.value = text; tell(el, "input"); tell(el, "change") },
+    // A letter that takes several keys: each time what it is so far, and at last with `done`.
+    compose({ text, done }) {
+      const el = document.activeElement
+      const at = (el.composed ??= { from: el.selectionStart, value: el.value, to: el.selectionEnd })
+      if (!at.began) at.began = true, tell(el, "compositionstart")
+      el.value = at.value.slice(0, at.from) + text + at.value.slice(at.to)
+      el.setSelectionRange(at.from + text.length, at.from + text.length)
+      tell(el, "input", { isComposing: !done, data: text })
+      if (done) el.composed = null, tell(el, "compositionend", { data: text })
+    },
+    // Selects some words in one text of an element.
+    choose({ what, text }) {
+      const texts = need(what).querySelectorAll("*").concat(need(what)).flatMap((el) => el.childNodes.filter((n) => n.nodeType === 3))
+      const node = texts.find((n) => n.data.includes(text))
+      const range = new Range()
+      range.setStart(node, node.data.indexOf(text))
+      range.setEnd(node, node.data.indexOf(text) + text.length)
+      selection.addRange(range)
+    },
+    files({ what, files, drop }) {
+      const all = files.map(({ name, text }) => new File([text], name))
+      if (drop) return void tell(need(what), "drop", { dataTransfer: { types: ["Files"], items: all.map((file) => ({ kind: "file", getAsFile: () => file })) } })
+      const el = need(what)
+      el.files = all
+      tell(el, "change")
+    },
+    scroll({ what, by }) { need(what).scrollTop += by },
+    go({ to }) { location.hash = to },
+    back() { history.back() },
+    count: ({ what }) => document.querySelectorAll(what).length,
+    texts: ({ what }) => document.querySelectorAll(what).map((el) => el.textContent.replace(/\s+/g, " ").trim()),
+    // One thing about the first that fits: an attribute, or a property with a dot before it.
+    about: ({ what, name }) => { const el = one(what); return el ? String((name.startsWith(".") ? el[name.slice(1)] : el.getAttribute(name)) ?? "") : "" },
+    top: ({ what }) => rect(need(what)).top,
+    focused: ({ what }) => document.activeElement.matches(what),
+    seen: ({ what }) => document.querySelectorAll(what).some((el) => el.checkVisibility()),
+    html: ({ what }) => need(what).outerHTML,
+    // What a program on the page has under a name, as "board.items".
+    held: ({ what }) => what.split(".").reduce((at, one) => at?.[one], globalThis),
+    state: () => ({ hash: location.hash.slice(1), over: history.state?.over ?? 0, steps: step, title: document.title, copied: shared.copied, saved: shared.saved, opened: shared.opened }),
+  }
+  const asks = []
+  const viewport = new EventTarget()
+  Object.defineProperties(viewport, { width: { get: () => view.width }, height: { get: () => viewport.seen || view.height }, scale: { value: 1 }, offsetTop: { value: 0 } })
+  function globals(mac) {
+    const G = globalThis
+    const own = {
+      window: G, self: G, document, location, history, navigator: { platform: mac ? "MacIntel" : "Linux x86_64", clipboard: { async writeText(text) { shared.copied = text }, async readText() { return shared.copied } } },
+      Event, EventTarget, Range, Blob: (shared.Blob ??= Blob), File, ResizeObserver, IntersectionObserver, XMLHttpRequest, EventSource, AbortSignal, visualViewport: viewport,
+      addEventListener: (...all) => windows.addEventListener(...all), removeEventListener: (...all) => windows.removeEventListener(...all), dispatchEvent: (event) => send(windows, event),
+      setTimeout: (go, ms, ...args) => later(ms, () => go(...args)), clearTimeout: drop, setInterval: (go, ms) => later(ms, go, Math.max(1, ms)), clearInterval: drop,
+      requestAnimationFrame: (go) => later(16, () => go(shared.now)), cancelAnimationFrame: drop,
+      onhashchange: null, onresize: null, focus() {}, devicePixelRatio: 1,
+      console: { log() {}, error: (...all) => { shared.errors.push(all.map(words).join(" ")) } },
+      getSelection: () => selection,
+      getComputedStyle: (el) => ({ display: /^ROAM-(SLOT|PART)$/.test(el.nodeName) ? "contents" : shows(el) ? "block" : "none", fontSize: "16px", fontFamily: "sans-serif", colorScheme: "normal", getPropertyValue: () => "" }),
+      matchMedia(text) {
+        const ask = new EventTarget()
+        Object.defineProperty(ask, "matches", { get: () => (text.includes("width < 48rem") ? isNarrow() : text.includes("coarse") ? view.coarse : text.includes("dark") ? view.dark : false) })
+        asks.push(ask)
+        return ask
+      },
+      crypto: { getRandomValues(all) { for (let i = 0; i < all.length; i++) all[i] = shared.random = (Math.imul(shared.random, 1664525) + 1013904223) >>> 0; return all } },
+      CSS: { escape: (text) => String(text).replace(/[^\w\u0080-\uffff-]/g, "\\$&").replace(/^\d/, (c) => `\\${c}`) },
+      URL: { createObjectURL: (blob) => `blob:${blob.held}`, revokeObjectURL() {} },
+      Path2D: class { moveTo() {} lineTo() {} quadraticCurveTo() {} },
+      TextEncoder: class { encode(text) { return new Uint8Array(native.encode(text)) } },
+      TextDecoder: class { decode(bytes) { return native.decode(bytes.buffer, bytes.byteOffset, bytes.byteOffset + bytes.byteLength) } },
+      FormData: class {
+        constructor(form) { this.form = form }
+        *[Symbol.iterator]() { for (const el of this.form.elements) if (el.name && !el.disabled && el.nodeName !== "BUTTON" && (!/^(checkbox|radio)$/.test(el.type) || el.checked)) yield [el.name, el.type === "file" ? new File([], "") : el.value] }
+      },
+      fetch: (path, { method = "GET", headers = {}, body } = {}) => new Promise((ok, no) => ask(method, String(path), headers, body, (status, text) => (status ? ok(new Response(status, text)) : no(new TypeError("Failed to fetch"))))),
+      WebAssembly: { compile: async (bytes) => new Module(new G.TextDecoder().decode(new Uint8Array(bytes.buffer ? bytes.slice().buffer : bytes))), Instance },
+    }
+    for (const [name, value] of Object.entries(own)) Object.defineProperty(G, name, { value, writable: true, configurable: true })
+    for (const [name, get] of Object.entries({ innerWidth: () => view.width, innerHeight: () => view.height, localStorage: () => shared.local, sessionStorage: () => shared.session })) Object.defineProperty(G, name, { get, configurable: true })
+    const two = (n) => String(n).padStart(2, "0")
+    const DAYS = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(" "), MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+    Date.prototype.toLocaleTimeString = function () { return `${two(this.getHours())}:${two(this.getMinutes())}` }
+    Date.prototype.toLocaleDateString = function (_, { weekday, year } = {}) { return weekday ? DAYS[this.getDay()] : `${this.getDate()} ${MONTHS[this.getMonth()]}${year ? ` ${this.getFullYear()}` : ""}` }
+  }
+  const hear = (line) => {
+    const { do: what, in: where, ...more } = JSON.parse(line)
+    if (where) {
+      const inner = one(where)?.inner
+      if (!inner && what === "held") return "null"
+      if (!inner) throw new Error(`nothing is open in ${where}`)
+      return inner.hear(JSON.stringify({ do: what, ...more }))
+    }
+    const got = DOES[what](more)
+    if (what !== "turn") settled()
+    return JSON.stringify(got ?? null)
+  }
+  // For the window of a frame.
+  hear.hear = (line) => hear(line)
+  hear.hears = (message) => send(windows, new Event("message", { source: globalThis.parent, data: copy(message) }))
+  hear.begin = (from) => {
+    shared = from.shared
+    Object.assign(view, from.view)
+    globals(true)
+    for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, name, { get() { throw new Error("SecurityError: a frame has none") }, configurable: true })
+    globalThis.parent = { postMessage: (message) => from.tell(copy(message)) }
+    location.reload = from.reload
+    fill(from.html)
+  }
+  return hear
+})"##

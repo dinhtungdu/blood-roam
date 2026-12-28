@@ -1,0 +1,41 @@
+/// Two pages that work on one thing at the same time, with a plugin between them that a test asks itself. What goes back and forth comes late, in another order, twice or not at all.
+namespace pretend
+
+/// One of the two: its page, what of it is still on its way to the plugin, and how many times it was told that something changed and doesn't know yet.
+pub struct Side { pub roam: Roam, pub waits: Vec<Request> = [], pub news: u64 = 0 }
+
+/// Opens the thing "7" of a plugin on a page of its own. `role` is the person's.
+pub fn side(plugin: str, kind: str, id: str, name: str, phone: bool, seed: u64) -> Side {
+    let r = roam_with(["frame", "things", plugin.clone()])
+    r.me = roam.Me { id: id.clone(), name: name.clone(), role: "admin" }
+    r.opening.seed = seed
+    if phone { r.on_phone() }
+    r.answers.insert("things@1/get \"roam/7\"", "{\"thing\":{\"id\":\"7\",\"kind\":\"$plugin/$kind\",\"name\":\"Plan\",\"at\":\"roam\",\"role\":\"admin\"},\"from\":\"roam\",\"takes\":true}")
+    Side { roam: r }
+}
+
+/// Lets time go by on one side. What is asked of the plugin waits for the test, and all else is answered at once.
+pub fn Side.turn(mut s: Side, plugin: str, ms: i64) needs { Doing } {
+    let left = ms
+    loop {
+        let now = if left > 50 { 50 } else { left }
+        let t = s.roam.page.turn(now)
+        left -= now
+        for e in t.errors { s.roam.errors.push(e.clone()) }
+        let own = 0u64
+        for q in t.requests {
+            if q.path.starts_with("/api/ask/$plugin") { s.waits.push(q.clone()) } else {
+                own += 1
+                let a = s.roam.answer(q)
+                s.roam.page.reply(q.id, a)
+            }
+        }
+        if left == 0 && own == 0 { return }
+    }
+}
+
+/// The method that a request asks for.
+pub fn method_of(q: Request) -> str {
+    let parts = q.path.split("/")
+    parts[4].clone()
+}
