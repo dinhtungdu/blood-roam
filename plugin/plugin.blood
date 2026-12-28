@@ -22,10 +22,26 @@ pub fn call(program: str, cwd: str, args: [str], input: [u8], seconds: u64) -> s
     std.sys.IoChild.close(move child)?
 }
 
+/// Runs one version of Blood, whichever is the usual one on this computer.
 /// A server started at boot often lacks Blood's folder in its PATH, so its usual place is tried first.
-priv fn blood_program() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let usual = "${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"
-    if std.sys.Fs.exists(usual)? { usual } else { "blood" }
+/// Blood tells the programs it runs to stay with its own version, also Roam when `blood test` started it. So that is taken away.
+priv fn blood(version: str, cwd: str, args: [str], seconds: u64) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("env")
+    for a in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_TOOLCHAIN=$version", "PATH=${std.sys.Env.var("HOME") ?? ""}/.blood/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "blood"] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, cwd)
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    std.sys.Process.run_status(cmd)?
+}
+
+/// Gets a version of Blood when this computer doesn't have it, next to the ones it has. That is some 60 MB, and only once.
+fn have_blood(version: str) needs { std.sys.Env, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if blood(version, "/", ["--version"], 30)?.stdout.starts_with("blood $version") { return }
+    let got = blood("local", "/", ["toolchain", "install", version.clone()], 600)?
+    if got.status is std.sys.Exit.Code { code: 0 } { return }
+    // `env` answers 127 when there is no such program.
+    if got.status is std.sys.Exit.Code { code: 127 } { fail Refused { message: "it is built with Blood $version, and there is no Blood on this computer. LESSONS.md says how to install it" } }
+    fail Refused { message: "it is built with Blood $version, which isn't on this computer and could not be fetched, so the old version stays live. When there is a network, try again or run: blood toolchain install $version\n${"${got.stdout}${got.stderr}".trim()}" }
 }
 
 test "names can't leave the plugins folder" {

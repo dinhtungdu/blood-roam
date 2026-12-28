@@ -29,7 +29,7 @@ In `PORTING.md`, change the mark of the line, the state after the plugin's name,
 
 ## Build and test
 
-It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` says how to install it.
+It needs Blood 0.0.25, on a Mac with Apple Silicon or on Linux. `workspace.blood` names it, so whichever `blood` is the usual one on your computer runs that one, and gets it or says how when it isn't there. `LESSONS.md` says how to install it.
 
     export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off; unset ROAM_DATA
     blood pkg fetch                 # once in a new clone or worktree

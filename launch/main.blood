@@ -45,9 +45,12 @@ git init -q . && git add -A && git -c user.name=Roam -c user.email=roam@localhos
 """
 
 /// The first build takes minutes, and later ones only build what changed. A copy from before the build was in Blood still has `build.sh`.
+/// A copy names the Blood it is made for. That one is asked for by name, because a newer Blood doesn't look for a much older one by itself, and it is fetched when it isn't here.
 const BUILD: str = """
 export PATH="$$HOME/.blood/bin:$$PATH"
 cd "$$1"
+unset BLOOD_TOOLCHAIN_ACTIVE
+export BLOOD_TOOLCHAIN_AUTO=1 BLOOD_TOOLCHAIN=$$(sed -n 's/.*toolchain: "\\([^"]*\\)".*/\\1/p' workspace.blood)
 { if [ -e build.sh ]; then ./build.sh --dev; else blood run tools.build.main -- --dev; fi; } > build.log 2>&1 || { grep -av '^ok: built' build.log | tail -c 6000 >&2; exit 1; }
 mkdir -p "$$2"
 tar --exclude=./.git --exclude=./.blood --exclude=./build.log -cf - . | tar -C "$$2" -xf -

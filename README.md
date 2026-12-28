@@ -1,6 +1,6 @@
 # Blood Roam
 
-[Pi Roam](https://pi.dev/roam), rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.22.
+[Pi Roam](https://pi.dev/roam), rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 
 To work on it, start with [AGENTS.md](AGENTS.md). [PORTING.md](PORTING.md) has what is ported, [TODO.md](TODO.md) what is next, and [LESSONS.md](LESSONS.md) what we learned.
 
@@ -30,7 +30,7 @@ The agent can run any command as you, so keep the link private, and let only peo
 - `host/` keeps a plugin's server side: a program that stays up, takes calls, works in the background and keeps data. `host/core.blood` is what Roam itself gives to plugins.
 - What plugins promise each other has versions, in `contract/` of each plugin and of `roam/`, so a plugin that was made for an older one goes on working. The build checks it.
 - `roam/` is the library plugins use, also for Markdown, icons and the creatures. The look is Studio's, in `plugins/frame/page/style.blood`. `starter/` is what a new plugin begins as.
-- `plugin/` makes, builds and undoes plugins while Roam stays up, and turns them off and on. An app is a plugin too. `libraries/` has what plugins were built with in older versions, for one that comes from somewhere else. A build that crashes gives way to the version before it.
+- `plugin/` makes, builds and undoes plugins while Roam stays up, and turns them off and on. An app is a plugin too. `libraries/` has what plugins were built with in older versions, and says with which Blood. So a plugin that was made for them still builds. A build that crashes gives way to the version before it.
 - `server/web/` is what's left in JavaScript: `core.js` swaps the plugins and draws their HTML, and `app.js` gives them data and does what they ask for.
 
 If a change of your own makes the page unusable, open `/safe`: Roam as it was shipped draws it.

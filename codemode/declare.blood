@@ -78,7 +78,7 @@ priv fn field_name(name: str) -> str { if is_word(name) { name.clone() } else { 
 /// A schema's keys with their values.
 priv fn pairs(v: Option<std.json.Value>) -> Vec<(str, std.json.Value)> {
     let out: Vec<(str, std.json.Value)> = []
-    if (v ?? std.json.Value.Null) is .Object { keys, values } { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) } }
+    if v is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) } }
     out
 }
 

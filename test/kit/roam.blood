@@ -54,6 +54,9 @@ pub fn folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
     } catch { std.sys.IoError { kind, path } => fail broke("$kind: $path"), std.os.Errno { .. } => fail broke("there are no random numbers") }
 }
 
+/// Blood keeps what it built of a plugin away from the plugin's folder, some 190 MB for each. `$$1` is the folder of the test.
+const FORGET: str = "for o in $$(grep -ls \"$$1/\" \"$${BLOOD_CACHE_DIR:-$${XDG_CACHE_HOME:-$$HOME/.cache}/blood}\"/v1/ws/*/origin); do rm -rf \"$${o%/origin}\"; done"
+
 /// Ends what still runs for a folder, and removes it.
 pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
     // Agents and terminals outlive a server. What an agent started is in its session of the system.
@@ -76,6 +79,7 @@ pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
         let ours = words.contains("$dir/") && !words.contains(" -c ") || windows.any { w => words.ends_with(w) }
         if ours || leaders.contains(System.getsid(pid.to_i32())) { std.sys.Process.kill(pid, 9) ?? () }
     }
+    let _ = ran("sh", ["-c", FORGET, "sh", dir.clone()], [])
     // Something may write its last file just now.
     for _ in 0..3 { if (try std.sys.Fs.remove_tree(dir)).is_ok() { return } }
 }

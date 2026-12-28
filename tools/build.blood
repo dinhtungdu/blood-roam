@@ -14,6 +14,13 @@ struct Work { packs: std.Map<str, Pack>, options: Vec<str>, common: str, hashes:
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
 
+/// Blood itself, in the version that `workspace.blood` names. `blood run` tells what it runs to stay with whatever `blood` is the usual one, so that is taken away.
+fn blood(args: [str]) -> str needs { std.sys.Process } fails { Failed, std.sys.IoError } {
+    let all: Vec<str> = ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "blood"]
+    for a in args { all.push(a.clone()) }
+    run("env", all)?
+}
+
 /// Runs a program to its end and answers what it printed. A failure has all of it.
 pub fn run(program: str, args: [str]) -> str needs { std.sys.Process } fails { Failed, std.sys.IoError } {
     let cmd = std.sys.command(program)
@@ -111,7 +118,7 @@ fn make(mut w: Work, name: str, entry: str, more: [str], to: str) -> bool needs 
     for a in more { args.push(a.clone()) }
     args.push("-o")
     args.push(to.clone())
-    let _ = run("blood", args)?
+    let _ = blood(args)?
     std.sys.write_text(note, key)?
     w.built += 1
     say("ok: built $to")
@@ -187,7 +194,7 @@ fn for_tests(mut w: Work) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } f
 fn build(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failed, std.sys.IoError } {
     let w = Work { packs: std.Map.new(), options: args.to_vec().filter { a => a != "--tests" }, common: "", hashes: std.Map.new() }
     find(".", mut w.packs)?
-    w.common = "${std.text.join(w.options, " ")} ${std.enc.hex_str(std.hash.blake3(std.sys.Fs.read("package.lock")?))} ${without_tests(std.sys.Fs.read_text("workspace.blood") ?? "")} ${run("blood", ["--version"])?}"
+    w.common = "${std.text.join(w.options, " ")} ${std.enc.hex_str(std.hash.blake3(std.sys.Fs.read("package.lock")?))} ${without_tests(std.sys.Fs.read_text("workspace.blood") ?? "")} ${blood(["--version"])?}"
     for d in ["bin/page", "bin/side", "bin/built/side"] { std.sys.Fs.make_dir_all(d)? }
     for p in ["agent", "plugin", "keys", "server"] { let _ = make(mut w, p, "$p.main", [], "bin/$p")? }
     let _ = make(mut w, "launch", "launch.main", [], "bin/roam")?

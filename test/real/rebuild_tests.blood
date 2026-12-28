@@ -17,7 +17,7 @@ test "an agent changes the server, puts it live and goes on, and the way back is
         // The tests of the page name every plugin, so they go too.
         std.sys.Fs.remove_tree("$source/test/pretend")?
         std.sys.write_text("$source/workspace.blood", std.sys.Fs.read_text("$source/workspace.blood")?.replace(" \"test/pretend\",", ""))?
-        let _ = kit.ran("sh", ["-c", "cd \"$$1\" && \"$$HOME/.blood/bin/blood\" pkg lock", "sh", source.clone()], [])
+        let _ = kit.ran("sh", ["-c", "cd \"$$1\" && unset BLOOD_TOOLCHAIN_ACTIVE && \"$$HOME/.blood/bin/blood\" pkg lock", "sh", source.clone()], [])
         let _ = kit.ran("git", ["-C", source.clone(), "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qam", "Fewer plugins"], [])
         let code = std.sys.Fs.read_text("$source/server/main.blood")?
         std.sys.write_text("$source/server/main.blood", code.replace("if req.route_id == VERSION {", "if req.route_id == SESSIONS { return http.Response.text(200, \"changed by itself\") }\n    if req.route_id == VERSION {"))?

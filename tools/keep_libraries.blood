@@ -1,11 +1,13 @@
 /// Keeps the libraries that plugins of a version of Roam's contract are built with, as they are in a commit: `blood run tools.keep_libraries.main -- VERSION [COMMIT]`.
-/// Do it when `VERSION` in `roam/contract.blood` grows. A plugin that comes from somewhere else can be made for any older version, and is built with those.
+/// Do it when `VERSION` in `roam/contract.blood` grows. A plugin that comes from somewhere else can be made for any older version, and is built with those, and with the Blood of then, which goes in `VERSION.toolchain`.
 namespace tools.keep_libraries
 
 fn keep(version: str, commit: str) needs { std.sys.Fs, std.sys.Process } fails { tools.build.Failed, std.sys.IoError } {
     let text = tools.build.run("git", ["show", "$commit:roam/contract.blood"])?
     if !text.contains("pub const VERSION: u64 = $version\n") { fail tools.build.Failed { why: "$commit has another version" } }
+    let pinned = tools.build.run("git", ["show", "$commit:workspace.blood"])?.split("toolchain: \"").get_cloned(1) ?? fail tools.build.Failed { why: "workspace.blood in $commit names no Blood" }
     std.sys.Fs.make_dir_all("libraries")?
+    std.sys.write_text("libraries/$version.toolchain", "${pinned.split("\"")[0]}\n")?
     let _ = tools.build.run("git", ["archive", "--format=tar", "-o", "libraries/$version.tar", commit.clone(), "ai", "host", "roam"])?
     let _ = tools.build.run("gzip", ["-9nf", "-S", ".gz", "libraries/$version.tar"])?
     std.sys.Fs.rename("libraries/$version.tar.gz", "libraries/$version.tgz")?

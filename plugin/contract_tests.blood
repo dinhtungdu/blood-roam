@@ -53,7 +53,10 @@ test "Roam comes with the libraries of every older version" {
     provide { std.sys.SystemFs } { check_libraries("${kit.home()?}/libraries")? }
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/libraries")?
-        for v in 1..roam.VERSION { if v != 2 { std.sys.write_text("/libraries/$v.tgz", "")? } }
+        for v in 1..roam.VERSION {
+            if v != 2 { std.sys.write_text("/libraries/$v.tgz", "")? }
+            std.sys.write_text("/libraries/$v.toolchain", "")?
+        }
         let said = try {
             check_libraries("/libraries")?
             ""
@@ -71,5 +74,52 @@ test "a plugin stays with the libraries it was made for, until it is updated" {
         std.sys.write_text("/r/plugins/old/roam", "1\n")?
         assert note_older("/r", "old").contains("made for version 1 of Roam's libraries") && update("/r", "old")?.contains("version ${roam.VERSION} of Roam's libraries now")
         assert note_older("/r", "old") == "" && update("/r", "old")?.contains("which is today's")
+    }
+}
+
+/// A computer with one version of Blood, with or without a network. An empty `has` is one without any.
+layer Computer(has: str, network: bool): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let said = std.text.join(cmd.args, " ")
+        assert cmd.program == "env" && said.starts_with("-u BLOOD_TOOLCHAIN_ACTIVE BLOOD_TOOLCHAIN=")
+        if has.is_empty() { return std.sys.Output { status: std.sys.Exit.Code { code: 127 }, stdout: "", stderr: "env: blood: No such file or directory" } }
+        if said.ends_with("--version") {
+            let there = said.contains("BLOOD_TOOLCHAIN=$has ") || said.contains("BLOOD_TOOLCHAIN=${std.sys.Fs.read_text("/fetched") ?? "none"} ")
+            return if there { std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "blood ${said.split("BLOOD_TOOLCHAIN=")[1].split(" ")[0]} (macos-arm64)\n", stderr: "" } } else { std.sys.Output { status: std.sys.Exit.Code { code: 2 }, stdout: "", stderr: "it is not installed" } }
+        }
+        assert said.contains("BLOOD_TOOLCHAIN=local ") && said.contains("blood toolchain install ")
+        if !network { return std.sys.Output { status: std.sys.Exit.Code { code: 2 }, stdout: "", stderr: "blood: could not download it" } }
+        std.sys.write_text("/fetched", said.split("install ")[1])?
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    ..
+}
+
+/// What is said when a computer needs a version of Blood, or nothing when it has it then.
+priv fn needs_blood(has: str, network: bool, version: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    provide { Computer(has, network) } {
+        try {
+            have_blood(version)?
+            ""
+        } catch {
+            Refused { message } => message.clone()
+            std.sys.IoError { path, .. } => path.clone()
+        }
+    }
+}
+
+test "a plugin is built with the Blood that its libraries were made with" {
+    provide { std.sys.SystemFs, std.sys.Process.Test, std.sys.Env.Test } {
+        let home = kit.home()?
+        // Whoever has another Blood as the usual one gets this one too.
+        for v in 1..roam.VERSION { assert !(std.sys.Fs.read_text("$home/libraries/$v.toolchain")?.trim().is_empty()) }
+        assert blood_of(home, "$home/test/old_plugin")? == "0.0.22" && std.sys.Fs.read_text("$home/workspace.blood")?.contains("toolchain: \"${blood_of(home, "$home/starter")?}\"")
+    }
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
+        assert needs_blood("0.0.25", false, "0.0.25") == ""
+        let said = needs_blood("0.0.25", false, "0.0.22")
+        assert said.contains("built with Blood 0.0.22, which isn't on this computer") && said.contains("blood toolchain install 0.0.22") && said.contains("could not download it")
+        assert needs_blood("", true, "0.0.25").contains("there is no Blood on this computer")
+        assert !(std.sys.Fs.exists("/fetched")?) && needs_blood("0.0.22", true, "0.0.25") == "" && std.sys.Fs.read_text("/fetched")? == "0.0.25"
     }
 }

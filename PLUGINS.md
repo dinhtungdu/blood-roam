@@ -712,7 +712,7 @@ roam.About { version: 3, methods: [
 
 Whoever can't be answered any more gets a refusal that names the plugin, the method and both versions, and never a wrong value. It works again by itself once a version that fits is live.
 What Roam itself gives plugins, such as `roam.Session`, follows the same rules since version 1, which is kept in `roam/contract/1.json`, so plugins that were built with an older Roam go on working.
-Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those. Roam comes with those of every older version, in `libraries/`. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
+Building one again changes nothing about that: its file `roam` has the version of the libraries it was made for, and `plugin apply` builds it with those, and with the Blood they were made with, because a newer Blood can refuse code that was right before. Roam comes with those of every older version, in `libraries/`. When that Blood isn't on this computer, `plugin apply` gets it once, which needs a network, and says so when it can't. `plugin update NAME` moves it to today's, when it wants something new from them. `host/core.blood` has all of it.
 Only the shapes are looked at. When a field keeps its shape but means something else, give it another name.
 
 ### The plugins themselves
@@ -765,7 +765,7 @@ Your scripts have the same as `control__core`, `control__edit_core`, `control__a
 
 The page is gone for less than a second and then loads itself again. You keep working through it, but this answer still runs on the old code: your own changes to `agent/` count from the next message.
 A version that doesn't come up gives way to the one before it. Change the core only when a plugin can't do it, because the copy no longer gets Roam's updates.
-The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need. The libraries of the version before go into `libraries/` with `blood run tools.keep_libraries.main -- VERSION COMMIT`.
+The person's own plugins have `roam/` and `host/` built in as they were. A change to what these give plugins makes another version of it, `VERSION` in `roam/contract.blood`, and the build says what older plugins still need. Another Blood in `workspace.blood` makes another version too. The libraries of the version before go into `libraries/` with `blood run tools.keep_libraries.main -- VERSION COMMIT`, which also writes down their Blood.
 To give the person's plugins something new from these libraries, apply them again.
 
 If a change makes the page unusable without crashing, open Roam at `/safe`. That page is drawn by Roam as it was shipped, so the person can still ask you to fix it.

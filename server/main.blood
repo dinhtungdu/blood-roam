@@ -105,7 +105,7 @@ priv fn returned(setup: Setup, name: str, query: str) -> http.Response needs { s
 h1 { margin: 0; font: 600 20px/28px system-ui, sans-serif } p { margin: 0; max-width: 28rem; opacity: .7; overflow-wrap: anywhere } a { margin-top: 16px; padding: 10px 16px; border-radius: 8px; background: light-dark(#161614, #ededea); color: light-dark(#fff, #161614); font-weight: 500; text-decoration: none }</style>
 <h1>${roam.safe(said.title)}</h1><p>${roam.safe(said.text)}</p><a href="/$back">Back to Roam</a></html>
 """
-    http.Response.html(if got.ok { 200 } else { 400 }, http.SafeHtml.raw_trusted(page)).with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer").with_header("Cache-Control", "no-store")
+    http.Response.html(if got.ok { 200 } else { 400 }, html.Html.raw_trusted(page)).with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer").with_header("Cache-Control", "no-store")
 }
 
 /// Starts the agent. It leaves this server, writes to the log and outlives it. Stop can end it with everything it started.
@@ -603,7 +603,7 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, Ears, Files, http.S
         if meta.route_id == PAGE && query.starts_with("token=") && same(query[6..query.len()], setup.token) {
             return .Reply(let_in(setup, req, .None))
         }
-        if meta.route_id == RETURNED { return .Reply(http.Response.html(200, http.SafeHtml.raw_trusted(RETURN_PAGE.clone()))) }
+        if meta.route_id == RETURNED { return .Reply(http.Response.html(200, html.Html.raw_trusted(RETURN_PAGE.clone()))) }
         // People who aren't signed in yet open these. The link's secret is after the #, so it never gets into an address the server sees.
         if meta.route_id == JOIN_PAGE { return .Reply(file("${setup.home}/server/web/join.html", "text/html; charset=utf-8").with_header("Content-Security-Policy", PAGE_RULES).with_header("Referrer-Policy", "no-referrer")) }
         if meta.route_id == JOIN_SCRIPT { return .Reply(file("${setup.home}/server/web/join.js", "text/javascript; charset=utf-8")) }

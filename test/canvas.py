@@ -111,7 +111,13 @@ def stored():
 def same(what):
     """Both pages and the server have the same items, one over the other in the same order."""
     def all_same():
-        now = stored()
+        try:
+            now = stored()
+        except urllib.error.HTTPError as no:
+            # The plugin was killed and starts again after a second.
+            if no.code == 503:
+                return None
+            raise
         return [now] if a.run("board.queue") == 0 and k.run("board.queue") == 0 and a.ids() == now and k.ids() == now else None
     try:
         return soon(all_same, what)[0]

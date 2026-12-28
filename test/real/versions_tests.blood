@@ -19,7 +19,7 @@ test "a new plugin works from the start, also under a name with dots and dashes"
 
 @tag("real")
 @timeout(secs: 300)
-test "a plugin made for version 1 of Roam's libraries is built with those, and works" {
+test "a plugin made for version 1 of Roam's libraries is built with those and with the Blood of then, and works" {
     provide { kit.Real } {
         let r = kit.start()?
         defer r.end()
@@ -29,7 +29,20 @@ test "a plugin made for version 1 of Roam's libraries is built with those, and w
         assert said.contains("old is live") && said.contains("made for version 1 of Roam's libraries")
         assert kit.pick(std.sys.Fs.read_text("${r.data}/run/old.sock.about")?, "roam") == "1"
         assert r.bin("plugin", ["ask", "old", "press"]) == "{\"count\":1}\n" && r.owner()?.ask("roam", "old/press", "null").text == "{\"count\":2}"
+        assert r.bin("plugin", ["ask", "old", "pairs", "{\"a\":1,\"b\":2}"]) == "2\n"
         // It asks Roam in the words of version 1.
         assert r.bin("plugin", ["ask", "old", "mine"]) == "true\n" && kit.each(r.get("/api/page").text, "name").contains("old")
+    }
+}
+
+@tag("real")
+@timeout(secs: 300)
+test "a copy of a built-in plugin with tables is built, and stays with what was kept" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let was = r.ask("roam", "search/find", "{\"text\":\"a\"}")
+        assert was.status == 200 && r.bin("plugin", ["edit", "search"]).contains("Change it") && r.bin("plugin", ["apply", "search"]).contains("search is live")
+        assert r.bin("plugin", ["list"]).contains("search  live") && r.ask("roam", "search/find", "{\"text\":\"a\"}").text == was.text
     }
 }

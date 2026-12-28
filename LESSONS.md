@@ -1,6 +1,6 @@
 # What we learned
 
-Things that cost time, and the reasons behind the design. All of it is about Blood 0.0.22, on macOS and Linux.
+Things that cost time, and the reasons behind the design. All of it is about Blood 0.0.25, on macOS and Linux.
 
 ## Set up a machine
 
@@ -15,16 +15,20 @@ On Linux:
 
 Then on both, the last line in the clone of this repo:
 
-    git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood /tmp/src/b22
-    sh /tmp/src/b22/tools/install/install.sh --version 0.0.22
+    git clone --depth 1 --branch v0.0.25 https://github.com/anomalyco/blood /tmp/src/b25
+    sh /tmp/src/b25/tools/install/install.sh --version 0.0.25
     export PATH=$HOME/.blood/bin:$PATH
     blood pkg fetch
 
 - Clone the tag. The code on Blood's `main` needs a newer compiler than the released one.
+- With `--no-default` it goes next to the Blood you have, which stays the usual one. `workspace.blood` names the one for this repo, and `~/.blood/bin/blood` runs that.
+- **What `blood run` and `blood test` start stays with the usual Blood,** whatever `workspace.blood` says, because they set `BLOOD_TOOLCHAIN_ACTIVE`. So `tools/build.blood`, `plugin/plugin.blood` and `launch/main.blood` take it away before they start `blood`. Without that a whole build came from the old one, and nothing said so.
+- Blood refuses to pick a version that is much older than itself, 0.0.24 at least for 0.0.25, unless `BLOOD_TOOLCHAIN=0.0.22` asks for it by name.
+- Blood keeps what it built in `~/.cache/blood`, and not in the repo: some 2 GB for each worktree in `v1/ws/`, whose files `origin` say whose they are, and what they share. It stays when a worktree is removed, until the whole is over 10 GB. `BLOOD_CACHE_MAX_GB=6` sets another limit, and `blood cache prune --max-gb 6` clears it now. An older `.blood/` in the repo is of no use any more.
 - Blood finds Homebrew's `llvm` and `lld` by itself, also when Roam runs in the background with a short `PATH`.
 - Cloning this repo needs Git 2.29 or newer, because it uses SHA-256 commit IDs.
-- `~/.blood/default/share/skill/std.sig` has every signature of the standard library. Search it instead of guessing a name.
-- `/tmp/src/b22/docs/guide` and `pkg/*/README.md` are the best docs. `blood guide TOPIC` prints the guides.
+- `~/.blood/toolchains/v0.0.25/share/skill/std.sig` has every signature of the standard library, and `pkg.sig` next to it those of Blood's packages. Search it instead of guessing a name.
+- `/tmp/src/b25/docs/guide` and `pkg/*/README.md` are the best docs. `blood guide TOPIC` prints the guides.
 - To compare, clone [Pi](https://github.com/earendil-works/pi). Roam is in `apps/roam`. `PORTING.md` names the commit it compares with.
 
 ## Blood
@@ -38,7 +42,7 @@ Then on both, the last line in the clone of this repo:
 | `match` is a keyword | Name the field something else |
 | A closure is second-class | Don't store it. Pass it straight to a call, or write a named `fn`. The same goes for closures inside `fork` |
 | No `.push`, or no `.contains`, on `[T]` | Use `Vec<T>`. `[T]` is a view you can only read |
-| `view_escapes` | `.clone()` the slice before it leaves its scope |
+| `view_escapes` | `.clone()` the slice before it leaves its scope. For `(v ?? .Null) is .Object { keys, values }` write `v is .Some(.Object { keys, values })`, so nothing is taken out of a value that is gone at once |
 | Can't move out of a read parameter | `.clone()` it, or write `move` on the parameter |
 | Can't change a loop variable | `for one in mut all`, or change a clone |
 | A failure isn't handled | `?` with a `fails` row, `expr ?? other`, or `(try expr).ok()`. `text.find` can fail too |
@@ -53,6 +57,7 @@ Then on both, the last line in the clone of this repo:
 | Odd type errors about a name of the standard library | Your type hides it. We had a struct called `Shared` |
 | `external dependency needs blood pkg lock` | `blood pkg lock` |
 | A capability isn't granted | Put `caps` on the `Dep`. What a dependency's own dependency needs goes in a `Grant` in `workspace.blood`. For C code it is `ffi: Ffi {}`, never a cap |
+| A name of one of Blood's packages is gone after an update | `share/migrations/` of the new version has `UPGRADE.md`, `api-diff.txt` and rules for `blood rewrite --to`. Run `blood pkg update` first. Some moves aren't in there: `http.SafeHtml` is `html.Html` now |
 | A new package isn't found | Add it to `members`. `plugins/**` is all levels, `plugins/*` only one |
 
 - `Env.arg(0)` is the first argument, not the program's name.
