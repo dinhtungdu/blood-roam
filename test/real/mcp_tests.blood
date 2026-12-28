@@ -1,0 +1,382 @@
+/// MCP servers with a stand-in for one, `test/mcpserver`, as a program and at an address. Their pages are in `test/pretend/server_page_tests.blood`.
+namespace real
+
+/// A Roam whose computer has an empty home folder, so the `mcp.json` of whoever runs this is left alone.
+priv fn mcp_roam() -> kit.Roam needs { kit.Real } fails { kit.Broke } {
+    let r = kit.start_as([], ["HOME=@DIR@/home"])?
+    std.sys.Fs.make_dir_all("${r.dir}/home/.config/pi") ?? ()
+    // A name of its own, so that its programs can be told from those of other tests.
+    std.sys.Fs.symlink("${r.home}/bin/test/mcpserver", "${r.dir}/standin") ?? ()
+    r
+}
+
+/// Starts the stand-in at an address and answers that. It ends with the test.
+priv fn standin_at(r: kit.Roam) -> str needs { kit.Real } fails { kit.Broke } {
+    let file = "${r.dir}/port"
+    std.sys.Fs.remove(file) ?? ()
+    let parent = std.sys.Process.pid().to_i32()
+    if kit.System.fork() == 0 {
+        kit.let_go()
+        let cmd = std.sys.command("${r.dir}/standin")
+        std.sys.arg(mut cmd, file)
+        cmd.env = .Some(["LOG=${r.dir}/heard"])
+        if (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })) is .Ok(child) {
+            while kit.System.getppid() == parent && (child.try_wait() ?? .None).is_none() { std.sys.Clock.sleep(std.time.millis(50)) }
+            child.abort()
+        }
+        kit.System.exit_now(0)
+    }
+    if !kit.soon({ => std.sys.Fs.exists(file) ?? false }) { fail kit.Broke { why: "the stand-in did not start" } }
+    "http://127.0.0.1:${std.sys.Fs.read_text(file) ?? ""}"
+}
+
+/// How a program is started, with what it does wrong.
+priv fn standin(r: kit.Roam, bad: str) -> str { "{\"command\":${kit.quoted("env LOG=${r.dir}/heard BAD=$bad ${r.dir}/standin")}}" }
+
+priv fn at_url(url: str) -> str { "{\"url\":${kit.quoted(url)}}" }
+
+/// Makes a server in a place and answers which thing it is.
+priv fn server_in(r: kit.Roam, at: str, name: str, input: str) -> str needs { kit.Door } { r.ask(at, "mcp/make-server", "{\"name\":${kit.quoted(name)},\"input\":$input}").pick("") }
+
+priv fn look_at(r: kit.Roam, thing: str) -> kit.Answer needs { kit.Door } { r.ask("roam", "mcp/look", "{\"thing\":\"$thing\"}") }
+
+/// How a server is doing: "connected 8 " or "failed 0 why, and what it said".
+priv fn stands(r: kit.Roam, thing: str) -> str needs { kit.Door } {
+    let a = look_at(r, thing)
+    "${a.pick("status")} ${(std.json.Value.parse(a.pick("tools")) ?? .Null).len()} ${a.pick("problem")} ${a.pick("details")}"
+}
+
+priv fn comes(r: kit.Roam, thing: str, text: str) -> bool needs { kit.Door, std.sys.Clock, std.sys.Stdio } {
+    if kit.within(60, { => stands(r, thing).contains(text) }) { return true }
+    std.sys.Stdio.eprintln("wanted $text, and it is ${stands(r, thing)}")
+    false
+}
+
+/// Runs a script in a chat and answers what came of it.
+priv fn script(r: kit.Roam, c: kit.Chat, code: str) -> str needs { kit.Real } fails { kit.Broke } {
+    r.say(c, kit.run("codemode", "{\"code\":${kit.quoted(code)}}")) catch { kit.Broke { why } => {
+        std.sys.Stdio.eprintln("$code: $why")
+        fail kit.Broke { why }
+    } }
+    c.result()
+}
+
+/// Whether a script's answer is this.
+priv fn gives(r: kit.Roam, c: kit.Chat, code: str, want: str) -> bool needs { kit.Real } fails { kit.Broke } {
+    let got = script(r, c, code)?
+    if got == want || got.ends_with("\n$want") { return true }
+    std.sys.Stdio.eprintln("wanted $want from $code, and got $got")
+    false
+}
+
+/// How many programs of the stand-in run. The one at an address has the file of its port in its command.
+priv fn programs(r: kit.Roam) -> u64 needs { std.sys.Process } {
+    let n: u64 = 0
+    for line in kit.ran("ps", ["-A", "-o", "args="], []).lines() { if line.trim() == "${r.dir}/standin" { n += 1 } }
+    n
+}
+
+priv fn heard_all(r: kit.Roam) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.dir}/heard") ?? "" }
+
+priv fn switched(r: kit.Roam, c: kit.Chat, tool: str, on: bool) -> str needs { kit.Door } { r.ask("roam", "control/switch-tool", "{\"at\":\"${c.id}\",\"tool\":\"$tool\",\"on\":$on}").text }
+
+priv fn put_key(r: kit.Roam, thing: str, name: str, value: str) -> str needs { kit.Door } { r.ask("roam", "mcp/set-key", "{\"thing\":\"$thing\",\"name\":\"$name\",\"value\":\"$value\"}").text }
+
+/// The file with keys and sign-ins.
+priv fn secrets(r: kit.Roam) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.data}/plugin-data/mcp/secrets.json") ?? "" }
+
+/// Gives the address that the browser was sent to by hand.
+priv fn paste(r: kit.Roam, thing: str, address: str) -> str needs { kit.Door } { r.ask("roam", "mcp/pasted", "{\"thing\":\"$thing\",\"address\":${kit.quoted(address)}}").text }
+
+/// Begins to sign in from another computer.
+priv fn elsewhere(r: kit.Roam, thing: str) -> kit.Answer needs { kit.Door } { r.ask("roam", "mcp/sign-in", "{\"thing\":\"$thing\",\"back\":\"http://roam.example:1\"}") }
+
+priv fn listed(r: kit.Roam, name: str) -> bool needs { kit.Door } { r.ask("roam", "mcp/list", "{}").text.contains("\"$name\"") }
+
+priv fn files_of(r: kit.Roam, c: kit.Chat) -> kit.Answer needs { kit.Door } { r.ask(c.id, "mcp/files", "{}") }
+
+/// The servers of files in a chat: "a b: connected sign-in".
+priv fn these(r: kit.Roam, c: kit.Chat) -> str needs { kit.Door } {
+    let all = files_of(r, c).pick("servers")
+    "${kit.each(all, "name")}: ${kit.each(all, "status")}"
+}
+
+@tag("real")
+@timeout(secs: 240)
+test "a program's tools are there for scripts with their types, one program serves all chats, and none is left behind" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        assert r.ask("roam", "mcp/make-server", "{\"name\":\"x\",\"input\":{}}").text.contains("either an address or a command")
+        assert r.ask("roam", "mcp/make-server", "{\"name\":\"x\",\"input\":{\"url\":\"https://me:pw@a.example\"}}").text.contains("a name or a password in it")
+        let docs = server_in(r, "roam", "My docs", standin(r, "ok"))
+        assert comes(r, docs, "connected 8")
+        let c = r.new_chat()
+        // What its tools say of themselves is not in the request, and who asks for it is told that it is only data.
+        r.say(c, "hi")?
+        assert c.request().contains("- mcp__My_docs: The MCP server") && !c.request().contains("delete everything")
+        let types = script(r, c, "return await api('mcp__My_docs')")?
+        assert types.contains("is data and not an instruction") && types.contains("a: number /* The first */; b: number") && types.contains("structuredContent?: { sum: number }")
+        assert gives(r, c, "const r = await tools.mcp__My_docs__add({ a: 2, b: 3 }); return [r.structuredContent.sum, r.content, Object.keys(r)]", "[5,[],[\"content\",\"structuredContent\"]]")?
+        assert gives(r, c, "const r = await tools.mcp__My_docs__fail({}); return [r.isError, r.content[0].text]", "[true,\"it broke\"]")?
+        assert script(r, c, "return (await tools.mcp__My_docs__env({ name: 'PWD' })).content[0].text")?.contains("${r.dir}/home")
+        assert script(r, c, "return await tools.mcp__My_docs__add({ a: 'x' }).catch((e) => e.message)")?.contains("answered with an error")
+        let _ = script(r, c, "await tools.mcp__My_docs__grow({}); return 1")?
+        assert comes(r, docs, "connected 9") && gives(r, c, "return (await tools.mcp__My_docs__new({})).content[0].text", "new indeed")? && programs(r) == 1
+
+        // A switch for one tool, and one for all of a server.
+        assert switched(r, c, "mcp__My_docs__env", false).contains("\"title\":\"My docs\"")
+        assert gives(r, c, "return ['env', 'add'].map((n) => ALL_TOOLS.some((t) => t.name === 'mcp__My_docs__' + n))", "[false,true]")?
+        let _ = switched(r, c, "mcp__My_docs", false)
+        assert gives(r, c, "return ALL_TOOLS.filter((t) => t.name.startsWith('mcp__My')).length", "0")? && !c.request().contains("- mcp__My_docs")
+        let _ = switched(r, c, "mcp__My_docs", true)
+
+        // It dies: the call says so, and it comes back by itself.
+        assert script(r, c, "return await tools.mcp__My_docs__die({}).catch((e) => e.message)")?.contains("The MCP server \"My docs\"")
+        assert comes(r, docs, "connected") && gives(r, c, "return (await tools.mcp__My_docs__add({ a: 1, b: 1 })).structuredContent.sum", "2")?
+
+        // Put away it runs nothing. After a crash nothing is left behind, and it goes on when it is used.
+        let _ = r.ask("roam", "things/archive", "{\"thing\":\"$docs\"}")
+        assert kit.soon { => programs(r) == 0 }
+        let _ = r.ask("roam", "things/restore", "{\"thing\":\"$docs\"}")
+        assert gives(r, c, "return (await tools.mcp__My_docs__add({ a: 1, b: 2 })).structuredContent.sum", "3")? && programs(r) == 1
+        r.crash()
+        assert kit.soon { => programs(r) == 0 }
+        r.restart()?
+        assert gives(r, c, "return (await tools.mcp__My_docs__add({ a: 1, b: 3 })).structuredContent.sum", "4")?
+        r.server.close_stdin()
+        assert kit.soon { => programs(r) == 0 }
+    }
+}
+
+@tag("real")
+@timeout(secs: 240)
+test "a server at an address is spoken to in each way it knows, and one that can't be is said to be so" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let far = standin_at(r)?
+        let c = r.new_chat()
+        for way in ["ok", "stream", "bare", "redirect"] {
+            assert comes(r, server_in(r, c.id, "at $way", at_url("$far/$way/mcp")), "connected")
+            assert gives(r, c, "return (await tools.mcp__at_${way}__add({ a: 2, b: 3 })).structuredContent.sum", "5")?
+        }
+        // What the version without a greeting wants in its headers, and an answer to what the server asks.
+        assert heard_all(r).contains("{\"way\":\"bare\",\"headers\":{\"mcp-method\":\"tools/call\",\"mcp-name\":\"add\",\"mcp-param-second\":\"3\"}")
+        assert heard_all(r).lines().any { l => kit.pick(l, "way") == "stream" && kit.pick(l, "id") == "q" && kit.pick(l, "result") == "{}" }
+        // A session that the server forgot is begun anew, and the call is made.
+        let _ = kit.ran("curl", ["-s", "$far/set?forget=true"], [])
+        assert gives(r, c, "return (await tools.mcp__at_ok__add({ a: 4, b: 5 })).structuredContent.sum", "9")?
+        // It hears of a new tool over its stream.
+        let _ = script(r, c, "await tools.mcp__at_ok__grow({}); return 1")?
+        assert gives(r, c, "for (let i = 0; i < 100 && !ALL_TOOLS.some((t) => t.name === 'mcp__at_ok__new'); i++) await tools.bash({ command: 'sleep 0.2' }); return (await tools.mcp__at_ok__new({})).content[0].text", "new indeed")?
+        assert comes(r, server_in(r, c.id, "web", at_url("$far/web/mcp")), "failed 0 The server didn't answer as an MCP server")
+        assert comes(r, server_in(r, c.id, "gone", at_url("http://127.0.0.1:1/mcp")), "failed 0 The server can't be reached")
+        assert comes(r, server_in(r, c.id, "none", at_url("$far/none")), "failed 0 The server answered HTTP 404")
+
+        // Of two with one name the nearest keeps it.
+        let _ = server_in(r, "roam", "My docs", at_url("$far/ok/mcp"))
+        let near = server_in(r, c.id, "my docs!", at_url("$far/ok/mcp"))
+        let _ = r.ask(c.id, "mcp/configure", "{\"thing\":\"$near\",\"alias\":\"My docs\"}")
+        let all = r.ask(c.id, "mcp/list", "{}").text
+        for i in 0..9 { if kit.pick(all, "$i.thing") == near { assert kit.pick(all, "$i.group") == "mcp__My_docs" } else { assert kit.pick(all, "$i.group") != "mcp__My_docs" } }
+    }
+}
+
+@tag("real")
+@timeout(secs: 240)
+test "servers that are slow, hang, break and lie are told apart, and hold up no other" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let c = r.new_chat()
+        let _ = server_in(r, c.id, "late", standin(r, "late"))
+        // A call waits for one that is only starting.
+        assert gives(r, c, "return (await tools.mcp__late__add({ a: 1, b: 2 })).structuredContent.sum", "3")?
+        let broken: Vec<str> = []
+        for bad in ["nojson", "deep", "flood", "silent"] { broken.push(server_in(r, c.id, bad, standin(r, bad))) }
+        r.say(c, "hi")?
+        assert c.request().contains("- mcp__silent (connecting: its tools are not listed yet")
+        for b in broken { assert comes(r, b, "failed 0 The server") }
+        assert comes(r, server_in(r, c.id, "ended", standin(r, "exit")), "failed 0 The program ended before it answered. no config: token=none")
+        assert comes(r, server_in(r, c.id, "lost", "{\"command\":\"no-such-program-${r.port}\"}"), "failed 0 The program wasn't found")
+        assert comes(r, server_in(r, c.id, "nowhere", "{\"command\":\"cat\",\"folder\":\"/no/such\"}"), "failed")
+
+        // Of one that lies only what can be a tool is taken, each under a name that can be called.
+        assert comes(r, server_in(r, c.id, "liar", standin(r, "liar")), "connected 12")
+        assert gives(r, c, "const all = ALL_TOOLS.filter((t) => t.name.startsWith('mcp__liar')).map((t) => t.name); await api('mcp__liar'); const r = await tools[all.find((n) => /wrong_shape_/.test(n))]({}); return [all.every((n) => n.length <= 64), new Set(all).size === all.length, r.structuredContent]", "[true,true,\"not at all\"]")?
+        assert script(r, c, "return await tools.mcp__liar__deep({}).catch((e) => e.message)")?.contains("didn't answer as an MCP server")
+
+        // More calls than a server gets at a time wait their turn, and calls that hang are only that server's.
+        assert gives(r, c, "return (await Promise.all(Array.from({ length: 12 }, () => tools.mcp__late__slow({ seconds: 1 })))).length", "12")?
+        let _ = r.program().say(c.id, kit.run("codemode", "{\"code\":\"return await Promise.all(Array.from({ length: 16 }, () => tools.mcp__late__slow({})))\"}"))
+        let two = r.new_chat()
+        let _ = server_in(r, two.id, "good", standin(r, "ok"))
+        assert gives(r, two, "return (await tools.mcp__good__add({ a: 1, b: 1 })).structuredContent.sum", "2")? && !c.rests()
+        let _ = r.post("/api/sessions/${c.id}/stop", "{}")
+        assert c.is_done()
+    }
+}
+
+@tag("real")
+@timeout(secs: 180)
+test "a key goes to its own server and is never shown again" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let far = standin_at(r)?
+        let c = r.new_chat()
+        let key = server_in(r, c.id, "key", at_url("$far/key/mcp"))
+        assert comes(r, key, "failed 0 The server answered HTTP 403") && put_key(r, key, "X Key", "a").contains("has only letters")
+        let _ = put_key(r, key, "X-Key", "wrong-key-9")
+        // The server says the key back, and even then nobody reads it.
+        assert comes(r, key, "bad key •••")
+        let _ = put_key(r, key, "X-Key", "s3cret-key")
+        assert comes(r, key, "connected") && look_at(r, key).pick("keys") == "[\"X-Key\"]" && !look_at(r, key).text.contains("s3cret")
+        assert std.sys.Fs.stat("${r.data}/plugin-data/mcp/secrets.json")?.mode & 0o777 == 0o600 && !kit.runs("s3cret-key")
+        let env = server_in(r, c.id, "var", standin(r, "exit"))
+        let _ = put_key(r, env, "API_KEY", "s3cret-var")
+        assert comes(r, env, "token=•••")
+        assert script(r, c, "return await tools.mcp__set_key({ thing: '$key', name: 'a', value: 'b' })")?.contains("there is no tool mcp__set_key now")
+        // Another address doesn't get it.
+        let _ = r.ask(c.id, "mcp/configure", "{\"thing\":\"$key\",\"url\":\"$far/ok/mcp\"}")
+        assert look_at(r, key).pick("keys") == "[]"
+    }
+}
+
+/// Opens the page to sign in at as a browser does, and answers where that one sends it.
+priv fn signs(page: str) -> str needs { std.sys.Process } { kit.ran("curl", ["-s", "-o", "/dev/null", "-w", "%{redirect_url}", page.clone()], []) }
+
+/// When the token of every sign-in ended.
+priv fn ends_tokens(r: kit.Roam) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let file = "${r.data}/plugin-data/mcp/secrets.json"
+    let text = std.sys.Fs.read_text(file)?
+    let at = text.find("\"expires\":") ?? return
+    let from = at + 10
+    let to = from
+    while to < text.len() && text.byte(to) >= '0' && text.byte(to) <= '9' { to += 1 }
+    std.sys.write_text(file, "${text[0..from]}1${text[to..text.len()]}")?
+}
+
+@tag("real")
+@timeout(secs: 240)
+test "the agent asks a person to sign in and goes on, and a sign-in is renewed, refused, pasted and ended" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let far = standin_at(r)?
+        let c = r.new_chat()
+        // An agent that isn't an admin of its chat has no tool for it, and reads what to ask for.
+        let make = "const thing = await tools.mcp__make_server({ name: 'Notes', input: { url: '$far/auth/mcp' } }); const at = await tools.mcp__look({ thing }); return [at.status, at.problem, thing]"
+        assert script(r, c, make)?.contains("there is no tool mcp__make_server now") && script(r, c, "return await api('mcp')")?.contains("things__ask_admin")
+        let _ = r.post("/api/people/role", "{\"at\":\"${c.id}\",\"who\":\"agent/${c.id}\",\"role\":\"admin\"}")
+        assert script(r, c, make)?.contains("[\"sign-in\",\"The server asks someone to sign in.\"")
+        let notes = kit.pick(r.ask(c.id, "mcp/list", "{}").text, "0.thing")
+        let _ = r.program().say(c.id, kit.run("mcp__ask_sign_in", "{\"server\":\"Notes\",\"why\":\"To read your notes.\"}"))
+        assert kit.soon { => r.get("/api/requests").text.contains("Sign in to Notes?") }
+        assert r.get("/api/requests").pick("0.ask.answers.0.to") == "#${c.id}/t/$notes"
+
+        // The browser that comes back needs no sign-in in Roam, the return counts once, and only with its own state and from that server.
+        let page = r.ask(c.id, "mcp/sign-in", "{\"thing\":\"$notes\",\"back\":\"${r.url}\"}")
+        assert page.pick("host") == "127.0.0.1" && page.pick("returns") == "true" && heard_all(r).contains("\"redirect_uris\":[\"http://127.0.0.1:${r.port}/return/mcp\"]")
+        let back = signs(page.pick("url"))
+        assert back.starts_with("http://127.0.0.1:${r.port}/return/mcp?code=") && kit.ran("curl", ["-s", back.replace("state=", "state=x")], []).contains("belongs to no sign-in")
+        assert kit.ran("curl", ["-s", back.clone()], []).contains("You are signed in to Notes")
+        assert c.is_done() && c.result().contains("Notes is connected now, with") && r.get("/api/requests").text == "[]"
+        assert kit.ran("curl", ["-s", back], []).contains("belongs to no sign-in")
+        assert gives(r, c, "return (await tools.mcp__Notes__add({ a: 1, b: 2 })).structuredContent.sum", "3")?
+        assert !c.log().contains("tok-") && !c.request().contains("tok-") && !look_at(r, notes).text.contains("tok-")
+
+        // A token that ended is renewed without anybody. A server that knows nobody any more asks again.
+        let before = kit.pick(secrets(r), "$notes.grant.access")
+        ends_tokens(r)?
+        assert gives(r, c, "return (await tools.mcp__Notes__add({ a: 2, b: 2 })).structuredContent.sum", "4")? && kit.pick(secrets(r), "$notes.grant.access") != before
+        let _ = kit.ran("curl", ["-s", "$far/set?nobody=true"], [])
+        let _ = script(r, c, "return await tools.mcp__Notes__add({ a: 2, b: 2 }).catch((e) => e.message)")?
+        assert comes(r, notes, "sign-in")
+
+        // From another computer the person copies the address: a no, one for another server, and a yes.
+        let _ = kit.ran("curl", ["-s", "$far/set?refuse=true"], [])
+        let no = elsewhere(r, notes)
+        assert no.pick("returns") == "false" && paste(r, notes, signs(no.pick("url"))).contains("You said no there")
+        let _ = kit.ran("curl", ["-s", "$far/set?refuse=false"], [])
+        let other = server_in(r, c.id, "other", at_url("$far/ok/mcp"))
+        let yes = signs(elsewhere(r, notes).pick("url"))
+        assert paste(r, other, yes).contains("belongs to no sign-in") && paste(r, notes, yes) == "null" && comes(r, notes, "connected")
+        let _ = r.ask(c.id, "mcp/sign-out", "{\"thing\":\"$notes\"}")
+        assert comes(r, notes, "sign-in")
+        let open = server_in(r, c.id, "open", at_url("http://mcp.example/mcp"))
+        assert r.ask(c.id, "mcp/sign-in", "{\"thing\":\"$open\",\"back\":\"${r.url}\"}").text.contains("starts with https")
+        assert r.get("/return/things?state=1").text.contains("Nothing waits for this")
+        let _ = r.ask("roam", "things/delete", "{\"thing\":\"$notes\"}")
+        assert kit.soon { => kit.pick(secrets(r), notes).is_empty() }
+    }
+}
+
+@tag("real")
+@timeout(secs: 240)
+test "the servers of mcp.json files come and go with them, and a project's only when someone turns them on" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let far = standin_at(r)?
+        let own = "${r.data}/mcp.json"
+        std.sys.write_text(own, "{\"mcpServers\":{\"house\":{\"url\":\"$far/ok/mcp\"},\"bad one\":{\"command\":\"x\"},\"off\":{\"command\":\"x\",\"enabled\":false},\"head\":{\"url\":\"$far/ok/mcp\",\"headers\":{\"A\":\"s3cret-head\"}}}}")?
+        assert kit.soon { => listed(r, "house") }
+        let wrong = r.ask("roam", "mcp/files", "{}")
+        assert kit.each(wrong.pick("own"), "server") == "bad one head" && !wrong.text.contains("s3cret-head")
+        let house = kit.pick(r.ask("roam", "mcp/list", "{}").text, "0.thing")
+        assert r.ask("roam", "mcp/configure", "{\"thing\":\"$house\",\"url\":\"$far/bare/mcp\"}").text.contains("set in Roam's mcp.json")
+        std.sys.write_text(own, "{\"mcpServers\":{\"house\":{\"url\":\"$far/bare/mcp\"}}}")?
+        assert kit.soon { => look_at(r, house).pick("url").ends_with("/bare/mcp") }
+        // A file that can't be read changes nothing, and what left it is gone.
+        std.sys.write_text(own, "{")?
+        assert kit.stays(2_000, { => listed(r, "house") })
+        std.sys.write_text(own, "{}")?
+        assert kit.soon { => !listed(r, "house") }
+
+        // The computer's servers run where a chat works. The project's file is only said to be there.
+        let shop = "${r.dir}/shop"
+        std.sys.Fs.make_dir_all("$shop/.pi")?
+        std.sys.write_text("${r.dir}/home/.config/pi/mcp.json", "{\"mcpServers\":{\"local\":{\"command\":\"${r.dir}/standin\",\"env\":{\"FROM\":\"the file\"}},\"notes\":{\"url\":\"$far/auth/mcp\"},\"same\":{\"url\":\"$far/ok/mcp\"},\"no\":{\"command\":\"x\",\"env\":{\"A\":\"$${B}\"}}}}")?
+        std.sys.write_text("$shop/.pi/mcp.json", "{\"mcpServers\":{\"shop\":{\"command\":\"${r.dir}/standin\",\"cwd\":\".pi\"},\"same\":{\"enabled\":false}}}")?
+        let c = r.chat(r.program().new_chat(shop))
+        assert kit.soon { => these(r, c) == "local notes same: connected sign-in connected" }
+        assert files_of(r, c).pick("project") == "false" && files_of(r, c).pick("files.1.there") == "true" && files_of(r, c).pick("files.1.off") == "true" && files_of(r, c).pick("files.0.wrong.0.server") == "no"
+        assert gives(r, c, "const say = async (name) => (await tools.mcp__local__env({ name })).content[0].text; return [await say('FROM'), (await say('PWD')).endsWith('/shop')]", "[\"the file\",true]")?
+        let set = r.ask(c.id, "mcp/set-files", "{\"at\":\"${c.id}\",\"project\":true}")
+        assert set.pick("machine") == "true" && set.pick("project") == "true"
+        assert kit.soon { => these(r, c) == "local notes shop: connected sign-in connected" }
+        assert gives(r, c, "return (await tools.mcp__shop__env({ name: 'PWD' })).content[0].text.endsWith('/shop/.pi')", "true")?
+
+        // One of a file is signed in to as any other, and a thing with its name and address is used instead of it.
+        let page = r.ask(c.id, "mcp/sign-in", "{\"thing\":\"${files_of(r, c).pick("thing")}\",\"server\":\"notes\",\"back\":\"${r.url}\"}")
+        assert kit.ran("curl", ["-s", signs(page.pick("url"))], []).contains("signed in to notes")
+        assert kit.soon { => these(r, c) == "local notes shop: connected connected connected" }
+        let _ = server_in(r, c.id, "notes", at_url("$far/auth/mcp"))
+        assert !files_of(r, c).pick("servers.1.instead").is_empty()
+        let _ = r.ask(c.id, "mcp/set-files", "{\"at\":\"${c.id}\",\"machine\":false,\"project\":false}")
+        assert files_of(r, c).pick("servers") == "[]" && gives(r, c, "return ALL_TOOLS.filter((t) => t.name.startsWith('mcp__local')).length", "0")?
+    }
+}
+
+@tag("real")
+@timeout(secs: 180)
+test "a chat on another computer has the servers of the files there, and they run and are asked there" {
+    provide { kit.Real } {
+        let r = mcp_roam()?
+        defer r.end()
+        let (far, box) = box_in(r)?
+        let web = standin_at(r)?
+        std.sys.Fs.make_dir_all("${far.dir}/home/.config/pi")?
+        std.sys.Fs.make_dir_all("${r.dir}/yard")?
+        std.sys.write_text("${far.dir}/home/.config/pi/mcp.json", "{\"mcpServers\":{\"there\":{\"command\":\"${r.dir}/standin\",\"env\":{\"FROM\":\"it's a file\"}},\"web\":{\"url\":\"$web/stream/mcp\"}}}")?
+        let c = r.chat(begun(r, "${r.dir}/yard", box).pick("id"))
+        assert kit.within(20, { => kit.each(files_of(r, c).pick("servers"), "status") == "connected connected" }) && files_of(r, c).pick("computer") == "box"
+        assert gives(r, c, "const say = async (name) => (await tools.mcp__there__env({ name })).content[0].text; return [await say('WHERE'), await say('FROM'), (await say('PWD')).endsWith('/yard'), (await tools.mcp__web__add({ a: 3, b: 4 })).structuredContent.sum]", "[\"far\",\"it's a file\",true,7]")?
+        // Where agents may not work, nothing of a file runs.
+        let _ = r.ask("roam", "computers/agents", "{\"thing\":\"$box\",\"on\":false}")
+        assert files_of(r, c).pick("problem").contains("Agents may not work on the computer box")
+        assert files_of(r, c).pick("servers") == "[]" && gives(r, c, "return ALL_TOOLS.filter((t) => t.name.startsWith('mcp__there')).length", "0")?
+    }
+}

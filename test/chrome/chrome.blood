@@ -99,6 +99,9 @@ priv fn Browser.takes(mut b: Browser, text: str) {
     }
 }
 
+/// The session of the page itself, for `send`.
+pub fn Browser.tab(b: Browser) -> str { b.tab.clone() }
+
 /// Asks for something of the debugging protocol and answers its result as JSON.
 pub fn Browser.send(mut b: Browser, session: str, method: str, params: str) -> str needs { Driving } {
     let text = b.asks(session, method, params)

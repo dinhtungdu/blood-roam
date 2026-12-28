@@ -362,7 +362,7 @@ For a chart, a form or a small tool that you make for a person, make a widget wi
 It runs in a frame that can't reach Roam, the person's sign-in or the page around it, whatever is in it. All methods it names are your plugin's own, and what `with` says is in each question to them, over anything that the frame says:
 
 - `page` is asked for the HTML, and answers `{"html": "…"}`. `key` has to change when another HTML should run.
-- `gets` are methods whose answers the frame has, now and whenever they change. `calls` are the ones it may ask, and each gets `frame` too, a name for this opening of it. A call can arrive twice, so give it a number and count it once. `gone` is told when the frame closes.
+- `gets` are methods whose answers the frame has, now and whenever they change. As a part does, it gets `{ "problem": "why" }` when your plugin says no or is down before it said anything. `calls` are the ones it may ask, and each gets `frame` too, a name for this opening of it. A call can arrive twice, so give it a number and count it once. `gone` is told when the frame closes.
 - `look` names CSS variables of the look that it gets.
 - `keeps` lets it keep one value in this browser, up to 1 MB, for the next time that it is opened with the same `with`: what it couldn't send yet, or where the person was. In the frame `roam.keep(value)` keeps it, and `roam.kept` is what was kept, or null.
 - `on-save` hears that it wants to save a file. `a.happened.fields` has the `frame`, a `name` and the `size`. Ask the person, and answer with `roam/save`. When `frame` is empty, the frame that asked is gone.

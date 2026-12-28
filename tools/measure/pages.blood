@@ -1,0 +1,143 @@
+/// How fast the page is, on a phone with a processor that is four times slower than this one, in a real Chrome.
+namespace measure
+
+/// Outside of a test whoever asks something of a browser that it can't do is told, and all ends.
+layer Loud: std.test.Asserts needs { std.sys.Stdio, kit.System } {
+    fn check(_site: u64, ok: bool) { if !ok {
+        std.sys.Stdio.eprintln("The browser did not do what it should.")
+        kit.System.exit_now(1)
+    } }
+}
+
+/// Notes when something is on the page for the first time, painted.
+const WATCH: str = """
+globalThis.came = {}
+const wants = { something: 'main a, main button, main textarea', chats: '.list a, .home a[href^="#1"]' }
+const look = () => { for (const [name, what] of Object.entries(wants)) if (!(name in came)) { const el = document.querySelector(what); if (el?.getClientRects().length) came[name] = performance.now() } requestAnimationFrame(look) }
+requestAnimationFrame(look)
+"""
+
+fn number_of(json: str) -> f64 { std.num.parse_f64(json) ?? 0.0 }
+
+fn wait(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// A phone that is signed in and has loaded all.
+fn phone(r: kit.Roam) -> Option<chrome.Browser> needs { kit.Real, std.test.Asserts } fails { kit.Broke } {
+    let c = chrome.open(390, 844)? ?? return .None
+    let _ = c.send(c.tab(), "Network.enable", "{}")
+    c.visit("${r.url}/?token=${r.token}")
+    let _ = c.shows("main a, main button")
+    wait(2_000)
+    .Some(move c)
+}
+
+fn slow(mut c: chrome.Browser, line: bool, rate: u64) needs { chrome.Driving } {
+    let _ = c.send(c.tab(), "Network.emulateNetworkConditions", "{\"offline\":false,\"latency\":${if line { 150i64 } else { 0i64 }},\"downloadThroughput\":${if line { 200_000i64 } else { -1i64 }},\"uploadThroughput\":${if line { 90_000i64 } else { -1i64 }}}")
+    let _ = c.send(c.tab(), "Emulation.setCPUThrottlingRate", "{\"rate\":$rate}")
+}
+
+/// The requests that the page made, and how much came: "12 requests, 300 kB". `only` leaves some out.
+fn requests(mut c: chrome.Browser, only: str) -> str needs { chrome.Driving } {
+    let got = c.run("(() => { const all = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')]$only; return [all.length, all.reduce((sum, r) => sum + r.transferSize, 0)] })()")
+    "${kit.pick(got, "0")} requests, ${short(number_of(kit.pick(got, "1")) / 1_000.0, 0)} kB"
+}
+
+/// The first load over a line of 1.6 Mbit/s, and once more with what the browser kept.
+fn first_load(r: kit.Roam, chats: u64) needs { kit.Real, std.test.Asserts } fails { kit.Broke } {
+    let c = phone(r)? ?? return
+    defer c.end()
+    let _ = c.send(c.tab(), "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${kit.quoted(WATCH)}}")
+    for name in ["first", "again"] {
+        if name == "first" { let _ = c.send(c.tab(), "Network.clearBrowserCache", "{}") }
+        let _ = c.run("sessionStorage.clear()")
+        c.visit("about:blank")
+        slow(mut c, true, 4)
+        c.visit(r.url)
+        for _ in 0..20 { if c.until("globalThis.came?.something") { break } }
+        let shown = number_of(c.run("came.something"))
+        let early = requests(mut c, ".filter((r) => r.responseEnd && r.responseEnd <= came.something)")
+        wait(8_000)
+        tell("page, $chats chats, $name time: something shows after", "${short(shown / 1_000.0, 2)} s, $early")
+        tell("page, $chats chats, $name time: the chats show after", "${short(number_of(c.run("came.chats ?? 0")) / 1_000.0, 2)} s, and in all ${requests(mut c, "")}")
+        slow(mut c, false, 1)
+    }
+}
+
+/// How many milliseconds after going somewhere something is painted. `there` is JavaScript that says so.
+fn opened(mut c: chrome.Browser, to: str, there: str) -> f64 needs { chrome.Driving } {
+    number_of(c.run("new Promise((done) => { const from = performance.now(); location.hash = ${kit.quoted(to)}; const look = () => ($there) ? requestAnimationFrame(() => done(performance.now() - from)) : performance.now() - from > 60000 ? done(60000) : requestAnimationFrame(look); look() })"))
+}
+
+fn shows(text: str) -> str { "[...document.querySelectorAll('#log .turn')].some((el) => el.textContent.includes(${kit.quoted(text)}) && el.getBoundingClientRect().height)" }
+
+/// How long the page had something to do until now, in seconds.
+fn spent(mut c: chrome.Browser) -> f64 needs { chrome.Driving } {
+    let all = std.json.Value.parse(kit.pick(c.send(c.tab(), "Performance.getMetrics", "{}"), "metrics")) ?? return 0.0
+    for i in 0..all.len() {
+        let one = (all.at(i) ?? .Null).encode()
+        if kit.pick(one, "name") == "TaskDuration" { return number_of(kit.pick(one, "value")) }
+    }
+    0.0
+}
+
+/// How much of the time the page was busy meanwhile, and for how long at a stretch. For 50 ms and more a finger notices it.
+fn busy(mut c: chrome.Browser, name: str, act: (mut chrome.Browser) -> ()) needs { chrome.Driving, std.sys.Stdio } {
+    let _ = c.run("(globalThis.stuck = [], globalThis.sees ??= (new PerformanceObserver((l) => stuck.push(...l.getEntries().map((e) => e.duration))).observe({ type: 'longtask' }), true))")
+    let _ = c.send(c.tab(), "Performance.enable", "{}")
+    let before = spent(mut c)
+    let from = std.sys.Clock.now()
+    act(mut c)
+    let share = (spent(mut c) - before) / ((std.sys.Clock.now() - from).to_f64() / 1_000_000_000.0)
+    let all = c.run("[stuck.length, Math.max(0, ...stuck)]")
+    tell(name, "${short(share * 100.0, 0)}% busy, ${kit.pick(all, "0")} times for 50 ms or more, the longest ${short(number_of(kit.pick(all, "1")), 0)} ms")
+}
+
+/// A chat of many messages: opening it, a far message by its address, scrolling back, an answer coming in, and typing.
+fn long_chat(r: kit.Roam, chats: [str], messages: u64) needs { kit.Real, std.test.Asserts } fails { kit.Broke } {
+    let long = r.chat(chats[0])
+    let other = chats[1].clone()
+    fill(long, messages)
+    let far = 0u64
+    let i: u64 = 0
+    for line in long.log().lines() {
+        if line.contains("\"text\":\"Question 40:") { far = i }
+        i += 1
+    }
+    tell("long: the log", "${long.log().len() / 1_000_000} MB")
+    let c = phone(r)? ?? return
+    defer c.end()
+    let _ = c.send(c.tab(), "Emulation.setCPUThrottlingRate", "{\"rate\":4}")
+    let last = shows("Answer ${messages / 2 - 1}:")
+    let brief = shows("Answer 1:")
+    let tries: [Vec<f64>; 3] = [[], [], []]
+    for _ in 0..3 {
+        tries[0].push(opened(mut c, long.id, last))
+        wait(1_000)
+        tries[1].push(opened(mut c, other, brief))
+        wait(1_000)
+        tries[2].push(opened(mut c, "", "document.querySelector('.home')"))
+        wait(1_000)
+    }
+    tell("long: opening it", times(tries[0].clone()))
+    tell("long: a short chat", times(tries[1].clone()))
+    tell("long: back to Home", times(tries[2].clone()))
+    tell("long: a far message by its address", "${short(opened(mut c, "${long.id}/m/$far", shows("Question 40:")), 0)} ms")
+    wait(2_000)
+    let _ = opened(mut c, other, brief)
+    let _ = opened(mut c, long.id, last)
+    wait(2_000)
+    busy(mut c, "long: 28,000 pixels back in 4 s") { mut b => for _ in 0..40 { let _ = b.run("(document.getElementById('log').scrollTop -= 700, new Promise((go) => setTimeout(go, 100)))") } }
+    let _ = c.run("(() => { const l = document.getElementById('log'); l.scrollTop = l.scrollHeight })()")
+    wait(1_000)
+    busy(mut c, "long: an answer coming in for 5 s") { mut _b =>
+        long.say("Go on")
+        for _ in 0..50 {
+            long.write("{\"kind\":\"delta\",\"text\":\"${said(1, 8)} \"}")
+            wait(100)
+        }
+    }
+    let _ = c.press(".write")
+    let _ = c.until("document.activeElement.matches('textarea')")
+    let keys = c.run("(async () => { const out = [], el = document.activeElement; for (const letter of 'How are the numbers of today?') { const from = performance.now(); el.setRangeText(letter, el.value.length, el.value.length, 'end'); el.dispatchEvent(new InputEvent('input', { bubbles: true })); out.push(performance.now() - from); await new Promise((go) => setTimeout(go, 60)) } return out })()")
+    tell("long: a letter typed", times(std.json.decode<Vec<f64>>(keys) ?? [0.0]))
+}

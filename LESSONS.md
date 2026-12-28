@@ -6,12 +6,12 @@ Things that cost time, and the reasons behind the design. All of it is about Blo
 
 On a Mac with Apple Silicon and macOS 15 or newer, with [Homebrew](https://brew.sh):
 
-    xcode-select --install          # clang, git and python3, if they aren't there
+    xcode-select --install          # clang and git, if they aren't there
     brew install llvm lld
 
 On Linux:
 
-    sudo apt-get install -y clang lld curl git jq python3 openssh-server
+    sudo apt-get install -y clang lld curl git openssh-server
 
 Then on both, the last line in the clone of this repo:
 
@@ -197,7 +197,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - A layer may only need shareable services when its own service is shareable. `std.sys.Env` isn't. Give such a layer the environment as an `EnvMap`.
 - A bundle takes no layers with arguments. Wrap one in a layer without.
 
-- `blood run measure.main` says how light and how fast the build in `bin/` is, and `python3 tools/measure.py` how fast its page is in a Chrome. Run it before and after a change that could make something slower.
+- `blood run measure.main` says how light and how fast the build in `bin/` is, and with a Chrome also how fast its page is. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - Put `r.port` in the name of a program that a test starts and looks for, as in `sleep 77.${r.port}`. Otherwise it finds another test's.
@@ -244,7 +244,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - What is drawn again costs more than what is asked. `setData` compares what comes with what is there, and draws nothing for the same.
 - **The code of all page plugins is 7.9 MB, and most of it is the same,** above all what reads and writes JSON. Packed with gzip it is 2.8 MB, and as one file with Brotli's large window 0.75 MB. So the first visit loads one file. A browser takes Brotli only over https or from its own computer. Else it is 2.8 MB.
 - **Page code is built with `--opt z`.** Without it all of it is 12.0 MB, or 0.96 MB with Brotli, and a draw takes a quarter to a third less. With 1,000 chats, opening another one draws for 32 ms instead of 24 on an M-series Mac, a diff of 2,700 lines for 75 instead of 56, and a letter in a document of 100 KB for 10 instead of 8. A phone takes some times as long. Leaving out the heaviest three plugins gave back more than half of what Brotli saved, so all have it. In a `--dev` build, as those of a person's plugins, it is better in every way: less than half as large, 2.3 to 4 times as fast, and built as quickly.
-- A headless Chrome draws some 20 pictures a second whatever the page does, so late frames say nothing there. `tools/measure.py` counts for how long the page is busy.
+- A headless Chrome draws some 20 pictures a second whatever the page does, so late frames say nothing there. `measure` counts for how long the page is busy.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
 - **A flex item keeps its `z-index` also when it isn't positioned.** So a row that was `sticky` and is made `static` still lies over what is moved onto it.

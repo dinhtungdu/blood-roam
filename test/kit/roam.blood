@@ -96,7 +96,7 @@ pub fn start() -> Roam needs { Real } fails { Broke } { start_as([], [])? }
 /// Starts a Roam that has plugins of `test/plugins`: `kit.start_with(["pages"])`.
 pub fn start_with(plugins: [str]) -> Roam needs { Real } fails { Broke } { start_as(plugins, [])? }
 
-/// Starts a Roam with plugins and with more in its environment, as "NAME=value".
+/// Starts a Roam with plugins and with more in its environment, as "NAME=value". `@DIR@` in a value is the test's folder.
 pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } { start_from(home()?, plugins, vars)? }
 
 /// The same with the programs in the `bin` of another folder.
@@ -105,7 +105,11 @@ pub fn start_from(home: str, plugins: [str], vars: [str]) -> Roam needs { Real }
     let dir = folder()?
     let (stand_in, model) = start_model(dir)?
     let env = env_for(dir, model)
-    for v in vars { env.push(v.clone()) }
+    for v in vars {
+        let name = v[0..(v.find("=") ?? v.len())].clone()
+        env.retain { e => !e.starts_with("$name=") }
+        env.push(v.replace("@DIR@", dir))
+    }
     try {
         std.sys.Fs.make_dir_all("$dir/data/run")?
         std.sys.write_text("$dir/models.json", models(model))?

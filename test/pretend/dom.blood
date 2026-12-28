@@ -20,8 +20,9 @@ const DOM: str = r##"(function dom(native) {
 
   // ---- Time
 
+  // What breaks in one is told to the window that set it.
   const later = (ms, go, every = 0) => {
-    shared.timers.push({ id: ++shared.last, at: shared.now + Math.max(0, ms || 0), go, every })
+    shared.timers.push({ id: ++shared.last, at: shared.now + Math.max(0, ms || 0), go: () => { try { go() } catch (error) { oops(error) } }, every })
     return shared.last
   }
   const drop = (id) => { shared.timers = shared.timers.filter((one) => one.id !== id) }
@@ -35,7 +36,7 @@ const DOM: str = r##"(function dom(native) {
       if (one.at > shared.now) native.clock((shared.now = one.at))
       if (one.every) one.at = shared.now + one.every
       else drop(one.id)
-      try { one.go() } catch (error) { oops(error) }
+      one.go()
     }
     if (end > shared.now) native.clock((shared.now = end))
   }
@@ -932,6 +933,8 @@ const DOM: str = r##"(function dom(native) {
     html: ({ what }) => need(what).outerHTML,
     // What a program on the page has under a name, as "board.items".
     held: ({ what }) => what.split(".").reduce((at, one) => at?.[one], globalThis),
+    // Runs a function that a program on the page has under a name.
+    call({ what, text }) { globalThis[what](text) },
     state: () => ({ hash: location.hash.slice(1), over: history.state?.over ?? 0, steps: step, title: document.title, copied: shared.copied, saved: shared.saved, opened: shared.opened }),
   }
   const asks = []

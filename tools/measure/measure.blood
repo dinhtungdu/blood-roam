@@ -1,9 +1,11 @@
 /// Measures how light and how fast the built Roam is, so that a change can be compared with what was before it:
-/// `blood run measure.main -- [idle] [news] [--home FOLDER] [--chats 3,1000] [--seconds 20]`.
+/// `blood run measure.main -- [idle] [news] [page] [long] [--home FOLDER] [--chats 3,1000] [--seconds 20] [--messages 10000]`.
 ///
 /// It starts the server of `FOLDER/bin` with a data folder and a port of its own, and ends it. All times are the middle of several tries.
 /// - idle: what all programs together use while nobody does anything, with a page open: CPU, wake-ups, memory.
 /// - news: how long until an open page hears of a change.
+/// - page: the first load on a phone over a slow line, and once more with what the browser kept.
+/// - long: a chat of many messages on that phone. This and `page` need a Chrome.
 namespace measure
 
 /// What a Mac says of a program, as `rusage_info_v0`.
@@ -238,8 +240,8 @@ fn after(args: [str], flag: str, otherwise: str) -> str {
     otherwise.clone()
 }
 
-fn measure(args: [str]) needs { kit.Real, Mac } fails { kit.Broke } {
-    let what = args.to_vec().filter { a => a == "idle" || a == "news" }
+fn measure(args: [str]) needs { kit.Real, Mac, std.test.Asserts } fails { kit.Broke } {
+    let what = args.to_vec().filter { a => a == "idle" || a == "news" || a == "page" || a == "long" }
     let home = after(args, "--home", kit.home()?)
     for count in after(args, "--chats", "3,1000").split(",") {
         let r = kit.start_from(home, [], [])?
@@ -252,11 +254,26 @@ fn measure(args: [str]) needs { kit.Real, Mac } fails { kit.Broke } {
         }
         if what.is_empty() || what.contains("idle") { idle(r, chats.len(), number(after(args, "--seconds", "20")))? }
         if what.is_empty() || what.contains("news") { news(r, chats)? }
+        if what.is_empty() || what.contains("page") {
+            let _ = kit.soon { => family(r.pid()).len() > 10 }
+            first_load(r, chats.len())?
+        }
+    }
+    if what.is_empty() || what.contains("long") {
+        let r = kit.start_from(home, [], [])?
+        defer r.end()
+        let chats: Vec<str> = []
+        for _ in 0..2 {
+            let c = r.new_chat()
+            fill(c, 4)
+            chats.push(c.id.clone())
+        }
+        long_chat(r, chats, number(after(args, "--messages", "10000")))?
     }
 }
 
 pub fn main() -> u8 {
-    provide { kit.Real, Mac } {
+    provide { kit.Real, Mac } { provide { Loud } {
         try {
             measure(std.os.args())?
             0
@@ -264,7 +281,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln(why)
             1
         } }
-    }
+    } }
 }
 
 test "numbers are short" { assert short(0.1549, 2) == "0.15" && short(12.0, 0) == "12" && short(3.05, 2) == "3.05" && times([3.0, 1.0, 2.0]) == "2 ms, at most 3 ms" }

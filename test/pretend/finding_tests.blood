@@ -1,0 +1,71 @@
+/// Finding a message and going to it, and how full a chat is.
+namespace pretend
+
+test "a message is found in the command menu while it is typed, and Enter opens it in its chat" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.chat("5", "Long")
+        r.log("5.1", turns(0, 60))
+        r.answers.insert("search/find", "{\"text\":\"question 3\",\"hits\":[{\"chat\":\"5\",\"conversation\":\"5.1\",\"message\":\"16\",\"title\":\"Long\",\"from\":\"person\",\"text\":\"Question 3\",\"marks\":[0,8]}],\"more\":true}")
+        r.open("")?
+        let p = r.page
+        r.key("mod+k")
+        r.write("question 3")
+        assert p.words(".message-hit b") == "Question" && p.count(".command-found [aria-selected]") == 1
+        r.key("enter")
+        r.wait(300)
+        assert p.hash() == "5.1/m/16" && !p.has("dialog[open]")
+        let at = p.top(".turn[key=\"item 16\"]") - p.top("#log")
+        assert at > 0 && at < 744 && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a chat in the archive is read and restored, but nobody writes in it" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.on_phone()
+        r.chat("5", "Away")
+        r.sessions[0].archived = 9
+        r.log("5.1", [asks("Đem cất đi"), answers("Done", 2), ends()])
+        r.answers.insert("search/find", "{\"text\":\"cất đi\",\"hits\":[{\"chat\":\"5\",\"conversation\":\"5.1\",\"message\":\"1\",\"title\":\"Away\",\"archived\":true,\"from\":\"person\",\"text\":\"Đem cất đi\"}]}")
+        r.open("-/search/cất đi")?
+        let p = r.page
+        r.press(".message-hit")
+        r.wait(50)
+        assert p.hash() == "5.1/m/1" && p.has(".put-away button") && !p.has("#message")
+        r.press(".put-away button")
+        assert r.sent("things@1/restore") == "{\"thing\":\"5\"}"
+        r.sessions[0].archived = 0
+        r.tell("sessions", "5")
+        assert p.has(".composer") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "how full a chat is, and shortening it from the box is a command and no message" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.chat("5", "Wood")
+        r.log("5.1", [asks("Say"), answers("Done", 2), ends()])
+        r.answers.insert("context/figures", "{\"conversation\":\"5.1\",\"context\":1200,\"window\":200000,\"last\":{},\"all\":{}}")
+        r.answers.insert("debug/steps", "{\"steps\":[]}")
+        r.open("5")?
+        let p = r.page
+        r.page.press("[runs=figures]")
+        r.rest()
+        assert p.words(".context-sheet").contains("200K")
+        r.press(".context-sheet header button")
+        r.wait(50)
+        assert !p.has(".context-sheet")
+        p.focus("#message")
+        r.write("/compact the till")
+        assert p.words("[takes-send]").contains("the till")
+        r.press(".send")
+        assert r.sent("context/shorten").contains("the till") && !r.was_asked("/api/sessions/5.1/say") && p.value("#message") == ""
+        r.log("5.1", [agent.Event { kind: "shorten", text: "the till" }, agent.Event { kind: "summary", text: "All of it", seen: 4 }])
+        assert p.words(".turns").contains("Summed up what is above") && !p.has(".stop") && r.wrong() == ""
+        p.close()
+    }
+}

@@ -1,0 +1,109 @@
+/// Boards as people and agents get them, through Roam's own checks. `test/pretend/boards_tests.blood` has two people that draw at once.
+namespace canvas.server
+
+priv fn owner(at: str, method: str, input: str) -> str needs { host.Reach } { inside.ask(inside.owner(), at, "canvas/$method", input) }
+
+priv fn a_board(dir: str) -> (str, str) needs { host.Reach } fails { host.Refused } {
+    let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+    (chat, kit.pick(inside.ask(inside.agents(chat), chat, "canvas/make-board", "{\"at\":\"$chat\",\"name\":\"Orders\"}"), ""))
+}
+
+const BOXES: str = r#"[{"kind":"rect","name":"a","w":180,"h":80,"text":"Order comes in"},{"kind":"rect","name":"b","x":260,"w":180,"h":80,"text":"Check the stock"},{"kind":"line","from":"a","to":"b"}]"#
+
+test "an agent draws a diagram, reads it and sees it, and is told what can't be drawn" {
+    provide { kit.Real, host.Posix } {
+        assert kit.work_in(kit.folder()?)
+        provide { Canvas } {
+        let dir = inside.run_plugin("canvas", about())?
+        defer kit.sweep(dir)
+        // The layer made its tables where the test began, and the plugin's folder needs them too.
+        assert tables()?
+        let (chat, one) = a_board(dir)?
+        let pi = inside.agents(chat)
+        assert kit.pick(inside.ask(pi, chat, "canvas/draw", "{\"thing\":\"$one\",\"items\":$BOXES}"), "items") == "[\"i1\",\"i2\",\"i3\"]"
+        assert inside.ask(pi, chat, "canvas/draw", "{\"thing\":\"$one\",\"items\":[{\"kind\":\"text\",\"text\":\"lost\"},{\"kind\":\"line\",\"from\":\"i1\",\"to\":\"nobody\"}]}").contains("can't hold on to \"nobody\"")
+        for bad in ["{\"kind\":\"rect\",\"w\":10}", "{\"kind\":\"star\"}", "{\"kind\":\"rect\",\"w\":10,\"h\":10,\"color\":\"pink\"}", "{\"kind\":\"pencil\",\"points\":[1,2,3]}", "{\"kind\":\"text\",\"text\":\" \"}", "{\"kind\":\"rect\",\"x\":2000000,\"w\":10,\"h\":10}"] { assert kit.pick(inside.ask(pi, chat, "canvas/draw", "{\"thing\":\"$one\",\"items\":[$bad]}"), "rev").is_empty() }
+        // One that isn't there is left out, and the line goes along with its box.
+        assert kit.pick(inside.ask(pi, chat, "canvas/change", "{\"thing\":\"$one\",\"items\":[{\"id\":\"i2\",\"y\":200},{\"id\":\"never\",\"y\":1}]}"), "items") == "[\"i2\"]"
+        let all = owner(chat, "read", "{\"thing\":\"$one\"}")
+        assert kit.each(kit.pick(all, "items"), "id") == "i1 i2 i3" && kit.pick(all, "items.2.y") == "86.0" && kit.pick(all, "items.0.by") == "agent"
+        let seen = inside.ask(pi, chat, "canvas/view", "{\"thing\":\"$one\",\"region\":{\"x\":-20,\"y\":-20,\"w\":240,\"h\":140}}")
+        assert kit.pick(seen, "image.data").starts_with("iVBORw0KGgo") && kit.each(kit.pick(seen, "items"), "id") == "i1 i3"
+        let names = inside.from(pi, chat)
+        names.method = "expand"
+        names.input = "{\"of\":{\"thing\":\"$one\"},\"label\":\"Orders\"}"
+        let read = host.Plugin.call(names) ?? ""
+        assert kit.pick(read, "text").contains("Check the stock")
+        }
+    }
+}
+
+test "words of two are both kept, and a view with a note is a person's message, once" {
+    provide { kit.Real, host.Posix } {
+        assert kit.work_in(kit.folder()?)
+        provide { Canvas } {
+        let dir = inside.run_plugin("canvas", about())?
+        defer kit.sweep(dir)
+        // The layer made its tables where the test began, and the plugin's folder needs them too.
+        assert tables()?
+        let (chat, one) = a_board(dir)?
+        let note = kit.pick(owner(chat, "draw", "{\"thing\":\"$one\",\"items\":[{\"kind\":\"text\",\"text\":\"buy milk\"}]}"), "items.0")
+        for words in ["buy milk and tea", "go and buy milk"] { let _ = owner(chat, "change", "{\"thing\":\"$one\",\"items\":[{\"id\":\"$note\",\"was\":\"buy milk\",\"text\":\"$words\"}]}") }
+        assert kit.pick(owner(chat, "read", "{\"thing\":\"$one\"}"), "items.0.text") == "go and buy milk and tea"
+        let sent = "{\"thing\":\"$one\",\"frame\":\"f\",\"number\":1,\"view\":{\"x\":0,\"y\":0,\"w\":400,\"h\":300},\"note\":\"Is <this> right?\"}"
+        assert owner(chat, "send", sent) == "null" && owner(chat, "send", sent) == "null"
+        let told: Vec<kit.Event> = []
+        for e in (kit.Chat { data: "$dir/data", id: chat.clone() }).events() { if e.entry == "canvas/sent" { told.push(e.clone()) } }
+        assert told.len() == 1 && told[0].text.contains("<region x=\"0.0\" y=\"0.0\" w=\"400.0\" h=\"300.0\"/>") && told[0].text.contains("<note>Is &lt;this&gt; right?</note>")
+        }
+    }
+}
+
+test "who only looks can't draw, who may write can't clear, and no agent can" {
+    provide { kit.Real, host.Posix } {
+        assert kit.work_in(kit.folder()?)
+        provide { Canvas } {
+        let dir = inside.run_plugin("canvas", about())?
+        defer kit.sweep(dir)
+        // The layer made its tables where the test began, and the plugin's folder needs them too.
+        assert tables()?
+        let (chat, one) = a_board(dir)?
+        let _ = owner(chat, "draw", "{\"thing\":\"$one\",\"items\":$BOXES}")
+        let me = inside.from(inside.owner(), "roam")
+        let stroke = "{\"thing\":\"$one\",\"items\":[{\"id\":\"k1\",\"kind\":\"pencil\",\"points\":[0,500,40,520]}]}"
+        let _ = host.people(me, "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"viewer\"}")?
+        for x in [("draw", stroke.clone()), ("erase", "{\"thing\":\"$one\",\"items\":[\"i1\"]}"), ("change", "{\"thing\":\"$one\",\"items\":[{\"id\":\"i1\",\"x\":5}]}"), ("clear", "{\"thing\":\"$one\"}")] { assert inside.ask(inside.kim(), chat, "canvas/${x.0}", x.1).contains("role") }
+        assert inside.ask(inside.kim(), chat, "canvas/here", "{\"thing\":\"$one\",\"frame\":\"k\",\"view\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1},\"drafts\":[{\"id\":\"x\",\"kind\":\"text\",\"text\":\"x\"}]}").contains("not draw on it")
+        let _ = host.people(me, "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"participant\"}")?
+        assert kit.pick(inside.ask(inside.kim(), chat, "canvas/draw", stroke), "items") == "[\"k1\"]" && inside.ask(inside.kim(), chat, "canvas/clear", "{\"thing\":\"$one\"}").contains("role")
+        assert !(inside.ask(inside.agents(chat), chat, "canvas/clear", "{\"thing\":\"$one\"}") == "null")
+        let all = owner(chat, "read", "{\"thing\":\"$one\"}")
+        assert kit.each(kit.pick(all, "items"), "id") == "i1 i2 i3 k1" && kit.pick(all, "items.3.by") == "Kim"
+        assert owner(chat, "clear", "{\"thing\":\"$one\"}") == "null" && kit.pick(owner(chat, "read", "{\"thing\":\"$one\"}"), "items") == "[]"
+        }
+    }
+}
+
+/// An agent draws three strokes while Kim has the board open. Answers how many of them she sees being drawn, and how many agents are there after it.
+priv fn drawn_before(open: std.sync.Mutex<Known>) -> (u64, u64) needs { sql.Db, std.sys.Clock, std.sys.Fs } fails { sql.Error, host.Refused } {
+    let part = Region { x: 0.0, y: 0.0, w: 9.0, h: 9.0 }
+    let kim = roam.Who { kind: "person", id: "5", name: "Kim" }
+    let _ = open.with { mut k => k.hear(Here { thing: "7", frame: "k", view: part.clone() }, kim, time())? }
+    let some: Vec<Draw> = []
+    for n in 0..3 { some.push(Draw { kind: "pencil", points: [1.0, 1.0, 5.0, 5.0 + n.to_f64()] }) }
+    walk(open, ToDraw { thing: "7", items: some.clone() }, "agent-1", roam.Who { kind: "agent", id: "9", name: "Agent" })
+    let seen = open.with { mut k => k.rows("7") }
+    let _ = draw_as(open, host.Call { method: "draw", call: "c", input: "", by: roam.Who { kind: "agent", id: "9" } }, ToDraw { thing: "7", items: some })?
+    leave(open, "agent-1", "9")
+    (seen[1].drafts.len(), open.with({ mut k => k.rows("7") }).len() - 1)
+}
+
+test "who has a board open sees how an agent draws, and it is gone when it is done" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, sql.sqlite.Memory } {
+        make_tables()?
+        let open = nobody()
+        let got = drawn_before(open) ?? (0, 9)
+        let _ = std.sync.Mutex.into_inner(move open)
+        assert got.0 == 3 && got.1 == 0 && items("7")?.len() == 3
+    }
+}

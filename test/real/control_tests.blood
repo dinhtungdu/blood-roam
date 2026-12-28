@@ -1,0 +1,190 @@
+/// Plugins as the owner and agents handle them: on and off, a copy to change, and those of others from Git or a folder. The page of them is in `test/pretend/settings_tests.blood`.
+namespace real
+
+/// Asks the plugin `control` as the owner.
+priv fn control(r: kit.Roam, method: str, input: str) -> str needs { std.sys.Net } { provide { kit.Door.Real } { r.ask("roam", "control/$method", input).text } }
+
+/// One thing that the list says of a plugin.
+priv fn said_of(r: kit.Roam, name: str, what: str) -> str needs { std.sys.Net } {
+    let all = kit.pick(control(r, "list", "null"), "plugins")
+    let i: u64 = 0
+    while !kit.pick(all, "$i.name").is_empty() {
+        if kit.pick(all, "$i.name") == name { return kit.pick(all, "$i.$what") }
+        i += 1
+    }
+    "it isn't there"
+}
+
+/// Has the page do something that takes a while, and answers what came of it.
+priv fn begins(r: kit.Roam, input: str) -> str needs { std.sys.Clock, std.sys.Net } {
+    let _ = control(r, "begin", input)
+    let _ = kit.within(200, { => kit.pick(control(r, "list", "null"), "doing") == "[]" })
+    kit.pick(control(r, "list", "null"), "last.text")
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a plugin is turned off and on, not without those that need it, and only by the owner" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/run/control.sock") ?? false }
+        for name in std.sys.Fs.list("${r.home}/plugins")? { assert !(std.sys.Fs.read_text("${r.home}/plugins/${name.name}/README.md") ?? "").is_empty() }
+        assert said_of(r, "sidebar", "needs") == "[\"chats\"]" && !said_of(r, "sidebar", "about").is_empty() && kit.pick(control(r, "look", "{\"name\":\"home\"}"), "readme").starts_with("Home has the message box")
+        assert control(r, "switch", "{\"names\":[\"frame\"],\"on\":false}").contains("it draws the page") && control(r, "switch", "{\"names\":[\"chats\"],\"on\":false}").contains("sidebar can't work without chats")
+        assert control(r, "switch", "{\"names\":[\"inbox\"],\"on\":false}").contains("inbox is off") && said_of(r, "inbox", "state") == "off"
+        // It is gone from the page, but not from the safe one, and whoever asks it reads why.
+        assert !kit.each(r.get("/api/page").text, "name").contains("inbox") && kit.each(r.get("/api/page/built-in").text, "name").contains("inbox")
+        assert kit.soon({ => r.bin("plugin", ["ask", "inbox", "list"]).contains("inbox is turned off") }) && r.bin("plugin", ["list"]).contains("inbox  off")
+        assert r.bin("plugin", ["on", "inbox"]).contains("inbox is on") && kit.soon { => said_of(r, "inbox", "state") == "live" }
+        assert control(r, "switch", "{\"names\":[\"chats\",\"sidebar\"],\"on\":false}").contains("are off") && control(r, "switch", "{\"names\":[\"sidebar\"],\"on\":true}").contains("sidebar can't work without chats") && control(r, "switch", "{\"names\":[\"sidebar\",\"chats\"],\"on\":true}").contains("are on")
+        // Whatever role someone else has. What agents may use is another matter.
+        let ann = r.owner()?.let_in("Ann", "roam", "admin")?
+        for x in [("list", "null"), ("switch", "{\"names\":[\"inbox\"],\"on\":false}"), ("look-up", "{\"source\":\"/tmp\"}"), ("begin", "{\"what\":\"apply\",\"name\":\"models\"}")] { assert ann.ask("roam", "control/${x.0}", x.1).text.contains("Only the owner of this computer") }
+        assert ann.ask("roam", "control/tools", "{\"at\":\"roam\"}").pick("may") == "true"
+        // Roam's own code is rebuilt from the page too, once there is a copy of it. `rebuild_tests.blood` does it for real.
+        assert begins(r, "{\"what\":\"core\"}").contains("There is no copy of Roam's own code yet")
+        // An agent does the same with its tools.
+        let c = r.new_chat()
+        r.say(c, kit.steps([kit.run("control__switch", "{\"names\":[\"modeltools\"],\"on\":false}"), kit.run("control__switch", "{\"names\":[\"modeltools\"],\"on\":true}")]))?
+        assert c.results()[0].contains("modeltools is off") && c.result().contains("modeltools is on")
+    }
+}
+
+priv fn git(repo: str, words: [str]) -> str needs { std.sys.Process } {
+    let all = ["-C", repo.clone(), "-c", "user.name=Ann", "-c", "user.email=ann@example.com"].to_vec()
+    for w in words { all.push(w.clone()) }
+    kit.ran("git", all, []).trim().clone()
+}
+
+@tag("real")
+@timeout(secs: 600)
+test "a plugin of someone else is seen before it is built, installed, updated and taken away" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/run/control.sock") ?? false }
+        // A repository with one, as `plugin new` makes it, and a link in it that points at the owner's secret.
+        let repo = "${r.dir}/repo"
+        let _ = r.bin("plugin", ["new", "ann.clock"])
+        std.sys.Fs.make_dir_all("$repo/plugins")?
+        std.sys.Fs.rename("${r.data}/plugins/ann.clock", "$repo/plugins/clock")?
+        std.sys.write_text("$repo/plugins/clock/plugin.json", "{\"name\":\"ann.clock\",\"title\":\"Clock\",\"about\":\"Shows the time.\",\"version\":\"1.0\"}")?
+        std.sys.write_text("$repo/plugins/clock/README.md", "# Clock\n\nReads the time.\n")?
+        let _ = kit.ran("ln", ["-s", "${r.data}/token", "$repo/plugins/clock/secret"], [])
+        for words in [["init", "-q", "-b", "main"].to_vec(), ["add", "-A"].to_vec(), ["commit", "-qm", "The first version"].to_vec()] { let _ = git(repo, words) }
+
+        assert control(r, "look-up", "{\"source\":\"npm:clock\"}").contains("never come from npm") && control(r, "look-up", "{\"source\":\"file://${r.dir}/nowhere\"}").contains("can't be fetched")
+        let found = control(r, "look-up", "{\"source\":\"file://$repo\"}")
+        let ticket = kit.pick(found, "ticket")
+        assert kit.pick(found, "author") == "Ann" && kit.pick(found, "plugins.0.title") == "Clock" && kit.pick(found, "plugins.0.problem").is_empty()
+        // The link is a file with an address in it, and shows nothing from elsewhere.
+        assert !(std.sys.Fs.read_text("${r.data}/plugin-data/control/staged/$ticket/plugins/clock/secret") ?? "").contains(r.token) && said_of(r, "ann.clock", "state") == "it isn't there"
+        assert begins(r, "{\"what\":\"install\",\"name\":\"$ticket\"}").contains("ann.clock is live")
+        assert r.bin("plugin", ["ask", "ann.clock", "press"]).contains("\"count\":1") && kit.each(r.get("/api/page").text, "name").contains("ann.clock") && kit.pick(control(r, "look", "{\"name\":\"ann.clock\"}"), "readme") == "Reads the time."
+
+        // An update is seen first. What was changed here meanwhile is put aside.
+        let id = kit.pick(control(r, "list", "null"), "sources.0.id")
+        let first = git(repo, ["rev-parse", "HEAD"])
+        let source = "$repo/plugins/clock/server/ann.clock.blood"
+        std.sys.write_text(source, std.sys.Fs.read_text(source)?.replace("k.count += 1", "k.count += 10"))?
+        let _ = git(repo, ["commit", "-qam", "Count by ten"])
+        assert kit.pick(control(r, "check", "null"), "0.newer") == git(repo, ["rev-parse", "HEAD"])
+        let page = "${r.data}/plugins/ann.clock/page/ann.clock.blood"
+        std.sys.write_text(page, "${std.sys.Fs.read_text(page)?}// mine\n")?
+        let update = control(r, "look-at-update", "{\"name\":\"$id\"}")
+        assert kit.pick(update, "news") == "[\"Count by ten\"]" && kit.pick(update, "edited") == "[\"plugins/clock/page/ann.clock.blood\"]"
+        assert begins(r, "{\"what\":\"update\",\"name\":\"$id\",\"commit\":\"$first\"}").contains("has changed again since you saw")
+        let _ = begins(r, "{\"what\":\"update\",\"name\":\"$id\",\"commit\":\"${kit.pick(update, "commit")}\"}")
+        assert r.bin("plugin", ["ask", "ann.clock", "press"]).contains("\"count\":11") && git("${r.data}/plugin-data/control/sources/$id", ["stash", "list"]).contains("Before the update")
+        // One that doesn't build changes nothing.
+        std.sys.write_text(source, "${std.sys.Fs.read_text(source)?}broken\n")?
+        let _ = git(repo, ["commit", "-qam", "Oops"])
+        let _ = begins(r, "{\"what\":\"update\",\"name\":\"$id\",\"commit\":\"${git(repo, ["rev-parse", "HEAD"])}\"}")
+        assert r.bin("plugin", ["ask", "ann.clock", "press"]).contains("\"count\":21") && said_of(r, "ann.clock", "state") == "live"
+        assert control(r, "remove", "{\"name\":\"$id\"}").contains("is gone") && said_of(r, "ann.clock", "state") == "it isn't there" && std.sys.Fs.exists("${r.data}/plugin-data/ann.clock/kept.json")?
+
+        // An agent has to ask the owner first, and a no leaves nothing behind.
+        let _ = git(repo, ["reset", "-q", "--hard", "HEAD~1"])
+        let c = r.new_chat()
+        let _ = r.program().say(c.id, kit.run("control__install", "{\"source\":\"file://$repo\"}"))
+        assert kit.soon { => r.get("/api/requests").text.contains("Install Clock from") || r.get("/api/requests").text.contains("Clock 1.0: Shows the time.") }
+        let asked = r.get("/api/requests")
+        assert asked.text.contains("It runs on this computer as you")
+        let _ = r.post("/api/sessions/${asked.pick("0.conversation")}/answer", "{\"call\":\"${asked.pick("0.call")}\",\"value\":null}")
+        assert c.is_done() && c.result().contains("They said no.") && std.sys.Fs.list("${r.data}/plugin-data/control/staged")?.is_empty()
+    }
+}
+
+@tag("real")
+@timeout(secs: 400)
+test "a plugin for old libraries is updated to today's, and is told what they don't have any more" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        assert kit.soon { => std.sys.Fs.exists("${r.data}/run/control.sock") ?? false }
+        // A folder stays the person's. This plugin uses a function that only the first libraries have.
+        let folder = "${r.dir}/mine"
+        let _ = kit.ran("cp", ["-R", "${r.home}/test/old_plugin", folder.clone()], [])
+        std.sys.write_text("$folder/plugin.json", "{\"name\":\"old\",\"title\":\"Old\",\"about\":\"x\",\"version\":\"1.0\"}")?
+        let source = "$folder/server/old.blood"
+        let text = std.sys.Fs.read_text(source)?
+        std.sys.write_text(source, text.replace("    if c.method == \"press\" {", "    let _ = host.keys_of(\".\", c.conversation) ?? []\n    if c.method == \"press\" {"))?
+        let ticket = kit.pick(control(r, "look-up", "{\"source\":\"$folder\"}"), "ticket")
+        assert begins(r, "{\"what\":\"install\",\"name\":\"$ticket\"}").contains("old is live") && said_of(r, "old", "libraries") == "1"
+        let no = control(r, "update-libraries", "{\"name\":\"old\"}")
+        assert no.contains("keys_of") && no.contains("the old version stays live") && r.bin("plugin", ["ask", "old", "press"]).contains("\"count\":1")
+        // Its author takes out both that and what today's Blood refuses.
+        std.sys.write_text(source, std.text.join(text.lines().filter { l => !l.contains("(given ??") }, "\n"))?
+        assert control(r, "apply", "{\"name\":\"old\"}").contains("old is live") && kit.pick(std.sys.Fs.read_text("${r.data}/run/old.sock.about")?, "roam") != "1" && r.bin("plugin", ["ask", "old", "press"]).contains("\"count\":2")
+        let _ = control(r, "remove", "{\"name\":\"${kit.pick(control(r, "list", "null"), "sources.0.id")}\"}")
+        assert std.sys.Fs.exists("$folder/plugin.json")?
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "a switch for a tool holds for the agents of a place, also for a subagent there and by the command" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let shop = r.ask("roam", "chats/make-project", "{\"at\":\"roam\",\"name\":\"Shop\"}").pick("")
+        let c = r.chat(r.program().new_chat(r.dir, shop))
+        for x in [("roam", "bash", false), (shop.clone(), "bash", true), (c.id.clone(), "inbox", false), (c.id.clone(), "wait", false)] { assert r.ask(x.0, "control/switch-tool", "{\"at\":\"${x.0}\",\"tool\":\"${x.1}\",\"on\":${x.2}}").status == 200 }
+        r.say(c, kit.steps([kit.bash("echo it-runs"), kit.bash("plugin ask inbox list; true")]))?
+        assert c.results()[0].contains("it-runs") && c.result().contains("switched off for agents here")
+        let waits = "RUN! {\"name\":\"wait\",\"input\":{\"seconds\":1,\"reason\":\"x\"}}"
+        r.say(c, waits)?
+        assert c.result().contains("the tool wait is switched off here")
+        r.say(c, kit.run("subagents__spawn", "{\"name\":\"scout\",\"task\":${kit.quoted(waits)}}"))?
+        assert kit.soon { => r.chat("${c.id}.2").result().contains("the tool wait is switched off here") }
+        // Without scripts there are no tools of plugins, and what a script answers can be cut shorter.
+        let _ = r.ask(c.id, "control/set-output", "{\"at\":\"${c.id}\",\"most_tokens\":300}")
+        r.say(c, kit.run("codemode", "{\"code\":\"return \\\"long \\\".repeat(5000)\"}"))?
+        assert c.result().len() < 4_000
+        let _ = r.ask("roam", "control/switch-tool", "{\"at\":\"roam\",\"tool\":\"codemode\",\"on\":false}")
+        let _ = r.program().say(c.id, "RUN! {\"name\":\"things__list\",\"input\":{}}")
+        assert c.is_done() && c.log().contains("scripts are switched off here") && r.ask("roam", "control/switch-tool", "{\"at\":\"roam\",\"tool\":\"nothing\",\"on\":false}").text.contains("There is no tool or plugin named nothing")
+    }
+}
+
+@tag("real")
+test "a new chat begins with what is set for its place, and what the person says counts first" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let shop = r.ask("roam", "chats/make-project", "{\"at\":\"roam\",\"name\":\"Shop\"}").pick("")
+        std.sys.Fs.make_dir_all("${r.dir}/shop")?
+        assert r.ask("roam", "chats/set-defaults", "{\"at\":\"$shop\",\"cwd\":\"${r.dir}/nowhere\"}").text.contains("There is no folder") && r.ask("roam", "chats/set-defaults", "{\"at\":\"$shop\",\"model\":\"anthropic/nope\"}").status == 400
+        let _ = r.ask("roam", "chats/set-defaults", "{\"at\":\"roam\",\"model\":\"anthropic/test\",\"level\":\"high\"}")
+        let set = r.ask("roam", "chats/set-defaults", "{\"at\":\"$shop\",\"cwd\":\"${r.dir}/shop\"}")
+        assert set.pick("now.model") == "anthropic/test" && set.pick("own.model").is_empty()
+        let one = r.post("/api/sessions", "{\"at\":\"$shop\"}")
+        assert one.pick("cwd").ends_with("/shop") && r.chat(one.pick("id")).log().contains("\"model\":\"anthropic/test\"") && r.chat(one.pick("id")).log().contains("\"text\":\"high\"")
+        let two = r.post("/api/sessions", "{\"at\":\"$shop\",\"cwd\":\"${r.dir}\",\"model\":\"anthropic/test\",\"level\":\"low\"}")
+        assert r.chat(two.pick("id")).log().contains("\"text\":\"low\"") && r.ask("roam", "chats/set-defaults", "{\"at\":\"${two.pick("id")}\",\"cwd\":\"${r.dir}\"}").text.contains("no chat starts in a chat")
+        // A person's colors are theirs alone.
+        let ann = r.owner()?.let_in("Ann", "roam", "admin")?
+        assert r.ask("roam", "preferences/set", "{\"theme\":\"dark\"}").pick("theme") == "dark" && ann.ask("roam", "preferences/mine", "null").pick("theme") == "system" && r.ask("roam", "preferences/set", "{\"theme\":\"pink\"}").status == 400
+    }
+}

@@ -14,7 +14,7 @@ The agent can run any command as you, so keep the link private, and let only peo
   does not come up gives way to the one before it.
 - `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing. `news.blood` hears what changed, `log.blood` cuts a chat's log in parts, and `page.blood` has what a browser loads first.
 - `test/` has what the tests share and the tests that start programs. The others are next to what they test. None needs a key. [AGENTS.md](AGENTS.md) says how to run them.
-- `tools/` builds Roam, keeps the libraries of older versions and makes the copy for GitHub. `tools/measure` measures how light the build in `bin/` is and how fast its news comes, and `tools/measure.py` how fast the page is in a Chrome.
+- `tools/` builds Roam, keeps the libraries of older versions and makes the copy for GitHub. `tools/measure` measures how light the build in `bin/` is and how fast its news comes, and in a Chrome how fast the page is.
 - A session is a chat's place, and in it are conversations, `sessions/SESSION/1`, `2` and so on. `host/sessions.blood` describes the files.
 - `agent/` answers one conversation in a process of its own and writes every event to that conversation's `log.jsonl`.
   An agent whose tools all wait ends too, and the server starts one again when it is time. A tool call is written down before it runs. When an agent is cut off, the server starts another one that goes on from there. Pictures go in the session's `images/`, and what people attach in its `files/`.

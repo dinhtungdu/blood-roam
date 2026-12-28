@@ -1,5 +1,5 @@
 /// Another computer, which is an SSH server on this one: the system's own `sshd`, without rights of its own, with keys that are made for the test.
-/// What runs through it has `WHERE=far` in its environment, and that is all that tells it from what runs here.
+/// What runs through it has `WHERE=far` in its environment and an empty home folder, `far/home`, and that is all that tells it from what runs here.
 namespace kit
 
 /// `key` is the public part of the host's key, and `cache` where Roam puts files there.
@@ -9,7 +9,7 @@ pub struct Far { pub dir: str, pub port: u16, pub user: str, pub key: str, pub c
 pub fn far(dir: str) -> Far needs { Real } fails { Broke } {
     try {
         let own = "$dir/far"
-        std.sys.Fs.make_dir_all(own)?
+        std.sys.Fs.make_dir_all("$own/home")?
         for key in ["first", "second"] { let _ = ran("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", "$own/$key"], []) }
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$own/keys"), .CreateNew, 0o600)?
         std.sys.Fs.close_quiet(move fd)
@@ -31,7 +31,7 @@ pub fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
 }
 
 priv fn Far.run(f: Far, key: str) needs { Real } fails { Broke } {
-    let conf = "Port ${f.port}\nListenAddress 127.0.0.1\nHostKey ${f.dir}/$key\nAuthorizedKeysFile ${f.dir}/keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes no\nSetEnv WHERE=far XDG_CACHE_HOME=${f.cache}\nPidFile ${f.dir}/pid\n"
+    let conf = "Port ${f.port}\nListenAddress 127.0.0.1\nHostKey ${f.dir}/$key\nAuthorizedKeysFile ${f.dir}/keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes no\nSetEnv WHERE=far HOME=${f.dir}/home XDG_CACHE_HOME=${f.cache}\nPidFile ${f.dir}/pid\n"
     std.sys.write_text("${f.dir}/conf", conf) catch { e => fail trouble(e) }
     let parent = std.sys.Process.pid().to_i32()
     if System.fork() == 0 {

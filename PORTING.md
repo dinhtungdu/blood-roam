@@ -312,7 +312,7 @@ The design for `widgets`, and for any other plugin that runs HTML with a script 
 - What it reports is told to the agent as data, on one line each, with who reported it.
 - Roam's own page is in no frame of anyone (`frame-ancestors`).
 
-`test/widgets.sh` has a widget that tries all of it, some forty ways.
+`test/chrome/attack.blood` is a widget that tries all of it, some forty ways.
 
 **What it can do, as in Pi.** It can send what it knows to any https address: its state, and the names of who has it open. It can send to the agent without a press. A script that never ends can hold up its frame, and in some browsers the page.
 
@@ -333,7 +333,7 @@ Measured on an M1, in a headless Chrome with a phone's size: a move is drawn in 
 - A page shows what its person did at once, keeps it in a list, and sends it in order. What is in the list lies over what the server says, until the server's number has it. The list is kept in the browser, so it outlives a reload, a crash of the plugin and a server that is away.
 - What is under way, such as cursors, half strokes and what each one sees, is only in memory and goes along with the news, ten times a second at most. In Pi it is thirty.
 
-`test/canvas.sh` has two people draw while the plugin and the server are killed and a page is closed.
+`test/pretend/boards_tests.blood` has two people draw while the plugin and the server are killed and a page is closed.
 
 **For a tidy diagram.** In Pi the agent works out where each word and each end of an arrow goes, from the numbers alone. Here a box has its words in it, and a line can say `from` and `to`. The server finds the place of both, and lines follow a box that moves. The agent sees the board as Pi's does, as a picture with a grid of the board's units.
 

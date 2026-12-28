@@ -1,0 +1,63 @@
+/// What was said is found: in several languages, only by who may see the chat, and also after a crash or without an index. How words are cut and compared is in `plugins/search/server/words.blood`.
+namespace real
+
+/// The chats in which words are found, as who asks sees them, the newest first.
+priv fn found_by(p: kit.Person, at: str, words: str) -> str needs { std.sys.Net } {
+    let got = provide { kit.Door.Real } { p.ask(at, "search/find", "{\"text\":${kit.quoted(words)},\"typing\":true}").pick("hits") }
+    let out: Vec<str> = []
+    for id in kit.each(got, "chat").split(" ") { if !id.is_empty() && !out.contains(id) { out.push(id.clone()) } }
+    std.text.join(out, " ")
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "words are found in every chat that someone may see, in several languages, and still after a crash" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let me = r.program()
+        let shop = r.ask("roam", "chats/make-project", "{\"at\":\"roam\",\"name\":\"Cà phê\"}").pick("")
+        let one = r.chat(me.new_chat(r.dir, shop))
+        let two = r.new_chat()
+        let three = r.new_chat()
+        r.say(one, "Chúng ta bán cà phê ở Đường Láng, hoà bình.")?
+        r.say(two, "The till of the shop is in src/next/diff.ts, and 我们解压，缩小了文件。")?
+        r.say(three, "Bạn của tôi thích trà. The new till is red")?
+        for x in [("till", "${three.id} ${two.id}"), ("next/diff.ts", two.id.clone()), ("\"till red\"", ""), ("ban ca phe", one.id.clone()), ("duong lang", one.id.clone()), ("hòa", one.id.clone()), ("解压", two.id.clone()), ("压缩", ""), ("new til", three.id.clone())] { assert found_by(me, "roam", x.0) == x.1 }
+        // Of two that fit, the one with the same marks comes first.
+        assert found_by(me, "roam", "bán").starts_with(one.id) && found_by(me, "roam", "bạn").starts_with(three.id)
+        let hit = me.ask("roam", "search/find", "{\"text\":\"bán\"}")
+        assert hit.pick("hits.0.place") == "Cà phê" && hit.pick("hits.0.archived") == "false"
+
+        // Someone who was let into one chat finds only that one, and an agent only its own.
+        let kim = r.owner()?.let_in("Kim", three.id, "viewer")?
+        assert found_by(kim, three.id, "till") == three.id
+        r.say(two, kit.run("search__find", "{\"text\":\"till\"}"))?
+        assert two.result().contains("\"chat\":\"${two.id}\"") && !two.result().contains("\"${three.id}\"")
+
+        // What was taken back or deleted is gone, and what was put away stays.
+        let _ = me.say(three.id, kit.bash("sleep 4"))
+        assert kit.soon { => three.count("call") > 0 }
+        let _ = me.say(three.id, "Something secretive")
+        assert found_by(me, "roam", "secretive") == three.id
+        let n = me.ask("roam", "search/find", "{\"text\":\"secretive\"}").pick("hits.0.message")
+        assert me.post("/api/sessions/${three.id}/take", "{\"message\":\"$n\"}").status == 204 && found_by(me, "roam", "secretive").is_empty() && three.is_done()
+        let _ = r.ask("roam", "things/archive", "{\"thing\":\"${three.id}\"}")
+        assert me.ask("roam", "search/find", "{\"text\":\"red\"}").pick("hits.0.archived") == "true"
+        let _ = r.ask("roam", "things/delete", "{\"thing\":\"${three.id}\"}")
+        assert found_by(me, "roam", "red").is_empty()
+
+        // The index goes on where it was, and is made anew when it is gone or can't be read.
+        let before = me.ask("roam", "search/find", "{\"text\":\"till\"}").pick("hits")
+        let index = "${r.data}/plugin-data/search/tables.db"
+        for how in ["nothing", "gone", "broken"] {
+            r.crash()
+            for line in kit.ran("ps", ["-A", "-o", "pid=,args="], []).lines() { if line.contains("${r.data}/run/search.sock") { std.sys.Process.kill(std.num.parse_u64(line.trim().split(" ")[0])?, 9) ?? () } }
+            if how != "nothing" { for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$index$end") ?? () } }
+            if how == "broken" { std.sys.write_text(index, "this is no table ".repeat(600))? }
+            r.restart()?
+            assert kit.soon { => r.ask("roam", "search/find", "{\"text\":\"till\"}").pick("partial") == "false" }
+            assert r.ask("roam", "search/find", "{\"text\":\"till\"}").pick("hits") == before
+        }
+    }
+}

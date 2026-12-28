@@ -1,0 +1,192 @@
+/// Widgets as people use them: the frame of `server/web/frame.html`, the bridge that gives a widget its `pi`, and `plugins/widgets/server` with its files. That one can't get out of its frame is
+/// in `test/chrome`.
+namespace pretend
+
+struct Using { sides: Vec<Side>, known: widgets.server.Known }
+
+priv fn ask_widget(c: host.Call, mut known: widgets.server.Known) -> Reply needs { host.Reach } {
+    // Who may write it, the plugin asks Roam, which isn't here.
+    if c.method == "report" { return try {
+        widgets.server.report(widgets.server.args<widgets.server.Report>(c)?, c.by.name, true)?
+        Reply {}
+    } catch { host.Refused { message } => Reply { status: 400, body: message.clone() } } }
+    let open = std.sync.Mutex.new(known.clone())
+    let got = try { Reply { body: widgets.server.answer(c, open)? } } catch { host.Refused { message } => Reply { status: 400, body: message.clone() } }
+    known = std.sync.Mutex.into_inner(move open)
+    got
+}
+
+/// All that is on its way arrives, a few times, so that each has heard of the other.
+priv fn Using.goes_on(mut u: Using) needs { Doing, host.Reach } {
+    for _ in 0..6 { for i in 0..u.sides.len() {
+        u.sides[i].roam.page.news("data", "widgets")
+        u.sides[i].turn("widgets", 250)
+        for q in u.sides[i].waits.clone() {
+            // What goes into a chat needs one, and no test here has it.
+            let a = if method_of(q) == "send" { Reply {} } else { ask_widget(host.Call { method: method_of(q), input: q.body.clone(), by: roam.Who { kind: "person", id: u.sides[i].roam.me.id.clone(), name: u.sides[i].roam.me.name.clone() } }, mut u.known) }
+            u.sides[i].roam.asked.push(q.clone())
+            u.sides[i].roam.page.reply(q.id, a)
+        }
+        u.sides[i].waits = []
+        u.sides[i].turn("widgets", 30)
+    } }
+}
+
+/// Two people have this HTML open, on a desk and on a phone.
+priv fn both_use(html: str) -> Using needs { Doing, host.Reach, kit.Real } fails { std.sys.IoError, std.Malformed, kit.Broke, host.Refused } {
+    let one = side("widgets", "widget", "1", "Owner", false, 3)
+    let two = side("widgets", "widget", "2", "Kim", true, 1_000_003)
+    one.roam.load("roam/t/7")?
+    two.roam.load("roam/t/7")?
+    if !kit.work_in(kit.folder()?) { fail kit.Broke { why: "no folder" } }
+    widgets.server.begin(host.New { thing: "7", kind: "widgets/widget", at: "roam", name: "Plan", input: std.json.Value.parse("{\"html\":${kit.quoted(html)}}") ?? .Null, by: person() })?
+    let u = Using { sides: [one, two], known: std.sync.Mutex.into_inner(widgets.server.nobody()) }
+    u.goes_on()
+    u
+}
+
+const LIST: str = r#"<p id="title">To do</p>
+<input type="checkbox" id="sign"><input type="checkbox" id="keys"><p id="who"></p>
+<script>
+  const [sign, keys] = document.querySelectorAll("input"), who = document.getElementById("who")
+  pi.state.watch((state, { pending }) => {
+    sign.checked = state.sign === true
+    keys.checked = state.keys === true
+    globalThis.seen = { state, pending }
+  })
+  for (const box of [sign, keys]) box.onchange = () => pi.state.change((draft) => { draft[box.id] = box.checked })
+  pi.presence.watch((people) => { who.textContent = people.map((one) => one.name + (one.me ? " (you)" : "")).join() })
+  globalThis.many = (name) => { for (let n = 0; n < 20; n++) pi.state.change((draft) => { draft[name + n] = n }) }
+</script>"#
+
+test "what one does in a widget the others see, also while the plugin is down" {
+    provide { kit.Real, host.Posix, Engine } {
+        let u = both_use(LIST)?
+        let (a, k) = (u.sides[0].roam.page.inside(), u.sides[1].roam.page.inside())
+        assert a.words("#who") == "Owner (you),Kim" && k.words("#who") == "Owner,Kim (you)"
+        a.press("#sign")
+        assert a.held("seen.pending") == "1"
+        u.goes_on()
+        assert k.about("#sign", ".checked") == "true" && a.held("seen.pending") == "0"
+        // The agent changes something too.
+        let _ = widgets.server.change_state(widgets.server.Steps { thing: "7", ops: [std.json.Value.parse("[\"s\",[\"keys\"],true]")?] })?
+        u.goes_on()
+        assert a.about("#keys", ".checked") == "true" && k.about("#keys", ".checked") == "true"
+        // Many at once from both, with answers lost and the plugin killed among them. Each counts once.
+        for i in 0..2 { u.sides[i].roam.page.inside().call("many", if i == 0 { "a" } else { "b" }) }
+        for i in 0..2 {
+            u.sides[i].turn("widgets", 20)
+            for q in u.sides[i].waits.clone() {
+                let _ = ask_widget(host.Call { method: method_of(q), input: q.body.clone(), by: roam.Who { kind: "person", id: u.sides[i].roam.me.id.clone(), name: "x" } }, mut u.known)
+                u.sides[i].roam.page.reply(q.id, Reply { status: 503, body: "it is down" })
+            }
+            u.sides[i].waits = []
+        }
+        u.known = std.sync.Mutex.into_inner(widgets.server.nobody())
+        // A frame says again and again that it is there.
+        for i in 0..2 { u.sides[i].turn("widgets", 21_000) }
+        for _ in 0..4 { u.goes_on() }
+        let kept = widgets.server.state_of(host.thing("7", widgets.server.Kept {})).encode()
+        for n in 0..20 { assert kept.contains("\"a$n\":$n") && kept.contains("\"b$n\":$n") }
+        assert a.held("seen.pending") == "0" && k.held("seen.state").len() == kept.len() && a.held("seen.state") == k.held("seen.state")
+        // Who leaves isn't there any more.
+        u.sides[1].roam.page.go("")
+        u.goes_on()
+        assert a.words("#who") == "Owner (you)" && u.sides[0].roam.wrong() == "" && u.sides[1].roam.wrong() == ""
+    }
+}
+
+test "a frame leaves out what is no data while its plugin is down" {
+    provide { std.sys.Host, Engine, std.os.Libc } {
+        // The plugin gives the page and is down for everything after that.
+        for x in [("widgets", "widget", std.json.encode(widgets.server.Page { html: widgets.server.framed("<p>hi</p>") })), ("canvas", "board", std.json.encode(canvas.server.Page { html: canvas.server.page_of("1", true, true, true) }))] {
+            let s = side(x.0, x.1, "1", "Owner", false, 9)
+            s.roam.load("roam/t/7")?
+            let had = false
+            for _ in 0..20 {
+                s.turn(x.0, 200)
+                for q in s.waits.clone() {
+                    let m = method_of(q)
+                    if m == "shared" || m == "people" || m == "now" && x.0 == "canvas" { had = true }
+                    s.roam.page.reply(q.id, if m == "page" { Reply { body: x.2.clone() } } else if m == "now" && x.0 == "widgets" { Reply { body: "{\"thing\":\"7\",\"versions\":[{\"version\":1,\"at\":1,\"by\":{}}]}" } } else { Reply { status: 503, body: "it is down" } })
+                }
+                s.waits = []
+            }
+            assert had && s.roam.page.has("iframe") && s.roam.wrong() == ""
+            s.roam.page.close()
+        }
+    }
+}
+
+test "a file is saved only after a yes, under a plain name, and one question at a time" {
+    provide { kit.Real, host.Posix, Engine } {
+        let u = both_use("<p id=\"said\"></p><script>globalThis.save = () => pi.download(new Blob([\"day,orders\"]), \"../or\\u202eders\\n.csv\").then((yes) => { said_(String(yes)) }, (error) => { said_(error.message) }); const said_ = (text) => { document.getElementById(\"said\").textContent = text }</script>")?
+        let (p, a) = (u.sides[0].roam.page, u.sides[0].roam.page.inside())
+        a.call("save", "")
+        u.goes_on()
+        assert p.words("dialog[open] .wid-file bdi") == "orders.csv"
+        a.call("save", "")
+        u.goes_on()
+        assert a.words("#said").starts_with("Another file")
+        p.press("dialog[open] [on-click=no]")
+        u.goes_on()
+        assert a.words("#said") == "false" && p.standing().saved.is_empty()
+        a.call("save", "")
+        u.goes_on()
+        p.press("dialog[open] [on-click=yes]")
+        u.goes_on()
+        let saved = p.standing().saved
+        assert a.words("#said") == "true" && saved.len() == 1 && saved[0].name == "orders.csv" && saved[0].of == "blob:day,orders" && u.sides[0].roam.wrong() == ""
+    }
+}
+
+test "a new version comes by itself, what breaks in it reaches the agent with its line, and an old one can be looked at" {
+    provide { kit.Real, host.Posix, Engine } {
+        let u = both_use("<p id=\"title\">One</p>")?
+        let (p, a) = (u.sides[0].roam.page, u.sides[0].roam.page.inside())
+        let _ = widgets.server.write(widgets.server.Write { thing: "7", html: "<p id=\"title\">Two</p>\n<script>\n\nsetTimeout(() => missing())</script>" }, person())?
+        u.goes_on()
+        assert a.words("#title") == "Two"
+        u.sides[0].turn("widgets", 1100)
+        u.goes_on()
+        // Both have it open, and the text is there once.
+        let broke = host.thing("7", widgets.server.Kept {}).errors
+        assert broke.len() == 1 && broke[0].kind == "uncaught" && broke[0].text.contains("page.js:3")
+        p.press(".wid-bar .sign")
+        assert p.count("dialog[open] .wid-list a") == 2
+        p.press("dialog[open] .wid-list a:last-child")
+        u.goes_on()
+        assert p.hash() == "roam/t/7/-/version/1" && p.words(".wid-old") == "Version 1" && a.words("#title") == "One"
+        p.press(".wid-bar a.button")
+        u.goes_on()
+        assert p.hash() == "roam/t/7" && a.words("#title") == "Two"
+    }
+}
+
+test "code of the agent runs once in the frame it is for, and its answer comes back" {
+    provide { kit.Real, host.Posix, Engine } {
+        let u = both_use("<p id=\"title\">One</p>")?
+        let frame = u.known.rows("7").rows[0].frame.clone()
+        let id = u.known.ask("7", frame, "globalThis.times = (globalThis.times ?? 0) + 1; return document.getElementById('title').textContent + times", 5)
+        u.goes_on()
+        let got = u.known.settled(frame, id, false) ?? widgets.server.Ran { ok: false }
+        assert got.ok && got.value.encode() == "\"One1\"" && u.sides[1].roam.page.inside().held("times") == "null"
+    }
+}
+
+test "a person makes a widget from HTML they have" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.answers.insert("things@1/place \"roam\"", "{\"here\":{\"id\":\"roam\",\"kind\":\"roam\",\"name\":\"\",\"role\":\"admin\"},\"around\":[],\"things\":[],\"away\":[],\"makes\":[{\"kind\":\"widgets/widget\",\"title\":\"Widget\",\"asks\":true},{\"kind\":\"documents/document\",\"title\":\"Document\"}]}")
+        r.answers.insert("widgets/make-widget", "\"9\"")
+        r.open("-/place")?
+        r.press(".holds .row button")
+        r.press("dialog[open] [data-value=\"widgets/widget\"]")
+        r.page.set("dialog[open] [name=name]", "Clock")
+        r.page.set("dialog[open] [name=html]", "<h1>12:00</h1>")
+        r.press("dialog[open] .primary")
+        r.wait(50)
+        assert r.sent("widgets/make-widget").contains("<h1>12:00</h1>") && r.page.hash() == "roam/t/9" && r.wrong() == ""
+        r.page.close()
+    }
+}

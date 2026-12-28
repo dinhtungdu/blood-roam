@@ -1,0 +1,106 @@
+/// The pages on which the owner sets Roam up: plugins, the tools of agents, what new chats begin with. What the plugins do then is in `test/real/control_tests.blood`.
+namespace pretend
+
+const PLUGINS: str = r#"{"plugins":[{"name":"chats","title":"Chats and projects","about":"x","built_in":true,"state":"live","needed_by":["sidebar"]},{"name":"sidebar","title":"Sidebar","about":"x","built_in":true,"state":"live","needs":["chats"]},{"name":"inbox","title":"Inbox","about":"x","built_in":true,"state":"live"}],"sources":[{"id":"s1","label":"ann/clock","plugins":["ann.clock"],"newer":"abc"}]}"#
+
+test "a switch turns a plugin off, and says first what can't be without it" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.answers.insert("control/list", PLUGINS.clone())
+        r.open("-/plugins")?
+        let p = r.page
+        r.press("input[data-value=\"inbox on\"]")
+        assert r.sent("control/switch") == "{\"names\":[\"inbox\"],\"on\":false,\"leave\":false}" && !p.has("dialog")
+        r.press("input[data-value=\"chats on\"]")
+        assert p.words("dialog").contains("Sidebar can't work without it") && r.sent("control/switch").contains("inbox")
+        r.press("dialog .primary")
+        assert r.sent("control/switch") == "{\"names\":[\"sidebar\",\"chats\"],\"on\":false,\"leave\":false}"
+        // What is needed is said when one is turned on, too.
+        r.answers.insert("control/list", PLUGINS.replace("\"state\":\"live\",\"ne", "\"state\":\"off\",\"ne"))
+        r.tell("data", "control")
+        r.press("input[data-value=\"sidebar off\"]")
+        assert p.words("dialog").contains("It can't work without Chats and projects") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "someone else's plugin is shown before a yes, and so is an update of it" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.answers.insert("control/list", PLUGINS.clone())
+        r.answers.insert("control/look-up", "{\"ticket\":\"t9\",\"label\":\"ann/clock\",\"author\":\"Ann\",\"plugins\":[{\"name\":\"ann.clock\",\"title\":\"Clock\",\"about\":\"Shows the time.\",\"version\":\"1.0\",\"server\":true,\"page\":true}]}")
+        r.answers.insert("control/look-at-update", "{\"id\":\"s1\",\"label\":\"ann/clock\",\"commit\":\"abc\",\"news\":[\"Say that it rings\"],\"files\":[\"README.md\"]}")
+        r.open("-/plugins")?
+        let p = r.page
+        r.press("button[on-click=add]")
+        p.set("dialog [name=source]", "https://example.com/clock")
+        r.press("dialog .primary")
+        assert p.words("dialog").contains("It runs as you") && p.words("dialog").contains("Shows the time.") && !r.was_asked("control/begin")
+        r.press("dialog [on-click=install]")
+        assert r.sent("control/begin").contains("\"what\":\"install\",\"name\":\"t9\"")
+        // Closing the question lets go of what was fetched.
+        r.press("button[on-click=add]")
+        p.set("dialog [name=source]", "https://example.com/clock")
+        r.press("dialog .primary")
+        r.key("escape")
+        r.wait(50)
+        assert r.sent("control/forget") == "{\"name\":\"t9\"}" && !p.has("dialog")
+        r.press("button[on-click=see-update]")
+        assert p.words("dialog").contains("Say that it rings")
+        r.press("dialog .primary")
+        assert r.sent("control/begin") == "{\"what\":\"update\",\"name\":\"s1\",\"commit\":\"abc\"}" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a place has switches for the tools of its agents and what new chats begin with, and a chat only the first" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.me.projects = [roam.Project { id: "8", name: "Shop", role: "admin" }]
+        r.chat("5", "Wood")
+        r.answers.insert("things@1/place \"8\"", "{\"here\":{\"id\":\"8\",\"kind\":\"chats/project\",\"name\":\"Shop\",\"at\":\"roam\",\"role\":\"admin\"},\"around\":[],\"things\":[],\"away\":[],\"makes\":[]}")
+        r.answers.insert("things@1/place \"5\"", "{\"here\":{\"id\":\"5\",\"kind\":\"roam/session\",\"name\":\"Wood\",\"at\":\"roam\",\"role\":\"admin\"},\"around\":[],\"things\":[],\"away\":[],\"makes\":[]}")
+        r.answers.insert("control/tools", "{\"at\":\"8\",\"may\":true,\"most_tokens\":5000,\"sets\":[{\"plugin\":\"\",\"title\":\"\",\"tools\":[{\"name\":\"bash\",\"title\":\"Run commands\",\"on\":true}]}]}")
+        r.answers.insert("chats/defaults", "{\"at\":\"8\",\"may\":true,\"own\":{},\"now\":{}}")
+        r.answers.insert("/api/models", "[{\"id\":\"anthropic\",\"key\":\"saved\",\"models\":[{\"id\":\"test\",\"name\":\"Test\",\"levels\":[\"low\"],\"input\":1.0,\"output\":1.0},{\"id\":\"small\",\"name\":\"Small\",\"levels\":[\"off\"],\"input\":1.0,\"output\":1.0}]}]")
+        r.open("8/-/place")?
+        let p = r.page
+        r.press("input[data-value=\"bash on\"]")
+        assert r.sent("control/switch-tool") == "{\"at\":\"8\",\"tool\":\"bash\",\"on\":false}"
+        p.set("#default-model", "anthropic/test")
+        r.rest()
+        assert r.sent("chats/set-defaults").contains("\"model\":\"anthropic/test\"")
+        r.answers.insert("chats/set-defaults", "!There is no folder /nowhere")
+        p.set("#default-folder", "/nowhere")
+        r.rest()
+        assert p.words(".holds").contains("There is no folder /nowhere")
+        r.go("5/-/place")
+        assert p.has(".tools-here") && !p.has("#default-model") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "the model of a place is there for its next chat, and another one that is picked counts once" {
+    provide { std.sys.Host, Engine } {
+        let r = whole_roam()
+        r.me.projects = [roam.Project { id: "8", name: "Shop", role: "admin" }]
+        r.answers.insert("chats@2/starts", "[{\"at\":\"8\",\"now\":{\"cwd\":\"/shop\",\"model\":\"anthropic/small\",\"level\":\"off\"}}]")
+        r.answers.insert("/api/models", "[{\"id\":\"anthropic\",\"key\":\"saved\",\"models\":[{\"id\":\"test\",\"name\":\"Test\",\"levels\":[\"low\"],\"input\":1.0,\"output\":1.0},{\"id\":\"small\",\"name\":\"Small\",\"levels\":[\"off\"],\"input\":1.0,\"output\":1.0}]}]")
+        r.answers.insert("/api/sessions", "{\"id\":\"6\"}")
+        r.open("8")?
+        let p = r.page
+        assert p.words(".where-to").contains("/shop") && p.words(".below button[runs=model]") == "Small"
+        r.press(".below button[runs=model]")
+        r.press("dialog [data-value=\"anthropic/test\"]")
+        r.key("escape")
+        r.wait(50)
+        assert p.words(".below button[runs=model]") == "Test · low" && r.sent("/api/choice").is_empty()
+        p.focus("#message")
+        r.write("Good morning")
+        r.press(".send")
+        assert r.sent("/api/sessions").contains("\"model\":\"anthropic/test\"")
+        r.go("8")
+        assert p.words(".below button[runs=model]") == "Small" && r.wrong() == ""
+        p.close()
+    }
+}

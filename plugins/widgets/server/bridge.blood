@@ -132,7 +132,9 @@ const BRIDGE: str = r#"<script>
       try { watcher(shown, { pending: changes.length }) } catch (error) { console.error(error) }
     }
   }
+  // While the plugin is down there may only be a `problem` to have. What is shown stays then.
   watch("shared", (value) => {
+    if (!value.took) return
     if (server && value.revision < server.revision) return
     server = value
     const has = value.took.find((one) => one.frame === me)?.number ?? 0
@@ -229,6 +231,7 @@ const BRIDGE: str = r#"<script>
     later(call("ran", { id, ...done }))
   }
   watch("people", ({ rows, asked }) => {
+    if (!rows) return
     if (asked.some((one) => one.frame === me)) call("asked", {}).then((all) => all.forEach(run), () => {})
     const now = rows.map(({ frame, name, person, since, visible, value }) => ({ frame, name, person, me: frame === me, since, visible, value }))
     if (JSON.stringify(now) === JSON.stringify(people)) return

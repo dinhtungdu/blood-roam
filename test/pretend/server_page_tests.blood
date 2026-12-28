@@ -1,0 +1,103 @@
+/// The pages of MCP servers and of `mcp.json` files. What the servers themselves do is in `test/real/mcp_tests.blood`.
+namespace pretend
+
+/// A page of a thing of the plugin `mcp`, as an admin sees it on a phone.
+priv fn mcp_page(kind: str) -> Roam {
+    let r = whole_roam()
+    r.on_phone()
+    r.answers.insert("things@1/get \"roam/7\"", "{\"thing\":{\"id\":\"7\",\"kind\":\"mcp/$kind\",\"name\":\"Notes\",\"at\":\"roam\",\"role\":\"admin\"},\"from\":\"roam\",\"takes\":true}")
+    r
+}
+
+test "a new server needs one field, says that a command starts a program, and opens its page" {
+    provide { std.sys.Host, Engine } {
+        let r = mcp_page("server")
+        r.answers.insert("things@1/place \"roam\"", "{\"here\":{\"id\":\"roam\",\"kind\":\"roam/roam\",\"name\":\"Roam\",\"role\":\"admin\"},\"around\":[],\"things\":[],\"away\":[],\"makes\":[{\"kind\":\"mcp/server\",\"title\":\"MCP server\",\"asks\":true},{\"kind\":\"canvas/board\",\"title\":\"Board\"}]}")
+        r.answers.insert("mcp/make-server", "!That is no address")
+        r.answers.insert("mcp/look", "{\"thing\":\"7\",\"name\":\"Notes\",\"status\":\"connected\",\"may\":true,\"url\":\"https://mcp.acme.dev/mcp\"}")
+        r.open("-/place")?
+        let p = r.page
+        r.press(".holds button[on-click=new]")
+        r.press("dialog button[data-value='mcp/server']")
+        p.focus(".mcp-new input[name=way]")
+        r.write("npx -y @acme/notes")
+        assert p.words(".mcp-new .note").contains("Starts a program") && p.about(".mcp-new input[name=name]", ".placeholder") == "notes"
+        p.set(".mcp-new input[name=way]", "https://mcp.acme.dev/mcp")
+        r.rest()
+        assert !p.has(".mcp-new .note") && p.about(".mcp-new input[name=name]", ".placeholder") == "acme"
+        r.press(".mcp-new button.primary")
+        assert p.words(".mcp-new .error") == "That is no address"
+        r.answers.insert("mcp/make-server", "\"7\"")
+        r.press(".mcp-new button.primary")
+        r.wait(300)
+        assert r.sent("mcp/make-server") == "{\"name\":\"acme\",\"at\":\"roam\",\"input\":{\"url\":\"https://mcp.acme.dev/mcp\"}}"
+        assert p.hash() == "roam/t/7" && p.words(".mcp").contains("Connected") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "a key that was typed is sent once and is nowhere on the page after that" {
+    provide { std.sys.Host, Engine } {
+        let r = mcp_page("server")
+        let now = "{\"thing\":\"7\",\"name\":\"Notes\",\"status\":\"failed\",\"problem\":\"The server can't be reached.\",\"details\":\"curl: (7)\",\"may\":true,\"command\":\"notes\",\"keys\":[@KEYS@]}"
+        r.answers.insert("mcp/look", now.replace("@KEYS@", ""))
+        r.open("roam/t/7")?
+        let p = r.page
+        assert p.words(".mcp-wrong").contains("can't be reached") && p.words(".mcp-wrong details pre") == "curl: (7)"
+        p.set(".mcp input[name=name]", "API_KEY")
+        p.set(".mcp input[name=value]", "s3cret-page")
+        r.answers.insert("mcp/look", now.replace("@KEYS@", "\"API_KEY\""))
+        r.press(".mcp form.line button")
+        r.tell("data", "mcp")
+        r.wait(300)
+        assert r.sent("mcp/set-key").contains("s3cret-page") && p.words(".mcp .who") == "API_KEY"
+        let kept = p.leave()
+        assert p.value(".mcp input[name=value]") == "" && !p.html("body").contains("s3cret-page") && !std.json.encode(kept.local).contains("s3cret-page") && !std.json.encode(kept.session).contains("s3cret-page")
+        r.press(".mcp [on-click=drop-key]")
+        assert r.sent("mcp/set-key") == "{\"thing\":\"7\",\"name\":\"API_KEY\",\"value\":\"\"}" && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "signing in opens the server's page elsewhere, and the first page has it without a reload" {
+    provide { std.sys.Host, Engine } {
+        let r = mcp_page("server")
+        r.answers.insert("mcp/look", "{\"thing\":\"7\",\"name\":\"Notes\",\"status\":\"sign-in\",\"may\":true,\"url\":\"https://notes.example/mcp\"}")
+        r.answers.insert("mcp/sign-in", "{\"url\":\"https://notes.example/authorize\",\"host\":\"notes.example\",\"returns\":false}")
+        r.open("roam/t/7")?
+        let p = r.page
+        assert p.words(".mcp .needs").contains("waits for you to sign in")
+        r.press(".mcp [on-click=sign-in]")
+        assert p.about(".mcp a.primary", "href") == "https://notes.example/authorize" && p.about(".mcp a.primary", "target") == "_blank"
+        // A browser that can't come back has a field for the address it ended at.
+        r.answers.insert("mcp/pasted", "!You said no there")
+        p.set(".mcp input[name=address]", "https://127.0.0.1/return/mcp?error=x")
+        r.press(".mcp form.line button")
+        assert r.sent("mcp/pasted").contains("error=x") && p.words(".mcp .error") == "You said no there"
+        r.answers.insert("mcp/look", "{\"thing\":\"7\",\"name\":\"Notes\",\"status\":\"connected\",\"may\":true,\"url\":\"https://notes.example/mcp\",\"signed_in\":true,\"tools\":[{\"name\":\"add\",\"title\":\"Add numbers\"}]}")
+        r.tell("data", "mcp")
+        r.wait(300)
+        assert !p.has(".mcp .needs") && p.words(".mcp").contains("Add numbers")
+        r.press(".mcp [on-click=sign-out]")
+        assert r.was_asked("mcp/sign-out") && r.wrong() == ""
+        p.close()
+    }
+}
+
+test "the page of the files says what runs, what was left out, and what is there and off" {
+    provide { std.sys.Host, Engine } {
+        let r = mcp_page("files")
+        let now = "{\"at\":\"roam\",\"thing\":\"7\",\"here\":\"roam\",\"machine\":true,\"project\":@ON@,\"may\":true,\"files\":[{\"which\":\"machine\",\"path\":\"a\",\"there\":true,\"wrong\":[{\"server\":\"no\",\"why\":\"B has no value\"}]},{\"which\":\"project\",\"path\":\"b\",\"there\":true}],\"servers\":[{\"name\":\"local\",\"group\":\"local\",\"from\":\"machine\",\"status\":\"connected\",\"tools\":[{\"name\":\"add\"}]}]}"
+        r.answers.insert("mcp/files", now.replace("@ON@", "false"))
+        r.open("roam/t/7")?
+        let p = r.page
+        assert p.words(".mcp").contains("it is there and isn't read") && p.words(".mcp summary small") == "1 tool" && p.words(".mcp").contains("Left out: B has no value")
+        r.answers.insert("mcp/files", now.replace("@ON@", "true"))
+        r.press(".mcp input[on-change=project]")
+        assert r.sent("mcp/set-files") == "{\"at\":\"roam\",\"project\":true}"
+        r.tell("data", "mcp")
+        r.wait(300)
+        assert !p.words(".mcp").contains("isn't read") && r.wrong() == ""
+        p.close()
+    }
+}

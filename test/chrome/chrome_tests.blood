@@ -99,6 +99,11 @@ test "nothing scrolls sideways on a phone" {
             let _ = c.run("document.querySelector('dialog[open]')?.close()")
             assert c.until("!document.querySelector('dialog[open]')")
         }
+        // Who wants it dark has it dark, and a page that is loaded anew begins so.
+        let _ = r.ask("roam", "preferences/set", "{\"theme\":\"dark\"}")
+        assert c.until("getComputedStyle(document.documentElement).backgroundColor === 'rgb(11, 11, 12)'")
+        let _ = c.run("location.reload()")
+        assert c.until("document.querySelector('meta[name=color-scheme]')?.content === 'dark'")
         assert std.text.join(wrong, "\n") == "" && std.text.join(c.errors, "; ") == ""
     }
 }
@@ -113,10 +118,12 @@ test "a finger draws on a board, and a form in a frame is sent" {
         defer r.end()
         let chat = r.new_chat()
         let board = r.ask(chat.id, "canvas/make-board", "{\"at\":\"${chat.id}\",\"name\":\"Sketch\"}").pick("")
-        let form = r.ask(chat.id, "widgets/make-widget", "{\"at\":\"${chat.id}\",\"name\":\"Form\",\"input\":{\"html\":\"<form id=f><input name=n value=oak></form><script>f.onsubmit = (e) => { e.preventDefault(); pi.send({ n: f.elements.n.value }) }</script>\"}}").pick("")
+        let form = r.ask(chat.id, "widgets/make-widget", "{\"at\":\"${chat.id}\",\"name\":\"Form\",\"input\":{\"html\":\"<form id=f><input name=n value=oak></form><script>f.onsubmit = (e) => { e.preventDefault(); pi.send({ n: f.elements.n.value }) }\\nsetTimeout(() => missing())</script>\"}}").pick("")
         comes_up(mut c, r)
         c.go("${chat.id}/t/$board")
         assert c.shows(".cvs-frame") && kit.soon({ => c.peek("board.camera") != "" && c.peek("board.camera") != "null" })
+        // Chrome gives a frame no touch before it has shown it.
+        assert kit.soon({ => c.peek("performance.getEntriesByType('paint').length > 0") == "true" })
         let at = c.box(".cvs-frame") ?? []
         c.hand("down", at[0] + 60.0, at[1] + 200.0)
         for n in 1..20 { c.hand("move", at[0] + 60.0 + 10.0 * n.to_f64(), at[1] + 200.0 + 4.0 * (n % 5).to_f64()) }
@@ -126,6 +133,8 @@ test "a finger draws on a board, and a form in a frame is sent" {
         assert kit.soon({ => r.ask(chat.id, "canvas/read", "{\"thing\":\"$board\"}").pick("items.0.kind") == "pencil" })
         c.go("${chat.id}/t/$form")
         assert kit.soon({ => c.peek("document.querySelector('form')?.elements.n.value") == "\"oak\"" })
+        // What breaks in it is told with the line of its script.
+        assert kit.soon({ => r.ask(chat.id, "widgets/errors", "{\"thing\":\"$form\"}").text.contains("missing is not defined") }) && r.ask(chat.id, "widgets/errors", "{\"thing\":\"$form\"}").text.contains("script:2:")
         let _ = c.peek("f.requestSubmit()")
         assert kit.soon({ => chat.log().contains("\"entry\":\"widgets/sent\"") }) && chat.log().contains("oak") && std.text.join(c.errors, "; ") == ""
     }

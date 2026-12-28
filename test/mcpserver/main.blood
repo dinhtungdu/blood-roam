@@ -1,0 +1,69 @@
+/// `mcpserver` speaks over its input and output, and `mcpserver FILE` at an address, whose port it writes in FILE. BAD says what the program does wrong: late, silent, nojson, deep, flood, exit
+/// or liar. At an address the first part of the path says it: ok, stream, bare, redirect, web, key or auth. What it hears goes in the file LOG.
+namespace mcpserver
+
+priv fn says(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+const NEWS: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"
+
+priv fn seconds(m: str) -> i64 { let s = std.num.parse_f64(kit.pick(m, "params.arguments.seconds")) ?? 3_600.0; (s * 1_000.0).to_i64() }
+
+/// Waits, as long as whoever forked this is there.
+priv fn waits(ms: i64, parent: i32) needs { kit.Real } {
+    let until = kit.now_ms() + ms
+    while kit.now_ms() < until && kit.System.getppid() == parent { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+priv fn program(way: str) needs { kit.Real } {
+    let more = false
+    says("Stand-in server, hello")
+    let got = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut got) ?? 0) > 0 {
+        while std.bytes.find_byte(got.view_of(), 0, got.len(), '\n') < got.len() {
+            let end = std.bytes.find_byte(got.view_of(), 0, got.len(), '\n')
+            let m = std.text.from_utf8_lossy(got.view_of()[0..end])
+            got.consume(end + 1)
+            heard(m)
+            let id = id_of(m)
+            let tool = kit.pick(m, "params.name")
+            match way {
+                "silent" => continue
+                "nojson" => {
+                    says("{".repeat(50))
+                    continue
+                }
+                "deep" => {
+                    says("[".repeat(100_000))
+                    continue
+                }
+                "flood" => loop { std.sys.Stdio.write_out("x".repeat(65_536)) catch { std.sys.IoError { .. } => return } }
+                _ => ()
+            }
+            if id.is_empty() { continue }
+            let method = kit.pick(m, "method")
+            if way == "exit" && method == "initialize" {
+                std.sys.Stdio.eprintln("no config: token=${std.sys.Env.var("API_KEY") ?? "none"}")
+                kit.System.exit_now(3)
+            }
+            if way == "late" && method == "initialize" { std.sys.Clock.sleep(std.time.seconds(2)) }
+            if tool == "die" { kit.System.exit_now(1) }
+            // The others go on meanwhile.
+            if tool == "slow" {
+                let parent = std.sys.Process.pid().to_i32()
+                if kit.System.fork() != 0 { continue }
+                waits(seconds(m), parent)
+                says(reply(id, answer(way, method, "{\"name\":\"slow\"}", more)))
+                kit.System.exit_now(0)
+            }
+            says(reply(id, answer(way, method, kit.pick(m, "params"), more)))
+            if tool == "grow" && !more {
+                more = true
+                says(NEWS)
+            }
+        }
+    }
+}
+
+pub fn main() {
+    provide { kit.Real } { if std.sys.Env.arg(0) is .Some(file) { at_address(file) } else { program(std.sys.Env.var("BAD") ?? "ok") } }
+}

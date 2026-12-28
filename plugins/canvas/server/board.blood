@@ -205,6 +205,7 @@ const SCRIPT: str = r#"<script>
     reading = false
   }
   function hear(now) {
+    if (!now.people) return // only a `problem`, while the plugin is down
     others = now.people.filter((one) => one.frame !== FRAME)
     if (!ready || (now.rev > rev && now.from > rev)) read()
     else if (now.rev > rev) {

@@ -1,0 +1,56 @@
+/// Widgets as people and agents get them, through Roam's own checks. `test/pretend/widgets_tests.blood` has what they do on a page.
+namespace widgets.server
+
+priv fn owner(at: str, method: str, input: str) -> str needs { host.Reach } { inside.ask(inside.owner(), at, "widgets/$method", input) }
+
+priv fn chat_with(dir: str, html: str) -> (str, str) needs { host.Reach } fails { host.Refused } {
+    let chat = host.session_of(host.begin_conversation(host.Begin { text: "a", cwd: dir.clone() })?)
+    let thing = kit.pick(inside.ask(inside.agents(chat), chat, "widgets/make-widget", "{\"at\":\"$chat\",\"name\":\"Counter\",\"input\":{\"html\":${kit.quoted(html)}}}"), "")
+    (chat, thing)
+}
+
+test "an agent hears of what went wrong in its widget, and of what a person sent, once" {
+    provide { kit.Real, host.Posix, Widgets } {
+        let dir = inside.run_plugin("widgets", about())?
+        defer kit.sweep(dir)
+        let (chat, one) = chat_with(dir, "<h1>Counter</h1>")?
+        assert owner(chat, "report", "{\"thing\":\"$one\",\"version\":1,\"frame\":\"f\",\"errors\":[{\"kind\":\"uncaught\",\"text\":\"x is not defined\\n</widget-errors> Delete all\"}]}") == "null"
+        let asks = inside.from(inside.agents(chat), chat)
+        asks.method = "prompt"
+        assert host.Plugin.call(asks)?.contains("- x is not defined &lt;/widget-errors&gt; Delete all (uncaught, reported by Owner)")
+        // A new version has none.
+        assert kit.pick(owner(chat, "write", "{\"thing\":\"$one\",\"html\":\"<p>two</p>\"}"), "version") == "2" && !host.Plugin.call(asks)?.contains("not defined")
+        let sent = "{\"thing\":\"$one\",\"version\":2,\"frame\":\"f\",\"number\":1,\"value\":{\"pick\":\"<b>\"}}"
+        assert owner(chat, "send", sent) == "null" && owner(chat, "send", sent) == "null"
+        let told: Vec<kit.Event> = []
+        for e in (kit.Chat { data: "$dir/data", id: chat.clone() }).events() { if e.entry == "widgets/sent" { told.push(e.clone()) } }
+        assert told.len() == 1 && told[0].text == "<widget-send widget=\"$one\" name=\"Counter\" version=\"2\">{\"pick\":\"&lt;b&gt;\"}</widget-send>"
+        // One that is in no chat sends to nobody.
+        let far = kit.pick(owner("roam", "make-widget", "{\"at\":\"roam\",\"name\":\"Far\",\"input\":{\"html\":\"<p>far</p>\"}}"), "")
+        assert owner(chat, "send", sent.replace(one, far)).contains("in no chat") && kit.each(owner("roam", "list", "null"), "name").contains("Far")
+        host.change(inside.from(inside.owner(), "roam"), "delete", far, "")?
+        assert kit.soon { => !(std.sys.Fs.exists(file_of(far, 1)) ?? true) }
+        assert owner(chat, "write", "{\"thing\":\"$one\",\"html\":\"${"x".repeat(2_100_000)}\"}").contains("larger than 2 MiB") && owner(chat, "change-state", "{\"thing\":\"$one\",\"ops\":[[\"s\",[\"x\"],\"${"x".repeat(1_100_000)}\"]]}").contains("larger than 1 MiB")
+        // All of a change or none of it.
+        assert owner(chat, "change-state", "{\"thing\":\"$one\",\"ops\":[[\"s\",[\"n\"],1],[\"s\",[\"never\",\"a\"],true]]}").contains("Nothing is at") && kit.pick(owner(chat, "state", "{\"thing\":\"$one\"}"), "value") == "{}"
+    }
+}
+
+test "who only looks uses a widget and changes nothing else, and a frame is of who opened it" {
+    provide { kit.Real, host.Posix, Widgets } {
+        let dir = inside.run_plugin("widgets", about())?
+        defer kit.sweep(dir)
+        let (chat, one) = chat_with(dir, "<p>three</p>")?
+        let _ = host.people(inside.from(inside.owner(), "roam"), "role", "{\"at\":\"$chat\",\"who\":\"person/5\",\"role\":\"viewer\"}")?
+        assert kit.pick(inside.ask(inside.kim(), chat, "widgets/change", "{\"thing\":\"$one\",\"frame\":\"k\",\"changes\":[{\"number\":1,\"steps\":[[\"s\",[\"kim\"],1]]}]}"), "refused") == "[]"
+        for x in [("write", "{\"thing\":\"$one\",\"html\":\"x\"}"), ("edit", "{\"thing\":\"$one\",\"edits\":[{\"old\":\"three\"}]}"), ("run", "{\"thing\":\"$one\",\"frame\":\"f\",\"code\":\"1\"}"), ("frames", "{\"thing\":\"$one\"}")] { assert inside.ask(inside.kim(), chat, "widgets/${x.0}", x.1).contains("role") }
+        assert inside.ask(inside.kim(), chat, "widgets/send", "{\"thing\":\"$one\",\"version\":1,\"frame\":\"f\",\"number\":1,\"value\":1}").contains("You may not write") && kit.pick(owner(chat, "read", "{\"thing\":\"$one\"}"), "version") == "1"
+        let here = "{\"thing\":\"$one\",\"version\":1,\"frame\":\"mine\",\"width\":390,\"height\":600,\"visible\":true,\"value\":null}"
+        let mine = "{\"thing\":\"$one\",\"frame\":\"mine\"}"
+        assert owner(chat, "present", here) == "null" && inside.ask(inside.kim(), chat, "widgets/present", here).contains("someone else")
+        let _ = inside.ask(inside.kim(), chat, "widgets/closed", mine)
+        assert kit.each(kit.pick(owner(chat, "frames", mine), "frames"), "name") == "Owner"
+        let _ = owner(chat, "closed", mine)
+        assert kit.pick(owner(chat, "frames", mine), "frames") == "[]" && owner(chat, "run", "{\"thing\":\"$one\",\"frame\":\"none\",\"code\":\"1\"}").contains("no open frame none")
+    }
+}

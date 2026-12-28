@@ -162,6 +162,8 @@ pub fn Page.html(p: Page, what: str) -> str needs { Doing } { std.json.decode<st
 pub fn Page.top(p: Page, what: str) -> i64 needs { Doing } { std.f64.round(std.num.parse_f64(say(p, std.json.encode(Line { does: "top", what: what.clone() }))) ?? 0.0).to_i64() }
 /// What a program on the page has under a name, as JSON.
 pub fn Page.held(p: Page, what: str) -> str needs { Doing } { say(p, std.json.encode(Line { does: "held", what: what.clone() })) }
+/// Calls a function that a program on the page has under a name.
+pub fn Page.call(p: Page, name: str, text: str) needs { Doing } { done(p, Line { does: "call", what: name.clone(), text: text.clone() }) }
 pub fn Page.focused(p: Page, what: str) -> bool needs { Doing } { say(p, std.json.encode(Line { does: "focused", what: what.clone() })) == "true" }
 pub fn Page.standing(p: Page) -> Standing needs { Doing } { std.json.decode<Standing>(say(p, "{\"do\":\"state\"}")) ?? Standing { hash: "?", over: 0, steps: 0, title: "", copied: "", saved: [], opened: [] } }
 /// What follows the # in its address.

@@ -366,8 +366,7 @@ test "two people on one board lose nothing and end with the same" (seed: u64) {
                 assert n == (if f.there { 1 } else { 0 })
             }
             assert g.fates.len() > 0
-            // A known mistake of the page: while the plugin is down it gives the frame `{problem}` in the place of the data, and the board's program stumbles over it once.
-            for s in g.sides { for e in s.roam.errors { assert e.starts_with("TypeError: cannot read property 'filter' of undefined\n    at hear") } }
+            assert g.sides[0].roam.wrong() == "" && g.sides[1].roam.wrong() == ""
         }
     }
 }

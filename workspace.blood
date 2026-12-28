@@ -1,5 +1,5 @@
 Workspace {
-    members: ["agent", "ai", "codemode", "codemode/sandbox", "host", "keys", "launch", "plugin", "roam", "server", "world", "plugins/**", "starter/**", "test/chrome", "test/inside", "test/kit", "test/plugins/**", "test/pretend", "test/real", "tools", "tools/measure"]
+    members: ["agent", "ai", "codemode", "codemode/sandbox", "host", "keys", "launch", "plugin", "roam", "server", "world", "plugins/**", "starter/**", "test/chrome", "test/inside", "test/kit", "test/mcpserver", "test/plugins/**", "test/pretend", "test/real", "tools", "tools/measure"]
     toolchain: "0.0.25"
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
