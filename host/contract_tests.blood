@@ -1,0 +1,132 @@
+/// Two plugins, of which `till` was made for version 1 of `shop`, while the shop changes what it promises. The shop is a program of its own with a real socket,
+/// because that is where versions meet, and the till is this test. No server is needed: Roam only checks who may ask.
+namespace host
+
+const ITEM: str = r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#
+const PRICED: str = r#"{"type":"object","properties":{"name":{"type":"string"},"cents":{"type":"integer"}},"required":["name","cents"]}"#
+
+/// The shop in each version. An item has a name and a price since 3. Whoever was made for an older one is answered as then by 3 and 5, and refused by 4.
+priv fn shop(version: u64) -> roam.About {
+    let out = roam.About { version }
+    let item = std.json.Value.parse(ITEM) ?? .Null
+    let text = roam.shape<str>()
+    for method in ["sell", "signs"] { out.methods.push(roam.Method { name: method.clone() }) }
+    if version > 2 {
+        let until: u64 = if version == 4 { 3 } else { 2 }
+        let refuse = version == 4
+        out.methods.push(roam.Method { name: "newest", until, refuse, answers: item.clone() })
+        out.events.push(roam.Value { name: "sold", until, refuse, shape: item.clone() })
+        out.offers.push(roam.Value { name: "signs", until, refuse, shape: text.clone() })
+        item = std.json.Value.parse(PRICED) ?? .Null
+        text = item.clone()
+    }
+    out.methods.push(roam.Method { name: "newest", answers: item.clone() })
+    out.events.push(roam.Value { name: "sold", shape: item.clone() })
+    out.offers.push(roam.Value { name: "signs", shape: text.clone() })
+    out
+}
+
+/// Its one item is called as the version that runs.
+layer Shop(version: u64): Plugin needs { std.sys.Fs, std.sys.Stdio } {
+    fn call(c: Call) -> str fails { Refused } {
+        let now = if version < 3 { "{\"text\":\"tea $version\"}" } else { "{\"name\":\"tea $version\",\"cents\":5}" }
+        if c.method == "signs" { return std.json.encode(added("signs")) }
+        if c.method == "sell" {
+            emit("sold", now)?
+            return "null"
+        }
+        // An event in the words of then.
+        if c.method == "event/sold" { return "{\"text\":${kit.quoted(kit.pick(c.input, "name"))}}" }
+        if c.version > 0 { "{\"text\":\"tea $version\"}" } else { now }
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+/// Runs one version after the other, as Roam does it for new code, each until there is a file `after-VERSION`. It ends with the test.
+priv fn run_shop(data: str) needs { kit.Real } fails { std.sys.IoError } {
+    let parent = kit.System.getppid()
+    let _ = kit.work_in("$data/plugin-data/shop")
+    for v in [1u64, 2, 3, 4, 5] {
+        std.sys.write_text("$data/run/shop.sock.about", std.json.encode(shop(v)))?
+        std.sys.write_text("$data/run/shop.up", "$v")?
+        provide { Shop(v) } { serve_at("$data/run/shop.sock", shop(v), { => while kit.System.getppid() == parent && !(std.sys.Fs.exists("$data/run/after-$v") ?? false) { std.sys.Clock.sleep(std.time.millis(10)) } })? }
+    }
+}
+
+priv fn nothing_yet() -> std.sync.Mutex<str> { std.sync.Mutex.new("") }
+
+/// Keeps what it hears, and says it when it is asked for it.
+layer Till: Plugin {
+    let news: std.sync.Mutex<str> = nothing_yet()
+
+    fn call(c: Call) -> str fails { Refused } {
+        if c.method == "news" { return news.with { mut all => all.clone() } }
+        news.with { mut all => all.push("${c.method} ${c.input}\n") }
+        "null"
+    }
+
+    fn work() -> Option<i64> { .None }
+}
+
+priv fn heard(what: str) -> bool needs { Plugin, std.sys.Clock } { kit.soon { => (Plugin.call(Call { method: "news" }) ?? "").contains(what) } }
+
+/// What the till is told when it asks the shop.
+priv fn told_by(name: str, method: str) -> str needs { Reach } { other(name, method, "null") catch { Refused { message } => message.clone() } }
+
+/// Puts the next version live.
+priv fn then(data: str, v: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$data/run/after-${v - 1}", "")?
+    assert kit.soon { => (std.sys.Fs.read_text("$data/run/shop.up") ?? "") == "$v" }
+}
+
+/// All that happens to a till that was made for version 1.
+priv fn use_shop(data: str) needs { Plugin, Reach, std.sys.Stdio.CaptureControl } fails { std.sys.IoError } {
+    assert heard("followed {\"name\":\"shop@1/newest\",\"value\":{\"text\":\"tea 1\"}}")
+    assert told_by("shop@1", "newest") == "{\"text\":\"tea 1\"}" && told_by("shop@1", "sell") == "null"
+    assert heard("heard {\"name\":\"shop@1/sold\",\"value\":{\"text\":\"tea 1\"}}")
+    assert told_by("shop@1", "signs") == "[{\"from\":\"till\",\"value\":\"open\",\"version\":0}]"
+    then(data, 2)?
+    assert heard("\"value\":{\"text\":\"tea 2\"}}")
+    // Items have another shape now, and the till still gets what it knows.
+    then(data, 3)?
+    assert heard("followed {\"name\":\"shop@1/newest\",\"value\":{\"text\":\"tea 3\"}}") && told_by("shop@1", "newest") == "{\"text\":\"tea 3\"}" && told_by("shop@3", "newest") == "{\"name\":\"tea 3\",\"cents\":5}"
+    assert told_by("shop@1", "sell") == "null" && heard("heard {\"name\":\"shop@1/sold\",\"value\":{\"text\":\"tea 3\"}}")
+    assert told_by("shop@1", "signs") == "[{\"from\":\"till\",\"value\":\"open\",\"version\":2}]"
+    // A version that refuses the older ones. Its news come in no other shape.
+    then(data, 4)?
+    assert told_by("shop@1", "newest") == "till was made for version 1 of shop, but version 4 is running, and that has no `newest` as it was then."
+    assert told_by("shop@1", "sell") == "null"
+    assert kit.soon { => (std.sys.Stdio.CaptureControl.stderr_text() ?? "").contains("shop@1/sold: till was made for version 1 of shop, but version 4 is running") }
+    then(data, 5)?
+    assert heard("\"value\":{\"text\":\"tea 5\"}}") && told_by("shop@1", "sell") == "null" && heard("heard {\"name\":\"shop@1/sold\",\"value\":{\"text\":\"tea 5\"}}")
+    let all = Plugin.call(Call { method: "news" }) ?? ""
+    assert !all.contains("tea 4") && !all.contains("cents")
+}
+
+test "a plugin made for an older version goes on while the other one changes" {
+    provide { kit.Real, Till } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let data = "$dir/data"
+        for one in ["run", "plugin-data/shop", "plugin-data/till"] { std.sys.Fs.make_dir_all("$data/$one")? }
+        let about = roam.About { follows: ["shop@1/newest"], hears: ["shop@1/sold"], adds: [roam.Add { to: "shop@1/signs", value: .Str { value: "open" } }] }
+        std.sys.write_text("$data/run/till.sock", "")?
+        std.sys.write_text("$data/run/till.sock.about", std.json.encode(about))?
+        if kit.System.fork() == 0 {
+            run_shop(data) ?? ()
+            kit.System.exit_now(0)
+        }
+        let _ = kit.work_in("$data/plugin-data/till")
+        provide { std.sys.Stdio.Capture } {
+            let ended: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            scope {
+                let ears = fork { listen(about, "$data/run", "till", ended) }
+                let went_on = (try use_shop(data)).is_ok()
+                ended.store(true, .Release)
+                ears.join_ok()
+                assert went_on
+            }
+        }
+    }
+}

@@ -35,8 +35,7 @@ pub fn main() -> u8 {
         if args.len() == 3 && args[0] == "contract" {
             let about = if args[2] == "roam" { host.core() } else { std.json.decode<roam.About>(std.sys.Fs.read_text(args[2]) ?? "") ?? roam.About {} }
             try {
-                // Whatever was made for an older version is built with the libraries of then.
-                if args[2] == "roam" { for v in 1..roam.VERSION { if !std.sys.Fs.exists("libraries/$v.tgz")? { fail Refused { message: "the libraries of version $v are missing. Keep them with: blood run tools.keep_libraries.main -- $v COMMIT, with the last commit that had that version" } } } }
+                if args[2] == "roam" { check_libraries("libraries")? }
                 check_contract(args[1], about)?
                 keep_contract(args[1], about)?
             } catch {

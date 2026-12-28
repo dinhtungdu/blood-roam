@@ -1,0 +1,148 @@
+/// A whole Roam with a chat that works on another computer: that each part of it asks there and not here.
+namespace real
+
+/// A computer in Roam that is trusted and lets it in, with its id.
+priv fn box_in(r: kit.Roam) -> (kit.Far, str) needs { kit.Real } fails { kit.Broke } {
+    let far = kit.far(r.dir)?
+    let id = r.ask("roam", "computers/add", "{\"name\":\"box\",\"address\":\"127.0.0.1\",\"user\":\"${far.user}\",\"port\":${far.port}}").pick("")
+    let all = r.ask("roam", "computers/list", "null")
+    far.let_in(all.pick("key"))?
+    let said = r.ask("roam", "computers/trust", "{\"thing\":\"$id\",\"seen\":${kit.quoted(all.pick("computers.0.seen"))}}").text
+    if said != "null" { fail kit.Broke { why: "the computer is not trusted: $said" } }
+    (far, id)
+}
+
+/// A folder there with a file in it.
+priv fn repo_in(r: kit.Roam) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = "${r.dir}/it's a repo"
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.write_text("$out/a.txt", "one\n")?
+    out
+}
+
+priv fn begun(r: kit.Roam, cwd: str, on: str) -> kit.Answer needs { kit.Door } { r.post("/api/sessions", "{\"cwd\":${kit.quoted(cwd)},\"on\":${kit.quoted(on)}}") }
+
+/// What the last `n` calls answered.
+priv fn last(c: kit.Chat, n: u64) -> str needs { std.sys.Fs } {
+    let all = c.results()
+    std.text.join(all.slice(if all.len() > n { all.len() - n } else { 0 }, all.len()), "|")
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "an agent works on the computer of its chat" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        assert r.ask("roam", "computers/add", "{\"name\":\"box\",\"address\":\"127.0.0.1\",\"port\":${kit.free_port()?}}").text.contains("Nothing answers") && r.ask("roam", "computers/list", "null").pick("computers") == "[]"
+        let (far, box) = box_in(r)?
+        let repo = repo_in(r)?
+        assert begun(r, "/no/such", box).text.contains("does not exist on box") && begun(r, "/", "77").text.contains("was removed")
+        let c = r.chat(begun(r, repo, box).pick("id"))
+        assert r.get("/api/sessions").pick("0.on") == "box"
+
+        r.say(c, kit.steps([
+            kit.bash("echo at-$$WHERE; pwd; exit 3")
+            kit.run("write", r#"{"path":"b.txt","content":"it's $HOME\n"}"#)
+            kit.run("edit", r#"{"path":"b.txt","old":"it's","new":"é"}"#)
+            kit.run("read", r#"{"path":"b.txt"}"#)
+            kit.run("bash", "{\"command\":\"echo at-$$WHERE.\",\"at_roam\":true}")
+        ]))?
+        let said = c.results()
+        assert said[0].contains("at-far\n$repo\n") && said[0].contains("command failed: code(3)") && said[3] == "é $$HOME\n" && said[4] == "at-.\n"
+        // It hears which computers there are, and not how they are reached.
+        r.say(c, kit.run("computers__list", "null"))?
+        assert c.result().contains("box") && !c.result().contains("127.0.0.1")
+
+        // Stop also ends what runs there.
+        let _ = r.program().say(c.id, kit.bash("sleep 71.${far.port} & sleep 72.${far.port}"))
+        assert kit.soon { => kit.runs("sleep 72.${far.port}") }
+        let _ = r.post("/api/sessions/${c.id}/stop", "{}")
+        assert kit.soon { => !kit.runs("sleep 71.${far.port}") && !kit.runs("sleep 72.${far.port}") } && c.is_done()
+
+        // Kept off it, and then without it, nothing runs here instead.
+        let _ = r.ask("roam", "computers/agents", "{\"thing\":\"$box\",\"on\":false}")
+        r.say(c, kit.bash("touch ran"))?
+        assert c.result().contains("Agents may not work") && r.ask(c.id, "files/list", kit.quoted("$repo/")).text.contains("a.txt")
+        let _ = r.ask("roam", "things/delete", "{\"thing\":\"$box\"}")
+        r.say(c, kit.bash("touch ran"))?
+        assert c.result().contains("was removed") && !(std.sys.Fs.exists("$repo/ran")?)
+    }
+}
+
+@tag("real")
+@timeout(secs: 120)
+test "files, changes, terminals and prompts of a chat are those of its computer" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let (far, box) = box_in(r)?
+        let repo = repo_in(r)?
+        let c = r.chat(begun(r, repo, box).pick("id"))
+        let path = kit.quoted(repo)
+        assert r.ask(c.id, "files/list", kit.quoted("$repo/")).text.contains(r#""name":"a.txt","dir":false,"size":4"#) && r.ask(c.id, "files/read", kit.quoted("$repo/a.txt")).pick("text") == "one\n" && r.ask(c.id, "files/read", kit.quoted("$repo/none")).text.contains("No such file")
+        assert r.get("/api/raw${repo.replace(" ", "%20")}/a.txt?at=${c.id}").text == "one\n"
+
+        assert r.ask(c.id, "changes/stack", path).text.contains("not in a Git repository")
+        for args in [["init", "-qb", "main"].to_vec(), ["add", "-A"].to_vec(), ["-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", "First"].to_vec()] {
+            let all: Vec<str> = ["-C", repo.clone()]
+            for a in args { all.push(a.clone()) }
+            let _ = kit.ran("git", all, [])
+        }
+        std.sys.write_text("$repo/a.txt", "one\ntwo\n")?
+        std.sys.write_text("$repo/c d.txt", "new\n")?
+        let diff = r.ask(c.id, "changes/diff", kit.quoted("work$repo")).text
+        assert r.ask(c.id, "changes/stack", path).text.contains(r#""dirty":2,"commits":[{"#) && diff.contains("+two") && diff.contains("+new")
+
+        let window = r.ask(c.id, "terminals/start", "{\"cwd\":$path}").pick("id")
+        let screen = "\"$window\""
+        assert kit.soon { => !kit.pick(r.ask(c.id, "terminals/screen", screen).text, "lines").is_empty() }
+        let _ = r.ask(c.id, "terminals/keys", "{\"id\":$screen,\"keys\":[{\"text\":\"echo t-$$WHERE; pwd\"},{\"key\":\"Enter\"}],\"cols\":120,\"rows\":20}")
+        assert kit.soon { => r.ask(c.id, "terminals/screen", screen).text.contains("t-far") && r.ask(c.id, "terminals/screen", screen).text.contains("it's a repo") }
+
+        // What the agent is told, and what a person names or attaches, is read there.
+        std.sys.write_text("$repo/AGENTS.md", "THERE-RULES")?
+        std.sys.Fs.make_dir_all("$repo/.pi/prompts")?
+        std.sys.write_text("$repo/.pi/prompts/greet.md", "say $$1")?
+        assert r.ask(c.id, "mentions/search", r#"{"text":"a.t"}"#).text.contains("\"path\":\"$repo/a.txt\"")
+        let here = r.ask(c.id, "prompt/here", "null").text
+        assert here.contains("$repo/AGENTS.md") && here.contains("$repo/.pi/prompts/greet.md")
+        r.say(c, "/greet you")?
+        assert c.request().contains("THERE-RULES") && c.log().contains(r#""kind":"given","text":"say you"#)
+        let file = r.program().send(kit.Req { method: .Post, path: "/api/uploads/no%20te.txt", headers: [("X-Roam", "1")], body: std.bytes.of_str("over there\n") }).pick("file")
+        let _ = r.post("/api/sessions/${c.id}/say", "{\"text\":\"See @a.txt\",\"files\":[${kit.quoted(file)}],\"mentions\":[{\"kind\":\"files/file\",\"label\":\"a.txt\",\"of\":{\"path\":${kit.quoted("$repo/a.txt")}}},{\"kind\":\"files/file\",\"label\":\"it\",\"of\":{\"path\":$path}}]}")
+        assert c.is_done()
+        let got = c.request()
+        let copy = "${far.cache}/roam/uploads/${c.id}/$file"
+        assert std.sys.Fs.read_text(copy)? == "over there\n" && got.contains(copy) && got.contains(r#"over there\n\n</mention>"#) && got.contains(r#"label=\"a.txt\">\none\ntwo\n\n</mention>"#) && got.contains(r#"label=\"it\">\n"#)
+
+        // The two are one disk here, so all of that would also be right if it was read on Roam's own computer. Once the other one can't be reached any more, nothing may be found.
+        far.change_key()?
+        let _ = kit.ran("ssh", ["-S", "${r.data}/run/ssh-$box", "-O", "exit", "x"], [])
+        for one in [("files/list", kit.quoted("$repo/")), ("files/read", kit.quoted("$repo/a.txt")), ("changes/stack", path.clone()), ("changes/diff", kit.quoted("work$repo"))] { assert r.ask(c.id, one.0, one.1).text.contains("can't be reached") }
+        let without = r.ask(c.id, "prompt/here", "null")
+        assert without.pick("problem").contains("can't be reached") && !without.text.contains("$repo/AGENTS.md") && r.get("/api/raw${repo.replace(" ", "%20")}/a.txt?at=${c.id}").text.contains("can't be reached")
+    }
+}
+
+/// A subagent that says where it is.
+priv fn helper(name: str, more: str) -> str { kit.run("subagents__spawn", "{\"name\":\"$name\",\"wait\":true,\"task\":${kit.quoted(kit.bash("echo at-$$WHERE; pwd"))}$more}") }
+
+@tag("real")
+@timeout(secs: 120)
+test "a subagent works on the computer of its chat, or on another one" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        let (_far, box) = box_in(r)?
+        let repo = repo_in(r)?
+        let c = r.chat(begun(r, repo, box).pick("id"))
+        r.say(c, kit.steps([helper("same", ""), helper("near", ",\"location\":{\"folder\":${kit.quoted(r.dir)},\"machine\":\"roam\"}")]))?
+        assert r.chat("${c.id}.2").result() == "at-far\n$repo\n" && r.chat("${c.id}.3").result() == "at-\n${r.dir}\n"
+        assert r.get("/api/sessions").pick("0.on") == "box" && kit.each(r.get("/api/sessions").pick("0.others"), "on") == " "
+        // A chat here can send one there.
+        let near = r.new_chat()
+        r.say(near, std.text.join([helper("away", ",\"location\":{\"folder\":${kit.quoted(repo)},\"machine\":\"box\"}"), helper("lost", r#","location":{"folder":"/no/such","machine":"box"}"#), helper("nowhere", r#","location":{"folder":"/","machine":"moon"}"#)], "\n"))?
+        assert r.chat("${near.id}.2").result() == "at-far\n$repo\n" && last(near, 3).contains("There is no folder /no/such on box") && last(near, 3).contains("There is no computer moon")
+    }
+}

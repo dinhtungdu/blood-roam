@@ -1,0 +1,46 @@
+/// Adding a computer, trusting its key and trying it, with a real `sshd`. `host/computers_tests.blood` has the work on one.
+namespace computers.server
+
+/// What the owner is told by the plugin.
+priv fn owner(method: str, input: str) -> str needs { host.Plugin } { host.Plugin.call(inside.asked(method, input)) catch { host.Refused { message } => message.clone() } }
+
+/// Adds it as Roam does: first the thing, and then the plugin says whether it can be reached.
+priv fn made(id: str, port: u16, user: str) -> str needs { host.Plugin } {
+    let way = host.Way { address: "127.0.0.1", user: user.clone(), port: port.to_u64() }
+    try {
+        host.Plugin.make(host.New { kind: "computer", thing: id.clone(), name: "box", at: "roam", input: roam.json(way) })?
+        ""
+    } catch { host.Refused { message } => message.clone() }
+}
+
+test "a computer is looked at, trusted by a person, tried, and forgotten" {
+    provide { kit.Real, host.Posix, Computers } {
+        let dir = inside.be_plugin("computers", about())?
+        defer kit.sweep(dir)
+        let far = kit.far(dir)?
+        for wrong in [("{\"name\":\"box\",\"address\":\"-oProxyCommand=touch x\"}", "isn't an address"), ("{\"name\":\"box\",\"address\":\"box\",\"user\":\"a b\"}", "isn't a user's name"), ("{\"name\":\"box\",\"address\":\"box\",\"port\":70000}", "1 to 65535")] { assert owner("add", wrong.0).contains(wrong.1) }
+        let box = kit.pick(owner("add", "{\"name\":\"box\",\"address\":\"127.0.0.1\",\"user\":\"${far.user}\",\"port\":${far.port}}"), "")
+        // Without SSH there it isn't kept.
+        assert made(box, kit.free_port()?, "").contains("Nothing answers") && made(box, far.port, far.user) == ""
+
+        // Its key is shown, and nobody trusts it yet.
+        let named = "{\"thing\":\"$box\"}"
+        let seen = kit.pick(owner("list", "null"), "computers.0.seen")
+        assert kit.ran("ssh-keygen", ["-l", "-f", "${far.dir}/first.pub"], []).contains(seen) && !seen.is_empty() && kit.pick(owner("list", "null"), "computers.0.known") == "false"
+        assert owner("test", named).contains("isn't trusted yet")
+        assert owner("trust", "{\"thing\":\"$box\",\"seen\":\"SHA256:other\"}").contains("changed since you looked") && owner("test", named).contains("isn't trusted yet")
+        assert owner("trust", "{\"thing\":\"$box\",\"seen\":\"$seen\"}") == "null" && owner("test", named).contains("doesn't let Roam sign in")
+        far.let_in(kit.pick(owner("list", "null"), "key"))?
+        assert owner("test", named).contains("It works: ${kit.ran("uname", ["-sm"], []).trim()}")
+
+        // It shows another key one day. Both are told, and the old one counts until a person says yes to the new one.
+        far.change_key()?
+        assert owner("test", named).contains("another host key") && owner("look", named) == "null"
+        let now = owner("list", "null")
+        assert kit.pick(now, "computers.0.shown") == seen && !kit.pick(now, "computers.0.seen").is_empty() && kit.pick(now, "computers.0.seen") != seen
+
+        assert owner("agents", "{\"thing\":\"$box\",\"on\":false}") == "null" && kit.pick(owner("list", "null"), "computers.0.agents") == "false"
+        host.Plugin.step(host.Step { kind: "computer", thing: box.clone(), what: "gone" })?
+        assert !(std.sys.Fs.exists("known-$box")?) && !(std.sys.Fs.exists("known-$box.new")?)
+    }
+}

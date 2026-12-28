@@ -1,0 +1,37 @@
+/// Roam rebuilds itself once, for real. What it decides on the way is in `launch/launch_tests.blood`.
+namespace real
+
+/// The plugins that the test needs. The others are left out of the copy, so that the build is short.
+const NEEDED: [str; 3] = ["chats", "control", "things"]
+
+@tag("real")
+@timeout(secs: 1200)
+test "an agent changes the server, puts it live and goes on, and the way back is there" {
+    provide { kit.Real } {
+        let r = kit.launched()?
+        defer r.end()
+        assert kit.soon { => r.said().contains("/?token=") && (std.sys.Fs.exists("${r.data}/run/control.sock") ?? false) }
+        assert r.ask("roam", "control/core", "null").pick("folder").is_empty() && r.ask("roam", "control/edit-core", "null").text.contains("core/source")
+        let source = "${r.data}/core/source"
+        for d in std.sys.Fs.list("$source/plugins")? { if !NEEDED.to_vec().contains(d.name) { std.sys.Fs.remove_tree("$source/plugins/${d.name}")? } }
+        let _ = kit.ran("sh", ["-c", "cd \"$$1\" && \"$$HOME/.blood/bin/blood\" pkg lock", "sh", source.clone()], [])
+        let _ = kit.ran("git", ["-C", source.clone(), "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qam", "Fewer plugins"], [])
+        let code = std.sys.Fs.read_text("$source/server/main.blood")?
+        std.sys.write_text("$source/server/main.blood", code.replace("if req.route_id == VERSION {", "if req.route_id == SESSIONS { return http.Response.text(200, \"changed by itself\") }\n    if req.route_id == VERSION {"))?
+        assert r.ask("roam", "control/core", "null").pick("changed") == "[\"server/main.blood\"]"
+
+        // Its agent waits for the build, and its answer comes from the new server.
+        let c = r.new_chat()
+        assert r.program().say(c.id, kit.run("control__apply_core", "null")).status == 204
+        assert kit.within(1_000, { => !c.results().is_empty() })
+        assert c.result().contains("the new Roam is live") && c.is_done() && r.get("/api/sessions").text == "changed by itself"
+        // Whoever looks at Roam sees that this is not the shipped one.
+        assert kit.soon { => r.ask("roam", "control/core", "null").pick("own") == "true" } && r.ask("roam", "control/list", "null").pick("last.text").contains("the new Roam is live")
+
+        assert r.bin("roam", ["undo"]).contains("as it was shipped is back") && kit.soon { => r.get("/api/sessions").pick("0.id") == c.id }
+        // A server that is killed starts again, and none outlives Roam.
+        let pid = r.server_now()
+        std.sys.Process.kill(pid, 9)?
+        assert pid > 0 && kit.soon { => r.server_now() != pid && r.get("/api/sessions").pick("0.id") == c.id }
+    }
+}

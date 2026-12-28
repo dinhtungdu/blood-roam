@@ -1,0 +1,35 @@
+/// Plugins that are built for real: a new one, and one from the first version of Roam's libraries. `plugin/contract_tests.blood` has what may go live.
+namespace real
+
+@tag("real")
+@timeout(secs: 300)
+test "a new plugin works from the start, also under a name with dots and dashes" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        for name in ["Acme", "roam"] { assert r.bin("plugin", ["new", name.clone()]).contains("with dashes and dots between them") }
+        assert r.bin("plugin", ["new", "acme.to-do"]).contains("It works as it is") && r.bin("plugin", ["apply", "acme.to-do"]).contains("acme.to-do is live")
+        let owner = r.owner()?
+        assert owner.ask("roam", "acme.to-do/press", "null").text == "{\"count\":1}" && r.bin("plugin", ["ask", "acme.to-do", "look"]) == "{\"count\":1}\n"
+        // A page that was made for another version of it reads why nothing comes.
+        let newer = owner.ask("roam", "acme.to-do@9/look", "null")
+        assert newer.status == 409 && newer.text.contains("made for version 9 of acme.to-do")
+    }
+}
+
+@tag("real")
+@timeout(secs: 300)
+test "a plugin made for version 1 of Roam's libraries is built with those, and works" {
+    provide { kit.Real } {
+        let r = kit.start()?
+        defer r.end()
+        std.sys.Fs.make_dir_all("${r.data}/plugins")?
+        let _ = kit.ran("cp", ["-R", "${r.home}/test/old_plugin", "${r.data}/plugins/old"], [])
+        let said = r.bin("plugin", ["apply", "old"])
+        assert said.contains("old is live") && said.contains("made for version 1 of Roam's libraries")
+        assert kit.pick(std.sys.Fs.read_text("${r.data}/run/old.sock.about")?, "roam") == "1"
+        assert r.bin("plugin", ["ask", "old", "press"]) == "{\"count\":1}\n" && r.owner()?.ask("roam", "old/press", "null").text == "{\"count\":2}"
+        // It asks Roam in the words of version 1.
+        assert r.bin("plugin", ["ask", "old", "mine"]) == "true\n" && kit.each(r.get("/api/page").text, "name").contains("old")
+    }
+}

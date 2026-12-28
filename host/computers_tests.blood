@@ -1,0 +1,109 @@
+/// Work on another computer, through a real `sshd`. What only depends on what ssh says is tested without one.
+namespace host
+
+test "what ssh says is told in words that help" {
+    for one in [
+        ("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.", "another host key")
+        ("No ED25519 host key is known for roam-3 and you have requested strict checking.\nHost key verification failed.", "isn't trusted yet")
+        ("tung@box: Permission denied (publickey).", "doesn't let Roam sign in")
+        ("ssh: Could not resolve hostname box: nodename nor servname provided", "no computer with that address")
+        ("ssh: connect to host box port 22: Connection refused", "Nothing answers")
+        ("ssh: connect to host box port 22: Operation timed out", "within 10 seconds")
+        ("something else", "something else")
+    ] { assert why_not(one.0).contains(one.1) }
+}
+
+test "a computer is only reached as it was set up, and never asks anything" {
+    let c = Computer { id: "7", name: "box", address: "box.example", user: "kim", port: 2222 }
+    let own = std.text.join(ssh_options("/data", c), " ")
+    for part in ["-F /dev/null", "-i /data/plugin-data/computers/key", "IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", "known-7", "GlobalKnownHostsFile=/dev/null", "ForwardAgent=no", "-l kim", "-p 2222"] { assert own.contains(part) }
+    c.own = true
+    let persons = std.text.join(ssh_options("/data", c), " ")
+    assert !persons.contains("/dev/null -i") && !persons.contains("IdentitiesOnly") && persons.contains("StrictHostKeyChecking=yes")
+}
+
+/// Roam's folder with a computer in it that is trusted and lets Roam in.
+priv fn box_in(dir: str) -> (kit.Far, Computer) needs { kit.Real } fails { kit.Broke, std.sys.IoError } {
+    let far = kit.far(dir)?
+    let keep = "$dir/data/plugin-data/computers"
+    for one in [keep.clone(), "$dir/data/run", "$dir/it's a \"folder\""] { std.sys.Fs.make_dir_all(one)? }
+    let _ = kit.ran("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", "$keep/key"], [])
+    far.let_in(std.sys.Fs.read_text("$keep/key.pub") ?? "")?
+    let c = Computer { id: "7", name: "box", address: "127.0.0.1", user: far.user.clone(), port: far.port.to_u64() }
+    std.sys.write_text("$keep/known-7", "roam-7 ${far.key}")?
+    (far, c)
+}
+
+/// All a command there printed, and how it ended.
+priv fn bash_there(root: str, c: Computer, cwd: str, script: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let cmd = command(root, .Some(c.clone()), cwd, ["bash", "-c", script.clone(), "roam", "it's $$HOME"]) catch { Refused { message } => return message.clone() }
+    let out = std.sys.Process.run_status(cmd) ?? return "ssh did not start"
+    "${out.stdout}${out.stderr}${out.status}"
+}
+
+priv fn why<T>(result: Result<T, Refused>) -> str { match result { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+test "commands and files are there, and words stay as they are" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let (_far, c) = box_in(dir)?
+        let root = "$dir/data"
+        let there = "$dir/it's a \"folder\""
+        assert bash_there(root, c, there, "echo at-$$WHERE; pwd; echo \"$$1\"; exit 3") == "at-far\n$there\nit's $$HOME\n${std.sys.Exit.Code { code: 3 }}"
+        assert bash_there(root, c, "/no/such", "echo ran").contains("No such file")
+        // A file, with every kind of byte, and more than a pipe holds.
+        let bytes: Vec<u8> = []
+        for i in 0..200_000u64 { bytes.push((i % 256).to_u8()) }
+        write_there(root, c, "$there/a b", bytes)?
+        assert std.sys.Fs.read("$there/a b")? == bytes && read_there(root, c, "$there/a b")? == bytes
+        assert stat_there(root, c, ["$there/a b"], false, false)?.starts_with("200000 ") && why(try read_there(root, c, "$there/none")).contains("No such file")
+        assert !why(try stat_there(root, c, ["$there/none"], false, false)).is_empty() && stat_there(root, c, ["$there/none", "$there/a b"], false, true)?.lines().len() == 1
+        // One that was there keeps its rights, also behind a link.
+        let _ = kit.ran("chmod", ["750", "$there/a b"], [])
+        std.sys.Fs.symlink("$there/a b", "$there/link")?
+        write_there(root, c, "$there/link", std.bytes.of_str("new"))?
+        assert std.sys.Fs.read_text("$there/a b")? == "new" && kit.ran("ls", ["-l", "$there"], []).contains("-rwxr-x---") && std.sys.Fs.list(there)?.len() == 2
+    }
+}
+
+test "a command that is ended here ends there, with all it started" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let (far, c) = box_in(dir)?
+        // The number makes them this test's own.
+        for talks in [false, true] {
+            let script = "sleep 71.${far.port} & sleep 72.${far.port}"
+            let cmd = if talks { talking("$dir/data", .Some(c.clone()), dir, ["bash", "-c", script.clone()])? } else { command("$dir/data", .Some(c.clone()), dir, ["bash", "-c", script.clone()])? }
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+            let began = kit.soon { => kit.runs("sleep 71.${far.port}") && kit.runs("sleep 72.${far.port}") }
+            if talks { child.close_stdin() } else { std.sys.Process.kill(child.pid().to_u64(), 9) ?? () }
+            let ended = kit.soon { => !kit.runs("sleep 71.${far.port}") && !kit.runs("sleep 72.${far.port}") }
+            child.abort()
+            assert began && ended
+        }
+        // A program that is talked to hears it, and what it says comes back.
+        let cat = std.sys.spawn_io(talking("$dir/data", .Some(c.clone()), dir, ["cat"])?, std.sys.SpawnOptions.piped())?
+        cat.write_all(std.bytes.of_str("hello")) ?? ()
+        cat.close_stdin()
+        let said = std.sys.IoChild.close(move cat)?
+        assert said.stdout == "hello"
+    }
+}
+
+test "nothing runs on a computer that shows another key than the one that was trusted" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        let (far, c) = box_in(dir)?
+        let root = "$dir/data"
+        assert run_there(root, c, ["echo", "one"], 20)? == "one\n"
+        far.change_key()?
+        // The connection of before goes on until it ends, because it is still with the same computer.
+        disconnect(root, c.id)
+        assert why(try run_there(root, c, ["touch", "$dir/ran"], 20)).contains("another host key")
+        std.sys.Fs.remove("$root/plugin-data/computers/known-7")?
+        assert why(try run_there(root, c, ["touch", "$dir/ran"], 20)).contains("isn't trusted yet") && !(std.sys.Fs.exists("$dir/ran")?)
+    }
+}

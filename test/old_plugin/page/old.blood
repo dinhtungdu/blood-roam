@@ -1,0 +1,25 @@
+/// What the page shows of `old`: an app with a number and a button.
+/// The number is kept by the server side, in `../server`, so the agent and every open page see the same one.
+namespace old.page
+
+/// What the server side answers to `look`.
+@derive(std.Json)
+struct Kept { pub count: i64 = 0 }
+
+fn answer(a: roam.Asked) -> roam.Answer {
+    // The parts, each with the place it is drawn in and the data it is drawn from.
+    if a.what == "parts" { return roam.Answer { parts: [
+        // A view is an app: Roam lists it in its bar by this title and icon.
+        roam.Part { name: "view", slot: "view.old", title: "Old", icon: roam.icons.APPS, reads: ["old/look"] },
+    ] } }
+    // Something was pressed. It goes to the server side, and the view is drawn again when the number there changed.
+    if a.what == "happened" { return roam.Answer { calls: [roam.Call { to: "old/${a.happened.name}" }] } }
+    let kept = roam.data<Kept>(a, "old/look") ?? return roam.Answer {}
+    // Text that someone wrote goes through `roam.safe` before it goes in here.
+    roam.Answer { html: roam.page("Old", """
+<p style="font-size: 48px; line-height: 1.2; margin: 0 0 16px">${kept.count}</p><button class="primary" on-click="press">Add 1</button>
+""") }
+}
+
+@export("part")
+pub fn part(input: [u8], mut out: [u8]) -> u64 { roam.serve(input, mut out, { a => answer(a) }) }

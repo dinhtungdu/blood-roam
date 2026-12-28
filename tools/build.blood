@@ -174,7 +174,8 @@ fn for_tests(mut w: Work) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } f
     std.sys.Fs.make_dir_all("bin/test")?
     let all = w.packs.values()
     for p in all {
-        if !p.dir.starts_with("test/") { continue }
+        // The one in `test/old_plugin` only builds with the libraries of then, which is what its test does.
+        if !p.dir.starts_with("test/") || p.dir.starts_with("test/old_plugin/") { continue }
         let name = p.name.replace(".server", "").replace(".page", "").replace("_", "-")
         if p.name.ends_with(".page") { let _ = make(mut w, p.name, p.name, PAGE, "bin/test/$name.wasm")? } else if p.program {
             let new = make(mut w, p.name, "${p.name}.main", [], "bin/test/$name")?

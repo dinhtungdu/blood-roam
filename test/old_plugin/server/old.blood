@@ -1,0 +1,46 @@
+/// A plugin as `plugin new` made one with version 1 of Roam's libraries, and a method that asks Roam. `test/real/versions_tests.blood` builds it with those.
+///
+/// What `old` does on this computer: it keeps a number. It is one program that stays up, in a data folder of its own.
+/// The page and the agent use the same methods, so whatever a person can do here, the agent can do too.
+namespace old.server
+
+/// What is kept, in `kept.json`. Give a new field a default, so what is there already still opens.
+@derive(std.Json, roam.Shape)
+struct Kept { pub count: i64 = 0 }
+
+/// Everything that can be asked of the plugin, with the lowest role for people and for agents. The words in `tool` make it
+/// a tool of the agent, here `old__look` and `old__press`. A method that takes something also has `takes: roam.shape<T>()`.
+fn about() -> roam.About {
+    roam.About { methods: [
+        roam.Method { name: "look", answers: roam.shape<Kept>(), people: "viewer", agents: "viewer", tool: "What old shows the person now." }
+        roam.Method { name: "press", answers: roam.shape<Kept>(), people: "participant", agents: "participant", tool: "Press the button of old, which adds 1. The person sees it at once." }
+        roam.Method { name: "mine", answers: roam.shape<bool>(), people: "viewer" }
+    ] }
+}
+
+fn open_kept() -> std.sync.Mutex<Kept> needs { std.sys.Fs } fails { std.sys.IoError } { host.open("kept", Kept {})? }
+
+/// What a method does to what is kept. `c.input` has what it was given, as JSON: `std.json.decode<T>(c.input)`.
+fn change(mut k: Kept, c: host.Call) -> str needs { host.Reach } fails { host.Refused } {
+    if c.method == "mine" { return std.json.encode(host.may(c, "roam", "admin")) }
+    if c.method == "press" {
+        k.count += 1
+        // This also makes every open page ask again.
+        host.save("kept", k)?
+    }
+    std.json.encode(k)
+}
+
+/// What the plugin holds while it is live. `let` opens things in order and `defer` closes them in reverse.
+layer Counter: host.Plugin needs { host.Reach } fails { std.sys.IoError } {
+    let kept: std.sync.Mutex<Kept> = open_kept()?
+
+    fn call(c: host.Call) -> str fails { host.Refused } { kept.with { mut k => change(mut k, c)? } }
+
+    /// Nothing to do in the background. To do something every minute, do it here and answer `.Some(60_000)`.
+    fn work() -> Option<i64> { .None }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } { host.run(about()) { provide { Counter } { host.serve()? } }? }
+}

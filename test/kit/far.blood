@@ -1,0 +1,66 @@
+/// Another computer, which is an SSH server on this one: the system's own `sshd`, without rights of its own, with keys that are made for the test.
+/// What runs through it has `WHERE=far` in its environment, and that is all that tells it from what runs here.
+namespace kit
+
+/// `key` is the public part of the host's key, and `cache` where Roam puts files there.
+pub struct Far { pub dir: str, pub port: u16, pub user: str, pub key: str, pub cache: str }
+
+/// Starts one that nobody can sign in to yet. It ends with the test. Call it before anything else runs beside the test.
+pub fn far(dir: str) -> Far needs { Real } fails { Broke } {
+    try {
+        let own = "$dir/far"
+        std.sys.Fs.make_dir_all(own)?
+        for key in ["first", "second"] { let _ = ran("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", "$own/$key"], []) }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$own/keys"), .CreateNew, 0o600)?
+        std.sys.Fs.close_quiet(move fd)
+        let out = Far { dir: own.clone(), port: free_port()?, user: ran("id", ["-un"], []).trim().clone(), key: std.sys.Fs.read_text("$own/first.pub") ?? "", cache: "$dir/far-cache" }
+        out.run("first")?
+        out
+    } catch {
+        std.sys.IoError { kind, path } => fail broke("$kind: $path")
+        _ => ?
+    }
+}
+
+/// A port that was free a moment ago. The system gives out the others first.
+pub fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let probe = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(probe) ?? 0
+    std.sys.Net.close_quiet(move probe)
+    port
+}
+
+priv fn Far.run(f: Far, key: str) needs { Real } fails { Broke } {
+    let conf = "Port ${f.port}\nListenAddress 127.0.0.1\nHostKey ${f.dir}/$key\nAuthorizedKeysFile ${f.dir}/keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes no\nSetEnv WHERE=far XDG_CACHE_HOME=${f.cache}\nPidFile ${f.dir}/pid\n"
+    std.sys.write_text("${f.dir}/conf", conf) catch { e => fail trouble(e) }
+    let parent = std.sys.Process.pid().to_i32()
+    if System.fork() == 0 {
+        let_go()
+        let cmd = std.sys.command("/usr/sbin/sshd")
+        for a in ["-D", "-f", "${f.dir}/conf"] { std.sys.arg(mut cmd, a) }
+        if (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })) is .Ok(child) {
+            while System.getppid() == parent && (child.try_wait() ?? .None).is_none() { std.sys.Clock.sleep(std.time.millis(50)) }
+            child.abort()
+        }
+        System.exit_now(0)
+    }
+    if !soon({ => listens(f.port) }) { fail broke("sshd did not start. Is there an /usr/sbin/sshd?") }
+}
+
+priv fn listens(port: u16) -> bool needs { std.sys.Net } {
+    let fd = std.sys.Net.connect(.localhost(port), .None) ?? return false
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// Lets whoever has this key sign in.
+pub fn Far.let_in(f: Far, key: str) needs { std.sys.Fs } fails { Broke } { std.sys.write_text("${f.dir}/keys", "$key\n") catch { e => fail trouble(e) } }
+
+/// The same address shows another key from now on, as when the computer was set up again, or when somebody else answers there.
+pub fn Far.change_key(mut f: Far) needs { Real } fails { Broke } {
+    let pid = std.num.parse_u64((std.sys.Fs.read_text("${f.dir}/pid") ?? "").trim()) ?? fail broke("sshd has no number")
+    std.sys.Process.kill(pid, 15) ?? ()
+    if !soon({ => !listens(f.port) }) { fail broke("sshd did not end") }
+    f.key = std.sys.Fs.read_text("${f.dir}/second.pub") ?? ""
+    f.run("second")?
+}

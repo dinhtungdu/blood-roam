@@ -341,7 +341,7 @@ Measured on an M1, in a headless Chrome with a phone's size: a move is drawn in 
 
 The model has only Roam's own tools: `read`, `write`, `edit`, `bash`, `wait` and `codemode`. All that plugins give is for scripts. A request has one line for each plugin, and the model looks up the rest with `api()`. So a request with our plugins is 9 kB where it was 25 kB, and one more app costs 40 bytes.
 
-**The engine.** `codemode/` runs one script, and `test/codemode.sh` tests it with stand-in tools.
+**The engine.** `codemode/` runs one script, and `codemode/run_tests.blood` tests it with stand-in tools.
 
 - `codemode/sandbox` is a program for one script, `bin/codemode`: QuickJS-ng 0.19.0 from its C sources, and Pi's prelude word for word. So `tools`, `ALL_TOOLS`, `text`, `image`, `console`, `store`, `load`, `exit` and the errors are Pi's.
 - It has no files, no network, no environment, and can't start programs. macOS (`sandbox_init`) and Linux (seccomp) hold it to that. The Linux half compiles, but never ran.

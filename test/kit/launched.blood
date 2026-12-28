@@ -1,0 +1,34 @@
+/// Roam as a person starts it, with `bin/roam`, which keeps the server running and lets Roam rebuild itself.
+namespace kit
+
+/// It ends as a real one does when its terminal closes, also when the test fell over. `restart` and `crash` aren't for it, because it starts its server again by itself.
+pub fn launched() -> Roam needs { Real } fails { Broke } {
+    let home = home()?
+    let dir = folder()?
+    let (stand_in, model) = start_model(dir)?
+    let env = env_for(dir, model)
+    try {
+        std.sys.Fs.make_dir_all("$dir/data/run")?
+        std.sys.write_text("$dir/models.json", models(model))?
+        let port = free_port()?
+        let cmd = std.sys.command("sh")
+        // It hears a signal and not its stdin, which the test's end closes.
+        for a in ["-c", "\"$$1\" \"$$2\" & roam=$$!; cat > /dev/null; kill $$roam; wait $$roam", "roam", "$home/bin/roam", "$port"] { std.sys.arg(mut cmd, a) }
+        cmd.env = .Some(env.clone())
+        let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .File { path: "$dir/err", append: true }, own_group: true, reset_sigpipe: true })?
+        if port_of(dir) == 0 {
+            server.abort()
+            fail broke("roam did not start: ${std.sys.Fs.read_text("$dir/err") ?? ""}")
+        }
+        Roam { data: "$dir/data", home, token: (std.sys.Fs.read_text("$dir/data/token") ?? "").trim().clone(), port, url: "http://localhost:$port", model, env, server: move server, stand_in, dir }
+    } catch {
+        std.sys.IoError { kind, path } => fail broke("$kind: $path")
+        _ => ?
+    }
+}
+
+/// The number of the server that runs for it, or 0.
+pub fn Roam.server_now(r: Roam) -> u64 needs { std.sys.Process } {
+    for line in ran("ps", ["-A", "-o", "pid=,args="], []).lines() { if line.contains("/bin/server ${r.port} ") { return std.num.parse_u64(line.trim().split(" ")[0]) ?? 0 } }
+    0
+}

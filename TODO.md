@@ -40,7 +40,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] MCP: signing in to a real server. Three real ones were connected to, two at an address and one as a program, and one that asks for a sign-in was only seen to ask. Also a real model that adds one from a plain request
 - [ ] Stop in a chat doesn't tell a plugin, so a long call at an MCP server goes on there
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
-- [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
+- [ ] Code mode on Linux. It compiles there, but `codemode/run_tests.blood` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 
 - [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
 
@@ -71,7 +71,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 - Studio is the default look, not an extra.
 - Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
 - A plugin keeps working when another plugin or the core changes. So contracts have versions as in Pi: an older reader is served through a mapping that the provider keeps, or refused with a clear reason, never broken without a word.
-- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. Nothing is tested on Linux for now, by the owner's choice. Code stays written for both. Before someone runs Roam there, all of `test/` has to pass, above all `codemode.sh`, because the seccomp list in `codemode/sandbox/doors.c` never ran.
+- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. Nothing is tested on Linux for now, by the owner's choice. Code stays written for both. Before someone runs Roam there, all of `test/` has to pass, above all `codemode/run_tests.blood`, because the seccomp list in `codemode/sandbox/doors.c` never ran.
 - Not wanted: plugins from npm, Radius, and sign-ins that use another program's app ID.
 - Left out until someone wants them: Mac and Windows apps, and other languages.
 - Sharing and other computers follow Pi Roam's design.

@@ -38,7 +38,7 @@ It needs Blood 0.0.22, on a Mac with Apple Silicon or on Linux. `LESSONS.md` say
     blood lint 2>&1 | grep warning  # an old silent_catch warning in server/main.blood is known
     blood run tools.build.main -- --dev --tests   # into bin/, only what changed. The first time takes minutes
     blood test                      # all, also what starts the programs in bin/, which has the tag "real"
-    for t in computers prompt contract subagents documents widgets canvas mcp browser roam codemode scripts inbox control search context; do test/$t.sh || break; done   # about 10 minutes
+    for t in prompt subagents documents widgets canvas mcp browser scripts inbox control search context; do test/$t.sh || break; done   # about 10 minutes
 
 The tests use a stand-in model and need no key. Those with the tag `real` run what is in `bin/`, so build first, and don't change or check the code while a build or a test runs. Each has a port and a data folder of its own, so they run side by side, also those of several worktrees.
 

@@ -8,7 +8,11 @@ pub shareable extern service System {
     fn exit_now(code: i32) = "_exit";
     fn getsid(pid: i32) -> i32 = "getsid";
     fn chdir(dir: std.ffi.CStr) -> i32 = "chdir";
+    fn close_file(number: i32) -> i32 = "close";
 }
+
+/// For a program that was forked: lets go of all files of the test. Otherwise it keeps the other end of a pipe open, such as the server's stdin, and a server doesn't hear that it has to end.
+pub fn let_go() needs { System } { for i in 3..256i32 { let _ = System.close_file(i) } }
 
 /// Makes a folder the one that this program works in, as `.`.
 pub fn work_in(dir: str) -> bool needs { System } { provide { std.mem.Arena } { System.chdir(std.ffi.CStr.from_str(dir) ?? return false) == 0 } }
@@ -54,6 +58,9 @@ pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
         let pid = std.num.parse_i64((std.sys.Fs.read_text("$dir/data/sessions/${s.name}/${c.name}/pid") ?? "").trim()) ?? continue
         leaders.push(pid.to_i32())
     } }
+    // A terminal's program only names its socket, whose name is a time.
+    let windows: Vec<str> = []
+    for f in std.sys.Fs.list("$dir/data/plugin-data/terminals") ?? [] { if f.name.ends_with(".json") { windows.push("terminals keep ${f.name.replace(".json", ".sock")}") } }
     let ps = std.sys.command("ps")
     for a in ["-A", "-o", "pid=,args="] { std.sys.arg(mut ps, a) }
     let all = (try std.sys.Process.run_status(ps)).ok().map({ move o => o.stdout }) ?? ""
@@ -61,7 +68,7 @@ pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
         let words = line.trim()
         let pid = std.num.parse_u64(words.split(" ").get_cloned(0) ?? "") ?? continue
         // An old number can be another program's by now, so it also has to be about this folder.
-        let ours = words.contains("$dir/")
+        let ours = words.contains("$dir/") || windows.any { w => words.ends_with(w) }
         if ours || leaders.contains(System.getsid(pid.to_i32())) { std.sys.Process.kill(pid, 9) ?? () }
     }
     // Something may write its last file just now.

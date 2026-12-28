@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests what an agent does with scripts, with the built Roam and a stand-in model: their calls, waiting, a crash, Stop, and what the model is told.
-# test/codemode.sh tests the engine that runs them. Prints what broke and exits 1 on a failure.
+# codemode/run_tests.blood tests the engine that runs them. Prints what broke and exits 1 on a failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . test/lib.sh

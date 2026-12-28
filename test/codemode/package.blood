@@ -1,7 +1,0 @@
-/// For `test/codemode.sh`: does what the agent will do, with tools of its own.
-Package {
-    name: "codemode.try"
-    entry: "codemode.try.main"
-    deps: [Dep { name: "codemode", caps: [.Clock, .Fs, .Process, .Random] }]
-    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
-}

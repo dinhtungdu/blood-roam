@@ -1,0 +1,166 @@
+/// What `roam` decides, with servers that are a few lines of shell and builds that only say that they worked. `test/real/rebuild_tests.blood` has one that is real.
+namespace launch
+
+// ---- Which server runs
+
+/// Says that it is up, as the server does, and ends when its stdin does.
+const UP: str = "echo \"the link of $$0\" >&2; echo x > \"$$DATA/run/server\"; "
+const REST: str = "cat > /dev/null; echo \"$$NAME ended\" >> \"$$DATA/did\""
+
+/// Makes a server that runs these lines. `version` is empty for the one that was shipped.
+priv fn server(dir: str, version: str, lines: str) needs { kit.Real } fails { std.sys.IoError } {
+    let home = if version.is_empty() { "$dir/shipped" } else { "$dir/data/core/$version" }
+    std.sys.Fs.make_dir_all("$home/bin")?
+    std.sys.write_text("$home/bin/server", "#!/bin/sh\nDATA='$dir/data'; NAME='server $version'\n$lines\n")?
+    let _ = kit.ran("chmod", ["+x", "$home/bin/server"], [])
+}
+
+/// Runs what is live once, and answers whether Roam goes on. What it told people comes after that.
+priv fn once(dir: str, stop: bool, mut crashes: i64) -> (bool, str) needs { kit.Real } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
+        let watcher = std.sys.Signals.open([.Term, .Int])?
+        defer watcher.close() ?? ()
+        if stop { std.sys.Signals.TestControl.inject(.Term) }
+        let on = serve("$dir/data", "$dir/shipped", "0", watcher, mut crashes)?
+        (on, std.sys.Stdio.CaptureControl.stderr_text() ?? "")
+    }
+}
+
+priv fn kept(dir: str, name: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("$dir/data/$name") ?? "-").trim().clone() }
+
+test "a version that is put live takes over once the one before it ended, and Stop ends both" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        // It is replaced while it runs.
+        server(dir, "", "$UP printf 17 > \"$$DATA/core/live\"; $REST")?
+        server(dir, "17", "$UP $REST")?
+        let crashes: i64 = 0
+        let (on, said) = once(dir, false, mut crashes)?
+        assert on && said.contains("the link of $dir/shipped/bin/server") && kept(dir, "did") == "server  ended" && crashes == 0
+        let (on, _) = once(dir, true, mut crashes)?
+        assert !on && kept(dir, "did") == "server  ended\nserver 17 ended"
+    }
+}
+
+test "a server that crashes starts again, each time a little later" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        std.sys.Fs.make_dir_all("$dir/data/core")?
+        server(dir, "", "$UP sleep 0.1; printf 'boom\\nbacktrace:\\n  #0 main' >&2; exit 1")?
+        // It sleeps in no time.
+        provide { std.sys.Clock.Test } {
+            let crashes: i64 = 0
+            for wait in ["2", "4", "8"] {
+                let (on, said) = once(dir, false, mut crashes)?
+                assert on && said.contains("boom\nIt starts again in $wait seconds") && !said.contains("backtrace")
+            }
+            crashes = 9
+            assert once(dir, false, mut crashes)?.1.contains("in 30 seconds")
+        }
+    }
+}
+
+test "a version that doesn't come up gives way to the one before it, and at last to the shipped one" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        server(dir, "", "exit 1")?
+        server(dir, "16", "exit 1")?
+        server(dir, "17", "echo 'blood trap: bounds_check' >&2; exit 1")?
+        std.sys.write_text("$dir/data/core/live", "17")?
+        std.sys.write_text("$dir/data/core/previous", "16")?
+        let crashes: i64 = 0
+        assert once(dir, false, mut crashes)?.0 && kept(dir, "core/live") == "16" && kept(dir, "core/previous") == "-" && kept(dir, "core/problem") == "its server did not start. blood trap: bounds_check"
+        assert once(dir, false, mut crashes)?.0 && kept(dir, "core/live") == "-"
+        // Nothing is left to go back to.
+        assert !once(dir, false, mut crashes)?.0
+        // One that says nothing at all gets twenty seconds, which pass at once here.
+        server(dir, "18", "$REST")?
+        std.sys.write_text("$dir/data/core/live", "18")?
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.TestControl.set_step(std.time.seconds(1))
+            assert once(dir, false, mut crashes)?.0
+        }
+        assert kept(dir, "core/live") == "-" && kept(dir, "core/problem").contains("its server did not start")
+    }
+}
+
+// ---- Putting a version live
+
+/// A build and a trial that end as `how` says, and a Roam that starts what is live.
+layer Builder(how: str): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let what = if cmd.args[1] == BUILD { "build" } else if cmd.args[1] == TRY { "trial" } else { "commit" }
+        let version = cmd.args[if what == "trial" { 3 } else { 4 }].clone()
+        if what == "build" { std.sys.Fs.make_dir_all("$version/bin")? }
+        if what == how { return std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "a.blood:3 is wrong" } }
+        if what == "commit" && how == "starts" { std.sys.write_text("/data/run/server", "/data/core/$version\n8799")? }
+        std.sys.Output { status: std.sys.Exit.Code { code: 0 }, stdout: "", stderr: "" }
+    }
+    ..
+}
+
+/// A Roam whose new server falls over while the one who applied it waits for it.
+layer Falls(how: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+    fn sleep(d: std.time.Duration) {
+        if how == "falls over" { std.sys.write_text("/data/core/problem", "boom") ?? () }
+        std.sys.Clock.sleep(d)
+    }
+    ..
+}
+
+/// Applies the copy, and answers what is said of it.
+priv fn applied(how: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    provide { Builder(how), Falls(how) } { apply("/data", "/shipped") catch {
+        Refused { message } => message.clone()
+        std.sys.IoError { kind, path } => "$kind: $path"
+    } }
+}
+
+priv fn versions() -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for d in std.sys.Fs.list("/data/core") ?? [] { if d.name.byte(0) <= '9' { n += 1 } }
+    n
+}
+
+test "only a version that was built and tried goes live" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_000))
+        assert applied("starts").contains("there is no copy of Roam's code yet")
+        std.sys.Fs.make_dir_all("/data/core/source")?
+        std.sys.Fs.make_dir_all("/data/run")?
+        for how in ["build", "trial"] {
+            let said = applied(how)
+            assert said.starts_with("nothing changed, because the new version does not work") && said.contains("a.blood:3 is wrong") && versions() == 0 && !(std.sys.Fs.exists("/data/core/live")?)
+        }
+        // Three in turn. The last one and the one before it stay.
+        let live: Vec<str> = []
+        for _ in 0..3 {
+            std.sys.Clock.TestControl.advance(std.time.seconds(10))
+            assert applied("starts") == "the new Roam is live, and open pages load it now"
+            live.push(std.sys.Fs.read_text("/data/core/live")?)
+        }
+        assert live[2] != live[1] && std.sys.Fs.read_text("/data/core/previous")? == live[1] && versions() == 2
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        assert applied("falls over") == "it did not come up, so the version before it is back: boom"
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        assert applied("nobody runs it").contains("only counts from the next start") && !(std.sys.Fs.exists("/data/core/problem")?)
+    }
+}
+
+test "the copy of Roam's code has all but what was built, and knows what changes in it" {
+    provide { kit.Real } {
+        let dir = kit.folder()?
+        defer kit.sweep(dir)
+        for file in ["shipped/server/main.blood", "shipped/bin/server", "shipped/.blood/store"] {
+            std.sys.Fs.make_dir_all(std.path.parent("$dir/$file")?)?
+            std.sys.write_text("$dir/$file", "one")?
+        }
+        let _ = shell(COPY, ["$dir/shipped", "$dir/copy"], 60)?
+        assert std.sys.Fs.read_text("$dir/copy/server/main.blood")? == "one" && !(std.sys.Fs.exists("$dir/copy/bin")?) && !(std.sys.Fs.exists("$dir/copy/.blood")?)
+        std.sys.write_text("$dir/copy/server/main.blood", "two")?
+        assert kit.ran("git", ["-C", "$dir/copy", "status", "--porcelain"], []) == " M server/main.blood\n"
+    }
+}

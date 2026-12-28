@@ -1,0 +1,294 @@
+/// Scripts in the built `bin/codemode`, with tools that this test answers as it likes. So a call that takes long is one that isn't answered yet, and nothing sleeps.
+namespace codemode
+
+/// A folder for scripts, and the program that runs them.
+struct Bench { dir: str, program: str }
+
+priv fn bench() -> Bench needs { kit.Real } fails { kit.Broke } { Bench { dir: kit.folder()?, program: "${kit.home()?}/bin/codemode" } }
+
+priv fn opened(b: Bench, name: str, text: str) -> Run needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, BadSource } {
+    let source = parse(text)?
+    let tools: Vec<Tool> = []
+    for one in ["echo", "slow", "bro-ken", "notes__list"] { tools.push(Tool { name: one.clone(), description: "A tool." }) }
+    open(b.program, b.dir, name, Script { code: source.code.clone(), tools, globals: [Global { name: "api", spread: true }], timeout_ms: source.timeout_ms })?
+}
+
+/// Goes on until the script ended, or until it waits for calls of `slow`, which are left without an answer. `did` gets every call that had to run.
+priv fn go(mut r: Run, mut did: Vec<Call>) -> Option<End> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    try { loop { match r.next(20)? {
+        .Call(c) => {
+            did.push(c.clone())
+            match c.name {
+                "slow" => ()
+                "bro-ken" => r.answer(Answer { id: c.id, failed: true, text: "it is \"broken\"", more: "{\"code\":7}" })?
+                "notes__list" => r.answer(Answer { id: c.id, text: "[\"a\",\"b\"]" })?
+                "api" => r.answer(Answer { id: c.id, text: std.json.encode("asked ${c.args}") })?
+                _ => r.answer(Answer { id: c.id, text: c.args.clone() })?
+            }
+        }
+        .Waiting => return .None
+        .Quiet => ()
+        .Ended(end) => return .Some(end.clone())
+    } } } catch { std.sys.IoError { kind, path } => .Some(End { kind: "$kind", message: path }) }
+}
+
+/// Answers a call that was left.
+priv fn give(mut r: Run, c: Call) needs { std.sys.Clock, std.sys.Fs } { r.answer(Answer { id: c.id, text: "1" }) ?? () }
+
+/// Goes on until it ended, whatever it waits for.
+priv fn to_end(mut r: Run) -> End needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let did: Vec<Call> = []
+    loop {
+        if go(mut r, mut did) is .Some(end) { return end.clone() }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// How a script ends that is left alone, as JSON.
+priv fn ran(b: Bench, text: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    try {
+        let r = opened(b, std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))), text)?
+        let end = to_end(mut r)
+        r.close()
+        std.json.encode(end)
+    } catch {
+        std.sys.IoError { kind, path } => "$kind: $path"
+        BadSource { message } => message.clone()
+    }
+}
+
+/// The first script that doesn't end as it should, with how it ended. Each comes with a piece of that.
+priv fn wrong(b: Bench, all: [(str, str)]) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    for one in all {
+        let end = ran(b, one.0)
+        // A value is JSON inside JSON, which is hard to read here.
+        if !end.contains(one.1) && !kit.pick(end, "value").contains(one.1) { return "${one.0} ended with ${end[..end.floor_char_boundary(std.num.min(end.len(), 1_000))]}" }
+    }
+    ""
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "a script has its tools, and nothing of the computer" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        assert wrong(b, [
+            (r#"const x = await tools.echo({ a: 1, b: "hé" }); text(x); console.log("c", 2); return x.b + 1;"#, r#"{"kind":"","value":"\"hé1\"","output":[{"kind":"text","text":"{\"a\":1,\"b\":\"hé\"}"},{"kind":"console","text":"c 2"}]"#)
+            (r#"await tools.echo({ a: 1 })"#, r#""name":"echo","args":"{\"a\":1}","global":false,"status":"ok""#)
+            (r#"return [await tools.notes.list({}), await tools.Notes__List(), await tools.bro_ken().catch((e) => [e.message, e.code])]"#, r#"[["a","b"],["a","b"],["it is \"broken\"",7]]"#)
+            (r#"text("before"); await tools["bro-ken"](1);"#, r#""kind":"script","name":"Error","message":"it is \"broken\"""#)
+            ("await tools.nothing()", "tools.nothing does not exist.")
+            (r#"return await api("a", { query: "b" })"#, r#"asked [\"a\",{\"query\":\"b\"}]"#)
+            ("const a = 1;\nthrow new TypeError(\"boom \" + a)", r#"TypeError: boom 1\n    at <anonymous> (codemode.js:2:"#)
+            ("// @options: {\"timeout_ms\": 5000}\nconst b = ;", "codemode.js:2:11")
+            ("return 1\n// @options: {}", "must be the first line")
+            (r#"return [await tools.echo("\ud800x"), "\\ud800".length, "\ud83d\ude00"]"#, r#"["�x",6,"😀"]"#)
+            ("text(1); try { exit() } catch {} text(2)", r#""output":[{"kind":"text","text":"1"}]"#)
+            (r#"const big = "y".repeat(3e6); return (await tools.echo(big)).length"#, "3000000")
+            (r#"return [typeof process, typeof require, typeof std, typeof os, typeof fetch, typeof setTimeout, typeof WeakRef, new Date().getTimezoneOffset(), await import("fs").catch((e) => e.name)]"#, r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined",0,"ReferenceError"]"#)
+            (r#"tools.slow(1); return "early""#, r#""status":"cancelled""#)
+        ]) == ""
+        // It looks for a way out by itself, in case a script finds a mistake in the engine.
+        assert kit.ran(b.program, ["doors"], []) == ""
+    }
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "what a script stores is there for the next one, unless it failed" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        assert wrong(b, [
+            (r#"store("k", { n: 1 }); store("gone", 1); return 1"#, "1")
+            (r#"const k = load("k"); k.n++; store("k", k); store("gone", undefined); return [load("k"), load("gone") === undefined]"#, r#"[{"n":2},true]"#)
+            (r#"store("k", 0); throw new Error("no")"#, r#""writes":[]"#)
+        ]) == ""
+        assert std.sys.Fs.read_text("${b.dir}/store.json")? == r#"[{"key":"k","text":"{\"n\":2}"}]"#
+    }
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "a script that takes too much is ended, with what it showed" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        let short = "// @options: {\"timeout_ms\": 300}\n"
+        let began = kit.now_ms()
+        assert wrong(b, [
+            ("${short}text(\"so far\"); while (true) {}", r#""kind":"timeout","message":"It ran longer than its 300 ms.","output":[{"kind":"text","text":"so far"}]"#)
+            ("${short}while (true) await null", r#""kind":"timeout""#)
+            ("${short}await tools.slow(1)", r#""kind":"timeout""#)
+        ]) == "" && kit.now_ms() - began < 5_000
+        assert wrong(b, [
+            (r#"const a = []; while (true) a.push("x".repeat(100000) + a.length)"#, "out of memory. A script gets 128 MB.")
+            (r#"try { const a = []; while (true) a.push({}) } catch { return "went on" }"#, "out of memory. A script gets 128 MB.")
+            (r#"while (true) text("x".repeat(1000000))"#, "script output exceeded the limit")
+            ("const f = () => f() + 1; try { f() } catch (e) { return e.name }", "RangeError")
+            ("await new Promise(() => {})", "waiting on a promise that can never settle")
+        ]) == ""
+    }
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "calls run beside each other, and Stop ends even an endless loop" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        let did: Vec<Call> = []
+        let r = opened(b, "beside", "const seen = []; await Promise.all([1, 2, 3].map(async (i) => { await tools.slow(i); seen.push(i) })); return seen")?
+        // All three are asked for before any has its answer.
+        assert go(mut r, mut did).is_none() && did.len() == 3
+        for i in [2u64, 1, 0] { give(mut r, did[i]) }
+        assert go(mut r, mut did).map({ move e => e.value }) == .Some("[3,2,1]")
+        r.close()
+        let endless = opened(b, "endless", "while (true) {}")?
+        assert (try endless.next(50)) is .Ok(.Quiet)
+        endless.abort("A person stopped it.") ?? ()
+        let end = to_end(mut endless)
+        assert end.kind == "aborted" && end.message == "A person stopped it."
+        endless.close()
+    }
+}
+
+// ---- Cut off, and on again
+
+/// The random numbers and times go into calls. When they are others the second time, it is another path, and the script ends with that.
+const LONG: str = "const r = []; for (const i of [1, 2, 3]) r.push(await tools.echo([i, Math.random(), Date.now()])); text(\"still\"); r.push(Date.now()); r.push(await tools.slow(4)); return r"
+
+@tag("real")
+@timeout(secs: 60)
+test "a script that was cut off goes on, and no call that was answered runs twice" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        let first: Vec<Call> = []
+        let r = opened(b, "long", LONG)?
+        assert go(mut r, mut first).is_none() && first.len() == 4
+        r.close()
+        let cut = std.sys.Fs.read_text("${b.dir}/long.jsonl")?
+        let again: Vec<Call> = []
+        let r = opened(b, "long", LONG)?
+        assert go(mut r, mut again).is_none() && again.len() == 1 && again[0].name == "slow" && again[0].again && !first[3].again
+        give(mut r, again[0])
+        let end = std.json.encode(go(mut r, mut again) ?? End {})
+        r.close()
+        assert end.contains(r#""kind":"","value""#) && end.contains(r#""output":[{"kind":"text","text":"still"}]"#) && kit.pick(end, "value").contains(first[2].args)
+        // One that ended says the same again and runs nothing.
+        let r = opened(b, "long", LONG)?
+        let none: Vec<Call> = []
+        assert std.json.encode(go(mut r, mut none) ?? End {}) == end && none.is_empty()
+        r.close()
+
+        // The computer went down while the last line was written.
+        std.sys.write_text("${b.dir}/half.jsonl", cut[..cut.len() - 9])?
+        let r = opened(b, "half", LONG)?
+        assert go(mut r, mut none).is_none() && none.len() == 1 && none[0].name == "slow"
+        r.close()
+
+        // A journal that isn't this script's, and one of another engine.
+        std.sys.write_text("${b.dir}/other.jsonl", cut.replace("\"args\":\"[2,", "\"args\":\"[5,"))?
+        assert ends(b, "other")?.contains("took a different path when it went on after a restart: call 2 is echo([2,")
+        std.sys.write_text("${b.dir}/engine.jsonl", cut.replace("\"engine\":\"quickjs-ng ", "\"engine\":\"quickjs-ng 0.1.0, "))?
+        assert ends(b, "engine")?.contains("the sandbox changed since it started")
+    }
+}
+
+/// What a script says at its end that goes on from its journal.
+priv fn ends(b: Bench, name: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, BadSource } {
+    let r = opened(b, name, LONG)?
+    let end = to_end(mut r)
+    r.close()
+    end.message.clone()
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "calls beside each other keep the order of their answers when it goes on" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        let text = "const seen = []; await Promise.all([3, 1, 2].map(async (i) => { await tools.slow(i); seen.push(i); await tools.echo(i) })); return seen"
+        let did: Vec<Call> = []
+        let r = opened(b, "beside", text)?
+        assert go(mut r, mut did).is_none()
+        for i in [1u64, 2] { give(mut r, did[i]) }
+        assert go(mut r, mut did).is_none() && did.len() == 5
+        r.close()
+        let again: Vec<Call> = []
+        let r = opened(b, "beside", text)?
+        assert go(mut r, mut again).is_none() && again.len() == 1 && again[0].args == "3"
+        give(mut r, again[0])
+        assert go(mut r, mut again).map({ move e => e.value }) == .Some("[1,2,3]") && again.len() == 2
+        r.close()
+    }
+}
+
+@tag("real")
+@timeout(secs: 60)
+test "a time limit also passes while nothing runs the script" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        provide { std.sys.Clock.Test } {
+            let text = "// @options: {\"timeout_ms\": 1500}\nawait tools.echo(1); await tools.slow(2)"
+            let did: Vec<Call> = []
+            let r = opened(b, "late", text)?
+            assert go(mut r, mut did).is_none() && did.len() == 2
+            r.close()
+            std.sys.Clock.TestControl.advance(std.time.millis(1_600))
+            let r = opened(b, "late", text)?
+            let end = go(mut r, mut did) ?? End {}
+            assert end.kind == "timeout" && end.calls[0].status == "ok" && end.calls[1].status == "cancelled" && did.len() == 2
+            r.close()
+        }
+    }
+}
+
+priv fn is_there(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }
+
+@tag("real")
+@timeout(secs: 60)
+test "a script's program that breaks down takes nothing with it, and doesn't outlive its agent" {
+    provide { kit.Real } {
+        let b = bench()?
+        defer kit.sweep(b.dir)
+        let did: Vec<Call> = []
+        let r = opened(b, "broken", "await tools.slow(1)")?
+        assert go(mut r, mut did).is_none()
+        std.sys.Process.kill(r.program[0].pid(), 9) ?? ()
+        // It is seen once there is something to tell it.
+        give(mut r, did[0])
+        let end = to_end(mut r)
+        r.close()
+        assert "${end.kind} ${end.message}" == "sandbox The program that runs scripts broke down (signal 9)."
+        // An agent that is killed has no time to end it, whether the script waits or computes.
+        for text in ["await tools.slow(1)", "while (true) {}"] {
+            let note = "${b.dir}/pid-${text.len()}"
+            let agent = kit.System.fork()
+            if agent == 0 {
+                keep_open(b, note, text) ?? ()
+                kit.System.exit_now(0)
+            }
+            assert kit.soon { => std.sys.Fs.exists(note) ?? false }
+            let pid = std.num.parse_u64(std.sys.Fs.read_text(note)?)?
+            assert is_there(pid)
+            std.sys.Process.kill(agent.to_u64(), 9)?
+            assert kit.soon { => !is_there(pid) }
+        }
+    }
+}
+
+/// An agent with a script, for as long as the test runs.
+priv fn keep_open(b: Bench, note: str, text: str) needs { kit.Real } fails { std.sys.IoError, BadSource } {
+    let r = opened(b, "kept-${text.len()}", text)?
+    // Long enough that it runs what is in it.
+    let _ = r.next(100) ?? .Quiet
+    std.sys.Fs.write_atomic(note, std.bytes.of_str("${r.program[0].pid()}")) ?? ()
+    let parent = kit.System.getppid()
+    while kit.System.getppid() == parent { let _ = r.next(200) ?? .Quiet }
+    r.close()
+}

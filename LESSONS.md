@@ -182,7 +182,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - The pretend clock stands still. `std.sys.Clock.TestControl.advance` moves it, and so does whatever sleeps, so an agent's tries and waits take no time.
 - **Blood runs each test in a program of its own, and eight at a time.** So a test may change its folder or its environment, and has to use a folder and a port of its own. `kit.start()` and `kit.folder()` do that.
 - **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.
-- Wait with `kit.soon { => ... }` for what should happen, and never sleep for it.
+- Wait with `kit.soon { => ... }` for what should happen, and never sleep for it. It gives up after 20 seconds, and Blood ends a test after 30. A slower one gets `@timeout(secs: 120)`, and waits with `kit.within`.
 - `Process.Test` can't start a program that is read from, so `bash` needs the real `std.sys.Host`. Two calls in one reply run as programs too, so inside a test put them in two `kit.steps`.
 - A layer may only need shareable services when its own service is shareable. `std.sys.Env` isn't. Give such a layer the environment as an `EnvMap`.
 - A bundle takes no layers with arguments. Wrap one in a layer without.
@@ -192,7 +192,9 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - Put `r.port` in the name of a program that a test starts and looks for, as in `sleep 77.${r.port}`. Otherwise it finds another test's.
 - The stand-in model calls a plugin's tool through a script, as a real one does. `RUN! ` in place of `RUN ` calls it directly. The log then has two results: the tool's, with `of`, and the script's.
-- `test/computers.sh` starts an `sshd` on the same machine. It can't show what differs on a real second computer.
+- `kit.launched()` starts `bin/roam`, which keeps the server running, where `kit.start()` starts only the server.
+- `kit.far()` is another computer: the system's own `sshd` on the same machine. It can't show what differs on a real second computer.
+- **A program that is forked keeps every file of the test open,** also the other end of the server's stdin, and then the server never hears that it has to end. So the first thing it does is `kit.let_go()`.
 - In a browser test, wait for an element before a click or a picture. Pick a tab by its address, not its text, because chat titles hold the same words.
 - For pictures of the page, a headless Chrome with a profile of its own and `--disable-features=BackForwardCache` works on the Mac. Without that flag the pages it left keep their stream of changes open, and after six the next page never loads.
 - A headless Chrome follows the light or dark of the computer it runs on. A test about colors sets `prefers-color-scheme` itself.
