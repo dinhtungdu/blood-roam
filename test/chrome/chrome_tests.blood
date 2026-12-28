@@ -172,6 +172,8 @@ test "a hostile widget can't get out of its frame" {
             assert kit.soon({ => c.peek("document.querySelector('h1')?.innerText") == "\"Prize\"" })
             let _ = c.peek("setTimeout(() => { location = ${kit.quoted("${r.url}$to")} }, 50)")
             let ok = kit.soon({ =>
+                // A newer Chrome gives its own page about a frame that was refused no session, and only its list of frames tells of it.
+                if kit.pick(c.send(c.tab(), "Page.getFrameTree", "{}"), "frameTree.childFrames.0.frame.unreachableUrl") == "${r.url}$to" { return true }
                 let seen = c.peek("document.body?.innerText && typeof ends === 'undefined' ? [self.origin, document.body.innerText] : null")
                 seen.starts_with("[\"null\"") && (seen.contains("sign-in link") || seen.contains("refused to connect") || seen.contains("content is blocked"))
             })

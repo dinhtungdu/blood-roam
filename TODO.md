@@ -4,11 +4,9 @@
 
 ## Now
 
-Nothing is half done. On 2026-12-28 the owner moved the work from his Mac to Amp. There, first of all:
+Since 2026-12-28 the work is on Linux, in an Amp Orb. The build and all of `blood test` pass there, on Debian 13 with Chromium.
 
-- [ ] **Run it on Linux.** Nothing ran there since the Mac came first, and Amp is probably Linux. Set it up as `LESSONS.md` says, then `blood check --all-errors`, the build and the whole `blood test`. Look above all at the scripts of agents (the list of allowed calls in `codemode/sandbox/doors.c` never ran), how agents start and stop, SSH, and the news of changed files. Without a Chrome the four tests in `test/chrome` pass and only say that nothing was tested
-
-Then what the owner asked for, two ideas from [blood-web](https://github.com/anomalyco/blood-web), which we looked at as of `0cad9e7`. We keep our own page plugins, because their state is outside the code and they draw in each other's slots:
+What the owner asked for, two ideas from [blood-web](https://github.com/anomalyco/blood-web), which we looked at as of `0cad9e7`. We keep our own page plugins, because their state is outside the code and they draw in each other's slots:
 
 - [ ] **A safe way to write a page plugin,** next to today's: functions for elements that make every text safe by themselves, as `View` in blood-web's `pkg/web`. Today each plugin has to remember `roam.safe`. Plugins that answer HTML go on working, and the starter shows the new way
 - [ ] **Send only what changed:** with that, work out in Blood what is different and send that to the page, in place of HTML that the browser reads and compares. Measure before and after with `blood run measure.main -- page long`
@@ -31,6 +29,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The test "a command that is ended here ends there, with all it started" failed once in a whole run on a busy Mac, and passed 6 of 6 alone. If it comes back, look whether a command can outlive its end on another computer
+- [ ] **A hook that guards is gone while its plugin is down.** A plugin that crashed adds nothing until it is up again, so an agent whose turn begins in that second runs a careful command without the yes that `before_tool` asks for. For the owner to decide: refuse tools meanwhile, which also stops the agent from repairing that plugin, or let a hook say that it must be asked
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
@@ -48,7 +47,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] MCP: signing in to a real server. Three real ones were connected to, two at an address and one as a program, and one that asks for a sign-in was only seen to ask. Also a real model that adds one from a plain request
 - [ ] Stop in a chat doesn't tell a plugin, so a long call at an MCP server goes on there
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
-- [ ] Code mode on Linux. It compiles there, but `codemode/run_tests.blood` and `test/real/scripts_tests.blood` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 
 - [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
 
@@ -79,7 +77,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 - Studio is the default look, not an extra.
 - Where Pi Roam has settled a question, its answer counts. So Stop in the main chat doesn't stop its subagents, and code mode is JavaScript.
 - A plugin keeps working when another plugin or the core changes. So contracts have versions as in Pi: an older reader is served through a mapping that the provider keeps, or refused with a clear reason, never broken without a word.
-- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. Nothing is tested on Linux for now, by the owner's choice. Code stays written for both. Before someone runs Roam there, all of `test/` has to pass, above all `codemode/run_tests.blood`, because the seccomp list in `codemode/sandbox/doors.c` never ran.
+- macOS on Apple Silicon and Linux are both supported. The Mac comes first: the owner hosts Roam on one. All of `test/` passes on both, so look at the other one too when something depends on the system.
 - Not wanted: plugins from npm, Radius, and sign-ins that use another program's app ID.
 - Left out until someone wants them: Mac and Windows apps, and other languages.
 - Sharing and other computers follow Pi Roam's design.

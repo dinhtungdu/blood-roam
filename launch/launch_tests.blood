@@ -15,13 +15,22 @@ priv fn server(dir: str, version: str, lines: str) needs { kit.Real } fails { st
     let _ = kit.ran("chmod", ["+x", "$home/bin/server"], [])
 }
 
+/// Looks as rarely as the real one. With the test's clock it would look all the time.
+layer Rarely: std.sys.Signals needs { std.sys.Signals, std.sys.Process } {
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        let _ = kit.ran("sleep", ["0.05"], [])
+        std.sys.Signals.wait(w, timeout_ns)?
+    }
+    ..
+}
+
 /// Runs what is live once, and answers whether Roam goes on. What it told people comes after that.
 priv fn once(dir: str, stop: bool, mut crashes: i64) -> (bool, str) needs { kit.Real } fails { std.sys.IoError } {
     provide { std.sys.Signals.Test, std.sys.Stdio.Capture } {
         let watcher = std.sys.Signals.open([.Term, .Int])?
         defer watcher.close() ?? ()
         if stop { std.sys.Signals.TestControl.inject(.Term) }
-        let on = serve("$dir/data", "$dir/shipped", "0", watcher, mut crashes)?
+        let on = provide { Rarely } { serve("$dir/data", "$dir/shipped", "0", watcher, mut crashes)? }
         (on, std.sys.Stdio.CaptureControl.stderr_text() ?? "")
     }
 }
@@ -58,6 +67,10 @@ test "a server that crashes starts again, each time a little later" {
             }
             crashes = 9
             assert once(dir, false, mut crashes)?.1.contains("in 30 seconds")
+            // One that comes up and falls over before anybody looked did start too.
+            server(dir, "", "$UP exit 1")?
+            crashes = 0
+            assert once(dir, false, mut crashes)?.0 && crashes == 1
         }
     }
 }

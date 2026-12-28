@@ -118,6 +118,8 @@ fn serve(data: str, shipped: str, port: str, watcher: std.sys.SignalWatcher, mut
     }
     child.abort()
     if stopped { return false }
+    // It can come up and crash between two looks. Then it did start, and starts again.
+    served = served || std.sys.Fs.exists(up)?
     if !served {
         if home != shipped && live(data, shipped) == home {
             go_back(data, "its server did not start. ${said(data)}")?

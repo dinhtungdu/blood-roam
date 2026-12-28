@@ -11,7 +11,7 @@ On a Mac with Apple Silicon and macOS 15 or newer, with [Homebrew](https://brew.
 
 On Linux:
 
-    sudo apt-get install -y clang lld curl git openssh-server
+    sudo apt-get install -y clang lld curl git openssh-server brotli chromium
 
 Then on both, the last line in the clone of this repo:
 
@@ -221,6 +221,9 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - A game must not go by the real clock, or it plays another one on a busy computer.
 - In a game each request has to end somehow, also with an error. A browser never just forgets one, and a page waits for it forever.
 - Without a Chrome the tests in `test/chrome` pass and say so, which Blood shows only with `--show-output`.
+- Chrome's own page about a frame that was refused has no session of its own in newer versions, 156 at least. `Page.getFrameTree` still names it, in `unreachableUrl`.
+- `std.sys.Signals.Test` with the test's clock waits for nothing, so a loop looks all the time and never misses what happens between two looks. `Rarely` in `launch/launch_tests.blood` makes it slow again.
+- When a file says how a program is doing, somebody writes it a moment later than it is so. `NAME.failed` stood there for a while after its plugin listened again, and the server's `run/server` came and went between two looks of `roam`. Both failed only now and then, and on Linux more often.
 - When a frame goes away, Chrome never answers what it was asked there. It says `Target.detachedFromTarget`.
 - Chrome gets a phone's keyboard as a screen that is shorter. An iPhone lays it over the page instead. The test gives `visualViewport` another height for that, but only a real one shows how the page is pushed up.
 - Chrome with another `HOME` doesn't start on a Mac, and waits for a keychain. So a test gives another `HOME` only to the program that needs one.
