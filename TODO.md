@@ -17,6 +17,14 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 2. **The Studio look.** Match today's page to the owner's [Studio plugin](https://github.com/unreallucas/pi-roam-plugins). Its `docs/look.md` has the rules and `packages/studio` how each screen is built. The base is there: its values, panes on a ground, parts, icons and creatures, as `PLUGINS.md` says under "The look". Now the screens. The parts are listed in `PORTING.md` under "Studio".
 3. **Use it on a real phone** and fix what feels slow, before thinking about faster ways to draw.
 
+## Ideas from blood-web
+
+[blood-web](https://github.com/anomalyco/blood-web) is a web framework by the makers of Blood. We looked at `0cad9e7` on 2026-12-28, when it was two days old, and stay with our own page plugins: they keep their state outside the code, so new code goes in while the page is open, and they draw in each other's slots. It needs a newer Blood than our 0.0.22, so update that first. Worth taking:
+
+- [ ] Build the page plugins with `--opt z`. The sidebar went from 581 to 487 KB, and from 127 to 111 KB with Brotli. Measure with `tools/measure.py` whether pages get slower
+- [ ] A second way to write a page plugin, with functions for elements that make every text safe by themselves, as `View` in its `pkg/web`. Today each plugin has to remember `roam.safe`. Plugins that answer HTML go on working
+- [ ] Work out in Blood what changed and send only that to the page, in place of HTML that the browser reads and compares. Only when something feels slow on a phone
+
 ## To fix or try
 
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
