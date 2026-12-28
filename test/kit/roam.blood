@@ -68,7 +68,8 @@ pub fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process, System } {
         let words = line.trim()
         let pid = std.num.parse_u64(words.split(" ").get_cloned(0) ?? "") ?? continue
         // An old number can be another program's by now, so it also has to be about this folder.
-        let ours = words.contains("$dir/") || windows.any { w => words.ends_with(w) }
+        // A shell that only speaks of the folder, as somebody who looks at it, is not.
+        let ours = words.contains("$dir/") && !words.contains(" -c ") || windows.any { w => words.ends_with(w) }
         if ours || leaders.contains(System.getsid(pid.to_i32())) { std.sys.Process.kill(pid, 9) ?? () }
     }
     // Something may write its last file just now.
@@ -88,8 +89,10 @@ pub fn start() -> Roam needs { Real } fails { Broke } { start_as([], [])? }
 pub fn start_with(plugins: [str]) -> Roam needs { Real } fails { Broke } { start_as(plugins, [])? }
 
 /// Starts a Roam with plugins and with more in its environment, as "NAME=value".
-pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } {
-    let home = home()?
+pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } { start_from(home()?, plugins, vars)? }
+
+/// The same with the programs in the `bin` of another folder.
+pub fn start_from(home: str, plugins: [str], vars: [str]) -> Roam needs { Real } fails { Broke } {
     if !(std.sys.Fs.exists("$home/bin/server") ?? false) { fail broke("there is no bin/server. Build Roam first, as AGENTS.md says") }
     let dir = folder()?
     let (stand_in, model) = start_model(dir)?
@@ -106,7 +109,7 @@ pub fn start_as(plugins: [str], vars: [str]) -> Roam needs { Real } fails { Brok
         server.abort()
         fail broke("the server did not start: ${std.sys.Fs.read_text("$dir/err") ?? ""}")
     }
-    Roam { data: "$dir/data", home, token: (std.sys.Fs.read_text("$dir/data/token") ?? "").trim().clone(), port, url: "http://localhost:$port", model, env, server: move server, stand_in, dir }
+    Roam { data: "$dir/data", home: home.clone(), token: (std.sys.Fs.read_text("$dir/data/token") ?? "").trim().clone(), port, url: "http://localhost:$port", model, env, server: move server, stand_in, dir }
 }
 
 /// It ends when its stdin closes, so it goes with the test, however that ends.
@@ -155,6 +158,9 @@ pub fn Roam.end(move r: Roam) needs { std.sys.Fs, std.sys.Process, System } {
     std.sys.Process.kill(stand_in.to_u64(), 9) ?? ()
     sweep(dir)
 }
+
+/// The number of the server's program.
+pub fn Roam.pid(r: Roam) -> u64 { r.server.pid().to_u64() }
 
 /// What the server wrote on stderr.
 pub fn Roam.said(r: Roam) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${r.dir}/err") ?? "" }

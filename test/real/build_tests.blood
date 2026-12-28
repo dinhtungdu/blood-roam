@@ -13,6 +13,8 @@ test "an agent makes an app and uses it at once, and one that doesn't build or s
         let _ = owner.say(c.id, kit.steps([kit.bash("export PATH=/usr/bin:/bin; ${r.home}/bin/plugin new counter && ${r.home}/bin/plugin apply counter"), kit.run("counter__press", "{}")]))
         assert kit.within(200, { => c.count("result") > 0 }) && c.is_done()
         assert c.results()[0].contains("tools.counter__look(args: {}): Promise<{ count?: number }>;") && c.result().contains("\"count\":1") && owner.ask("roam", "counter/press", "null").text == r#"{"count":2}"#
+        r.say(c, kit.run("counter__look", "{}"))?
+        assert c.result().contains("\"count\":2")
         let source = "${r.data}/plugins/counter/server/counter.blood"
         let text = std.sys.Fs.read_text(source)?
         std.sys.write_text(source, text.replace("k.count += 1", "k.count += 10"))?

@@ -187,7 +187,7 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - A layer may only need shareable services when its own service is shareable. `std.sys.Env` isn't. Give such a layer the environment as an `EnvMap`.
 - A bundle takes no layers with arguments. Wrap one in a layer without.
 
-- `python3 tools/measure.py` says how light and how fast the build in `bin/` is. Run it before and after a change that could make something slower.
+- `blood run measure.main` says how light and how fast the build in `bin/` is, and `python3 tools/measure.py` how fast its page is in a Chrome. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - Put `r.port` in the name of a program that a test starts and looks for, as in `sleep 77.${r.port}`. Otherwise it finds another test's.

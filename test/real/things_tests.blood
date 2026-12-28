@@ -21,7 +21,10 @@ test "a plugin makes a thing or refuses it, and whoever is in a chat below uses 
         assert kit.each(owner.ask(shop, "things/list", "{}").text, "name") == "Till Opening hours" && owner.ask(chat, "pages/read", of(page)).pick("text") == "nine to five"
         assert owner.ask(shop, "pages/make-page", r#"{"name":"x","input":{"text":"no"}}"#).text.contains("can't say no") && owner.ask(shop, "pages/make-page", r#"{"name":"x","input":{"text":1}}"#).text.contains("input")
         assert kit.each(owner.ask(shop, "things/list", "{}").text, "name") == "Till Opening hours"
-        // One that needs only a name, made as the page's own form does it, and one of another kind.
+        // A page whose text can be left out needs only a name.
+        let bare = id_in(owner.ask(shop, "things/make", "{\"kind\":\"pages/page\",\"name\":\"x\",\"at\":\"$shop\"}"))
+        assert owner.ask(shop, "things/delete", of(bare)).text == "\"deleted\""
+        // One made as the page's own form does it, and one of another kind.
         let plain = id_in(owner.ask(shop, "things/make", "{\"kind\":\"pages/plain\",\"name\":\"In a chat\",\"at\":\"$chat\"}"))
         assert owner.ask("roam", "pages/read", of(plain)).text.contains("is no page of pages")
 

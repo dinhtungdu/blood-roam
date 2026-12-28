@@ -35,7 +35,8 @@ test "the page and the agent use a plugin, and are told why when it says no" {
         assert c.log().contains("there is no tool frame__look now: frame has only a page side")
         // One that crashes starts again with its data, and says meanwhile why it doesn't answer.
         let first = program_of(r, "notes")
-        assert first > 0
+        // One program answers all calls.
+        assert first > 0 && owner.ask("roam", "notes/lines", "null").status == 200 && program_of(r, "notes") == first
         kill(r, "notes")
         assert kit.soon { => owner.ask("roam", "notes/lines", "null").text.contains("from the page") && program_of(r, "notes") != first }
     }
@@ -102,6 +103,7 @@ test "an agent that waits is no program, and goes on once its time or its helper
         let all = std.text.join(c.results(), "\n")
         assert all.contains("Done: second") && all.contains("first") && c.ends(1) == "done"
         assert kit.soon { => r.ask("roam", "helper/ended", "null").text.contains(r#""how":"done","text":"Done: second"#) }
+        assert r.get("/api/sessions/${c.id}.3/log/0").text.contains("\"kind\":\"done\"") && r.get("/api/sessions/${c.id}.9/log/0").status == 404
         // One that nobody waits for reports in a message.
         r.say(c, kit.run("helper__later", r#"{"task":"third"}"#))?
         assert kit.soon { => c.log().contains("\"by\":{\"kind\":\"subagent\",\"id\":\"${c.id}.4\",\"name\":\"third\"}") } && c.is_done() && kit.soon { => c.request().contains("<sender kind=\\\"subagent\\\" conversation=\\\"${c.id}.4\\\" name=\\\"third\\\"/>") }

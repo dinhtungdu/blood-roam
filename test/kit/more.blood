@@ -37,12 +37,18 @@ pub fn Stream.gets(mut s: Stream, text: str) -> bool needs { std.sys.Clock, std.
     while now_ms() < until {
         if std.text.from_utf8_lossy(s.got.view_of()).contains(text) { return true }
         if (std.sys.Net.readable(s.fd) ?? 0) == 0 {
-            std.sys.Clock.sleep(std.time.millis(10))
+            std.sys.Clock.sleep(std.time.millis(1))
             continue
         }
         let _ = std.sys.Net.recv_upto(s.fd, mut s.got, 65_536) ?? 0
     }
     false
+}
+
+/// Forgets what came so far, so that `gets` waits for something new.
+pub fn Stream.forget(mut s: Stream) needs { std.sys.Net } {
+    while (std.sys.Net.readable(s.fd) ?? 0) > 0 { if (std.sys.Net.recv_upto(s.fd, mut s.got, 65_536) ?? 0) == 0 { break } }
+    s.got.clear()
 }
 
 pub fn Stream.close(move s: Stream) needs { std.sys.Net } {

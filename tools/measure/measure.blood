@@ -1,0 +1,270 @@
+/// Measures how light and how fast the built Roam is, so that a change can be compared with what was before it:
+/// `blood run measure.main -- [idle] [news] [--home FOLDER] [--chats 3,1000] [--seconds 20]`.
+///
+/// It starts the server of `FOLDER/bin` with a data folder and a port of its own, and ends it. All times are the middle of several tries.
+/// - idle: what all programs together use while nobody does anything, with a page open: CPU, wake-ups, memory.
+/// - news: how long until an open page hears of a change.
+namespace measure
+
+/// What a Mac says of a program, as `rusage_info_v0`.
+@repr(C)
+struct MacUsage { a: u64 = 0, b: u64 = 0, user: u64 = 0, system: u64 = 0, idle_wakes: u64 = 0, wakes: u64 = 0, pageins: u64 = 0, wired: u64 = 0, resident: u64 = 0, footprint: u64 = 0, start: u64 = 0, end: u64 = 0 }
+
+/// How long a tick of a Mac's clock is, in parts of a nanosecond.
+@repr(C)
+struct Ticks { numer: u32 = 0, denom: u32 = 1 }
+
+@target(os: "macos")
+shareable extern service Mac {
+    fn proc_pid_rusage(pid: i32, flavor: i32, mut out: MacUsage) -> i32 = "proc_pid_rusage";
+    fn mach_timebase_info(mut out: Ticks) -> i32 = "mach_timebase_info";
+}
+
+/// `spent` are nanoseconds of CPU, `wakes` how often it woke up, and `memory` bytes.
+@derive(Copy)
+struct Usage { spent: u64, wakes: u64, memory: u64 }
+
+/// None when the program is gone.
+fn usage(pid: u64) -> Option<Usage> needs { Mac, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let out = MacUsage {}
+        if Mac.proc_pid_rusage(pid.to_i32(), 0, mut out) != 0 { return .None }
+        let t = Ticks {}
+        let _ = Mac.mach_timebase_info(mut t)
+        return .Some(Usage { spent: (out.user + out.system) * t.numer.to_u64() / t.denom.to_u64(), wakes: out.wakes, memory: out.footprint })
+    }
+    // The name of the program stands in brackets and can hold anything.
+    let parts = (std.sys.Fs.read_text("/proc/$pid/stat") ?? return .None).split(") ")
+    let after = parts[parts.len() - 1].split(" ")
+    let status = std.sys.Fs.read_text("/proc/$pid/status") ?? return .None
+    // A tick is a hundredth of a second everywhere.
+    .Some(Usage { spent: (number(after.get_cloned(11) ?? "") + number(after.get_cloned(12) ?? "")) * 10_000_000, wakes: number(line_of(status, "voluntary_ctxt_switches:")), memory: number(line_of(status, "VmRSS:")) * 1024 })
+}
+
+fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// The first word after a name at the beginning of a line.
+fn line_of(text: str, name: str) -> str {
+    for line in text.lines() { if line.starts_with(name) { return line[name.len()..line.len()].trim().split(" ")[0].clone() } }
+    ""
+}
+
+/// A program, and what it is called.
+struct One { pid: u64, name: str }
+
+/// A program and all that it started.
+fn family(top: u64) -> Vec<One> needs { std.sys.Process } {
+    let rows: Vec<(u64, u64, str)> = []
+    for line in kit.ran("ps", ["-A", "-o", "pid=,ppid=,comm="], []).lines() {
+        let words = line.trim().split(" ").filter { w => !w.is_empty() }
+        if words.len() > 2 { rows.push((number(words[0]), number(words[1]), std.path.file_name(words[2]) ?? "")) }
+    }
+    let out: Vec<One> = []
+    for r in rows { if r.0 == top { out.push(One { pid: top, name: r.2.clone() }) } }
+    let i: u64 = 0
+    while i < out.len() {
+        let parent = out[i].pid
+        for r in rows { if r.1 == parent && r.2 != "ps" { out.push(One { pid: r.0, name: r.2.clone() }) } }
+        i += 1
+    }
+    out
+}
+
+fn spent_by(all: [One]) -> u64 needs { Mac, std.sys.Fs } {
+    let out: u64 = 0
+    for o in all { if usage(o.pid) is .Some(u) { out += u.spent } }
+    out
+}
+
+/// Waits until all plugins run and have done what they begin with, such as reading every chat for the search.
+fn rest(r: kit.Roam) needs { Mac, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let _ = kit.soon { => family(r.pid()).len() > 10 }
+    std.sys.Clock.sleep(std.time.seconds(15))
+    let quiet: u64 = 0
+    for _ in 0..90 {
+        let before = spent_by(family(r.pid()))
+        std.sys.Clock.sleep(std.time.seconds(3))
+        quiet = if spent_by(family(r.pid())) - before < 200_000_000 { quiet + 1 } else { 0 }
+        if quiet == 3 { return }
+    }
+}
+
+fn tell(name: str, value: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$name${" ".repeat(if name.len() < 58 { 58 - name.len() } else { 1 })}$value\n") ?? () }
+
+/// A number with some digits after the point.
+fn short(n: f64, digits: u64) -> str {
+    let whole = 1u64
+    for _ in 0..digits { whole *= 10 }
+    let all = (n * whole.to_f64() + 0.5).to_u64()
+    if digits == 0 { return "$all" }
+    let rest = "${all % whole}"
+    "${all / whole}.${"0".repeat(digits - rest.len())}$rest"
+}
+
+/// What a group of programs used in a time: "0.15% of a core, 30 wake-ups a second, 40 MB".
+fn told(all: [(str, Usage)], seconds: f64) -> str {
+    let spent: u64 = 0
+    let wakes: u64 = 0
+    let memory: u64 = 0
+    for a in all {
+        spent += a.1.spent
+        wakes += a.1.wakes
+        memory += a.1.memory
+    }
+    "${short(spent.to_f64() / seconds / 10_000_000.0, 2)}% of a core, ${short(wakes.to_f64() / seconds, 0)} wake-ups a second, ${memory / 1_000_000} MB"
+}
+
+fn idle(r: kit.Roam, chats: u64, seconds: u64) needs { kit.Real, Mac } fails { kit.Broke } {
+    let page = kit.listen(r.program(), "/api/changes")?
+    defer page.close()
+    let _ = page.gets("hello")
+    rest(r)
+    let all = family(r.pid())
+    let before: Vec<Option<Usage>> = []
+    for o in all { before.push(usage(o.pid)) }
+    std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+    let server: Vec<(str, Usage)> = []
+    let others: Vec<(str, Usage)> = []
+    for i in 0..all.len() {
+        if before[i] is .Some(b) { if usage(all[i].pid) is .Some(u) {
+            let used = Usage { spent: u.spent - b.spent, wakes: u.wakes - b.wakes, memory: u.memory }
+            if i == 0 { server.push((all[i].name.clone(), used)) } else { others.push((all[i].name.clone(), used)) }
+        } }
+    }
+    others.sort_by({ a, b => b.1.spent.cmp(a.1.spent) })
+    tell("idle, $chats chats: the server", told(server, seconds.to_f64()))
+    tell("idle, $chats chats: the ${others.len()} other programs", told(others, seconds.to_f64()))
+    let most: Vec<str> = []
+    for i in 0..(if others.len() < 4 { others.len() } else { 4 }) { most.push("${others[i].0} ${short(others[i].1.spent.to_f64() / seconds.to_f64() / 10_000_000.0, 2)}%") }
+    tell("  the busiest of them", std.text.join(most, ", "))
+}
+
+/// The middle one and the largest of some milliseconds.
+fn times(all: Vec<f64>) -> str {
+    let sorted = all.clone()
+    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    "${short(sorted[sorted.len() / 2], 0)} ms, at most ${short(sorted[sorted.len() - 1], 0)} ms"
+}
+
+/// Does something, and says how many milliseconds later the page heard of it.
+fn heard_after(mut page: kit.Stream, text: str, act: () -> ()) -> f64 needs { std.sys.Clock, std.sys.Net } {
+    page.forget()
+    let from = std.sys.Clock.now()
+    act()
+    if page.gets(text) { (std.sys.Clock.now() - from).to_f64() / 1_000_000.0 } else { 99_999.0 }
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) ?? () }
+
+fn news(r: kit.Roam, chats: [str]) needs { kit.Real } fails { kit.Broke } {
+    let page = kit.listen(r.program(), "/api/changes")?
+    defer page.close()
+    let _ = page.gets("hello")
+    let c = r.chat(chats[chats.len() / 2])
+    let n = chats.len()
+    // Whoever hears of a plugin has asked it something, and what a page shows it has read.
+    let _ = r.ask("roam", "chat/settings", "null")
+    let _ = r.get("/api/sessions/${c.id}/part/end/0")
+    let line = r#"{"kind":"model","model":"anthropic/test","text":"low"}"#
+    let rested: Vec<f64> = []
+    for _ in 0..4 {
+        std.sys.Clock.sleep(std.time.millis(12_500))
+        rested.push(heard_after(mut page, "${c.id}.1", { => c.write(line) }))
+    }
+    tell("news, $n chats: a line in a chat after a rest", times(rested))
+    let lines: Vec<f64> = []
+    let kept: Vec<f64> = []
+    let how: Vec<f64> = []
+    for i in 0..20 {
+        for all in 0..3 {
+            std.sys.Clock.sleep(std.time.millis(150 + (i * 37 % 100).to_i64()))
+            if all == 0 { lines.push(heard_after(mut page, "${c.id}.1", { => c.write(line) })) }
+            if all == 1 { kept.push(heard_after(mut page, "data: chat\n", { => put("${r.data}/plugin-data/chat/measured.json", "$i") })) }
+            if all == 2 { how.push(heard_after(mut page, "event: sessions", { => put("${c.dir()}/facts.json", "{\"touched\":${i + 1}}") })) }
+        }
+    }
+    tell("news, $n chats: a line in a chat", times(lines))
+    tell("news, $n chats: what a plugin keeps", times(kept))
+    tell("news, $n chats: how a chat is", times(how))
+    let tries: Vec<f64> = []
+    let size: u64 = 0
+    for _ in 0..5 {
+        let from = std.sys.Clock.now()
+        size = r.get("/api/sessions").bytes.len()
+        tries.push((std.sys.Clock.now() - from).to_f64() / 1_000_000.0)
+    }
+    tell("news, $n chats: the list of chats", "${times(tries)}, ${size / 1000} kB")
+}
+
+const WORDS: str = "the report was sent to every shop before noon and nobody had to ask again because the numbers were right this time"
+
+fn said(from: u64, n: u64) -> str {
+    let all = WORDS.split(" ")
+    let out: Vec<str> = []
+    for i in 0..n { out.push(all[(from * 7 + i * i + i) % all.len()].clone()) }
+    std.text.join(out, " ")
+}
+
+/// Adds a conversation as agents write them: the pieces of an answer, a tool call now and then, and the answer.
+pub fn fill(c: kit.Chat, messages: u64) needs { std.sys.Clock, std.sys.Fs } {
+    let n = c.log().lines().len()
+    let at = kit.now_ms() - messages.to_i64() * 60_000 - 3_600_000
+    let out: Vec<str> = []
+    for m in 0..messages / 2 {
+        at += 120_000
+        out.push("{\"kind\":\"user\",\"text\":\"Question $m: ${said(m, 15)}\",\"by\":{\"kind\":\"person\",\"id\":\"1\",\"name\":\"Owner\"},\"at\":$at}")
+        out.push("{\"kind\":\"asking\",\"seen\":${n + out.len()},\"at\":$at}")
+        if m % 3 == 0 {
+            out.push("{\"kind\":\"assistant\",\"seen\":${n + out.len()},\"blocks\":[{\"kind\":\"call\",\"id\":\"c$m\",\"name\":\"bash\",\"input\":${kit.quoted("{\"command\":\"ls ${said(m, 3)}\"}")}}],\"at\":${at + 1000}}")
+            out.push("{\"kind\":\"call\",\"call_id\":\"c$m\",\"at\":${at + 1000}}")
+            out.push("{\"kind\":\"result\",\"call_id\":\"c$m\",\"text\":${kit.quoted("${said(m, 8)}\n".repeat(20))},\"at\":${at + 2000}}")
+        }
+        let text = "Answer $m: ${said(m, 60)}\n\n- ${said(m + 1, 8)}\n- **${said(m + 2, 4)}**\n\n${said(m + 3, 40)}"
+        let from: u64 = 0
+        while from < text.len() {
+            let to = if from + 60 < text.len() { from + 60 } else { text.len() }
+            out.push("{\"kind\":\"delta\",\"text\":${kit.quoted(text[from..to])}}")
+            from = to
+        }
+        out.push("{\"kind\":\"assistant\",\"seen\":${n + out.len()},\"blocks\":[{\"kind\":\"text\",\"text\":${kit.quoted(text)}}],\"at\":${at + 5000}}")
+        out.push("{\"kind\":\"done\",\"at\":${at + 5000}}")
+    }
+    c.write(std.text.join(out, "\n"))
+}
+
+/// The word after a flag.
+fn after(args: [str], flag: str, otherwise: str) -> str {
+    for i in 0..args.len() { if args[i] == flag { return args.to_vec().get_cloned(i + 1) ?? otherwise } }
+    otherwise.clone()
+}
+
+fn measure(args: [str]) needs { kit.Real, Mac } fails { kit.Broke } {
+    let what = args.to_vec().filter { a => a == "idle" || a == "news" }
+    let home = after(args, "--home", kit.home()?)
+    for count in after(args, "--chats", "3,1000").split(",") {
+        let r = kit.start_from(home, [], [])?
+        defer r.end()
+        let chats: Vec<str> = []
+        for _ in 0..number(count) {
+            let c = r.new_chat()
+            fill(c, 4)
+            chats.push(c.id.clone())
+        }
+        if what.is_empty() || what.contains("idle") { idle(r, chats.len(), number(after(args, "--seconds", "20")))? }
+        if what.is_empty() || what.contains("news") { news(r, chats)? }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { kit.Real, Mac } {
+        try {
+            measure(std.os.args())?
+            0
+        } catch { kit.Broke { why } => {
+            std.sys.Stdio.eprintln(why)
+            1
+        } }
+    }
+}
+
+test "numbers are short" { assert short(0.1549, 2) == "0.15" && short(12.0, 0) == "12" && short(3.05, 2) == "3.05" && times([3.0, 1.0, 2.0]) == "2 ms, at most 3 ms" }

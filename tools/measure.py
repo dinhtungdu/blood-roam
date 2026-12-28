@@ -1,15 +1,13 @@
-"""Measures how light and how fast the built Roam is, so that a change can be compared with what was before it.
+"""Measures how fast the built Roam is in a browser. `blood run measure.main` measures the rest.
 
-    python3 tools/measure.py [idle] [news] [page] [long] [--bin FOLDER] [--chats 3,1000] [--messages 10000]
+    python3 tools/measure.py [page] [long] [--bin FOLDER] [--chats 3,1000] [--messages 10000]
 
 It starts bin/roam with a data folder and a port of its own, and ends it. All times are the middle of several tries.
-- idle: what all programs together use while nobody does anything, with a page open: CPU, wake-ups, memory.
-- news: how long until an open page hears of a change.
 - page: the first load on a phone over a slow line (1.6 Mbit/s, 150 ms) with a processor four times slower, and once more with what the browser kept.
 - long: a chat of many messages on that phone: opening it, a far message by its address, scrolling back, an answer coming in, and typing.
 `page` and `long` need a Chrome, as test/browser.sh does.
 """
-import argparse, ctypes, http.client, json, os, random, shutil, signal, socket, statistics, subprocess, sys, tempfile, threading, time
+import argparse, http.client, json, os, random, shutil, signal, socket, statistics, subprocess, sys, tempfile, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "..", "test"))
@@ -20,9 +18,8 @@ args.add_argument("what", nargs="*", default=[])
 args.add_argument("--bin", default=os.path.join(here, "..", "bin"))
 args.add_argument("--chats", default="3,1000")
 args.add_argument("--messages", type=int, default=10_000)
-args.add_argument("--seconds", type=int, default=20)
 args = args.parse_args()
-what = args.what or ["idle", "news", "page", "long"]
+what = args.what or ["page", "long"]
 CHROMES = [os.environ.get("CHROME"), shutil.which("google-chrome"), shutil.which("chromium"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
 chrome = next((one for one in CHROMES if one and os.path.exists(one)), None)
 
@@ -40,34 +37,6 @@ def free_port():
                 return port
             except OSError:
                 pass
-
-
-# ---- What the system says of a program
-
-class Usage(ctypes.Structure):
-    """rusage_info_v0 of a Mac's libproc."""
-    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in ("user", "system", "idle_wakes", "wakes", "pageins", "wired", "resident", "footprint", "start", "abstime")]
-
-
-def usage(pid):
-    """Seconds of CPU, wake-ups and bytes of memory of a program. None when it is gone."""
-    if sys.platform == "darwin":
-        out = Usage()
-        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 0, ctypes.byref(out)):
-            return None
-        class Base(ctypes.Structure):
-            _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
-        base = Base()
-        ctypes.CDLL(None).mach_timebase_info(ctypes.byref(base))
-        return (out.user + out.system) * base.numer / base.denom / 1e9, out.wakes, out.footprint
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            fields = f.read().rsplit(")", 1)[1].split()
-        with open(f"/proc/{pid}/status") as f:
-            status = dict(line.split(":", 1) for line in f)
-        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"), int(status["voluntary_ctxt_switches"]), int(status["VmRSS"].split()[0]) * 1024
-    except OSError:
-        return None
 
 
 def family(top):
@@ -123,16 +92,6 @@ class Roam:
         res = line.getresponse()
         return res.status, res.read()
 
-    def rest(self):
-        """Waits until all plugins run and have done what they begin with, such as reading every chat for the search."""
-        until = time.time() + 300
-        quiet = 0
-        while time.time() < until and quiet < 3:
-            spent = lambda: sum(u[0] for u in map(usage, family(self.program.pid)) if u)
-            before = spent()
-            time.sleep(3)
-            quiet = quiet + 1 if spent() - before < 0.2 and time.time() > until - 285 else 0
-
     def end(self):
         self.program.send_signal(signal.SIGTERM)
         try:
@@ -170,101 +129,6 @@ def fill(path, messages, seed):
                 put(kind="delta", text=text[i : i + 60])
             put(kind="assistant", seen=n, blocks=[{"kind": "text", "text": text}], at=at + 5000)
             put(kind="done", at=at + 5000)
-
-
-class Stream:
-    """What an open page hears, with the time of each."""
-
-    def __init__(self, roam):
-        self.line = socket.create_connection(("127.0.0.1", roam.port))
-        self.line.sendall(f"GET /api/changes HTTP/1.1\r\nHost: 127.0.0.1:{roam.port}\r\nCookie: roam={roam.token}\r\n\r\n".encode())
-        self.got, self.all, self.open = b"", [], True
-        threading.Thread(target=self.listen, daemon=True).start()
-        time.sleep(1)
-
-    def listen(self):
-        while self.open:
-            try:
-                more = self.line.recv(65536)
-            except OSError:
-                return
-            if not more:
-                return
-            now = time.perf_counter()
-            self.got += more
-            *whole, self.got = self.got.split(b"\n\n")
-            self.all += [(now, one.decode()) for one in whole]
-
-    def wait(self, text, since, seconds=5):
-        while time.perf_counter() < since + seconds:
-            for at, one in self.all:
-                if at >= since and text in one:
-                    return (at - since) * 1000
-            time.sleep(0.0005)
-        return float("inf")
-
-    def close(self):
-        self.open = False
-        self.line.close()
-
-
-def idle(roam, chats):
-    page = Stream(roam)
-    roam.rest()
-    all = family(roam.program.pid)
-    before = {pid: usage(pid) for pid in all}
-    time.sleep(args.seconds)
-    after = {pid: usage(pid) for pid in all}
-    rows = [(all[pid], (after[pid][0] - before[pid][0]) / args.seconds * 100, (after[pid][1] - before[pid][1]) / args.seconds, after[pid][2] / 1e6) for pid in all if before[pid] and after[pid]]
-    server = [r for r in rows if r[0] == "server"]
-    rest = [r for r in rows if r[0] != "server"]
-    tell(f"idle, {chats} chats: the server", f"{sum(r[1] for r in server):.2f}% of a core, {sum(r[2] for r in server):.0f} wake-ups a second, {sum(r[3] for r in server):.0f} MB")
-    tell(f"idle, {chats} chats: the {len(rest)} other programs", f"{sum(r[1] for r in rest):.2f}% of a core, {sum(r[2] for r in rest):.0f} wake-ups a second, {sum(r[3] for r in rest):.0f} MB")
-    tell("  the busiest of them", ", ".join(f"{name} {cpu:.2f}%" for name, cpu, _, _ in sorted(rest, key=lambda r: -r[1])[:4]))
-    page.close()
-
-
-def news(roam, chats):
-    page = Stream(roam)
-    took = {"a line in a chat": [], "what a plugin keeps": [], "how a chat is": []}
-    chat = roam.chats[len(roam.chats) // 2]
-    # Whoever hears of a plugin has asked it something.
-    roam.ask("POST", "/api/ask/chat/settings", {})
-    # What a page shows it has read.
-    roam.ask("GET", f"/api/sessions/{chat}/part/end/0")
-    rested = []
-    for _ in range(4):
-        time.sleep(12 + random.random())
-        now = time.perf_counter()
-        with open(f"{roam.data}/sessions/{chat}/1/log.jsonl", "a") as f:
-            f.write('{"kind":"model","model":"anthropic/test","text":"low"}\n')
-        rested.append(page.wait(f"{chat}.1", now))
-    tell(f"news, {chats} chats: a line in a chat after a rest", f"{statistics.median(rested):.0f} ms, at most {max(rested):.0f} ms")
-    for i in range(20):
-        time.sleep(0.15 + random.random() / 5)
-        now = time.perf_counter()
-        with open(f"{roam.data}/sessions/{chat}/1/log.jsonl", "a") as f:
-            f.write('{"kind":"model","model":"anthropic/test","text":"low"}\n')
-        took["a line in a chat"].append(page.wait(f"{chat}.1", now))
-        time.sleep(0.15 + random.random() / 5)
-        now = time.perf_counter()
-        for name, to, text, hears in (("what a plugin keeps", "plugin-data/chat/measured.json", str(i), "chat"), ("how a chat is", f"sessions/{chat}/1/facts.json", json.dumps({"touched": i + 1}), "sessions")):
-            now = time.perf_counter()
-            with open(f"{roam.data}/{to}.new", "w") as f:
-                f.write(text)
-            os.rename(f"{roam.data}/{to}.new", f"{roam.data}/{to}")
-            took[name].append(page.wait(hears, now))
-            time.sleep(0.15)
-    for name, all in took.items():
-        tell(f"news, {chats} chats: {name}", f"{statistics.median(all):.0f} ms, at most {max(all):.0f} ms")
-    tries = []
-    size = 0
-    for _ in range(5):
-        now = time.perf_counter()
-        size = len(roam.ask("GET", "/api/sessions")[1])
-        tries.append((time.perf_counter() - now) * 1000)
-    tell(f"news, {chats} chats: the list of chats", f"{statistics.median(tries):.0f} ms, {size / 1000:.0f} kB")
-    page.close()
 
 
 # ---- On a phone
@@ -390,10 +254,6 @@ def long_chat(roam):
 for count in [int(n) for n in args.chats.split(",")]:
     roam = Roam(count)
     try:
-        if "idle" in what:
-            idle(roam, count)
-        if "news" in what:
-            news(roam, count)
         if "page" in what and chrome:
             first_load(roam, count)
     finally:
