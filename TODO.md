@@ -4,8 +4,7 @@
 
 ## Now
 
-The owner asked to stop here on 2026-12-28. Everything is merged and tested on the Mac, and his own Roam runs on the release build of it. To go on, take a line from here or from "Order of work" in `PORTING.md`.
-
+- [ ] **All tests and tools in Blood**, on branches of their own: no Python and no Bash left in `test/`, `tools/` and `build.sh`, and as little of a real browser as possible. The way of Blood's own apps: test from the inside with pretend files, clock and network, start a real program only where that is the point, and run `core.js` and `app.js` in our own QuickJS against a small pretend page
 - [ ] Nothing is half done. Versions 1 to 5 of what plugins get are in use and frozen. New additions go in version 6
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
@@ -69,6 +68,7 @@ Look at Blood's own screen library again only if long chats, big diffs, terminal
 
 ## Decided
 
+- Tests and tools are written in Blood, as everything else. A real browser is only for what nothing else can show: that a page comes up, what a phone's keyboard does, and that a widget can't get out of its frame.
 - What Roam is for: everything is a plugin, and the agent can build, change and use all of it. What a person can do, the agent can do too, through the same methods and within its role. An exception, such as trusting a computer's key, needs a reason that is written down.
 - This is a rewrite of Pi Roam in Blood, not a new design. Its application design and architecture come first, and the look after them. Where we differ, `PORTING.md` says so and why.
 - Studio is the default look, not an extra.
