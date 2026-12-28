@@ -190,9 +190,11 @@ want "$(status $url/code/chat/$version)$(status -X POST $url/api/ask/notes/lines
 cp -R test/notes "$work/data/plugins/"; bin/plugin apply notes 2> /dev/null || { echo "FAIL: the notes do not work"; bin/plugin apply notes; exit 1; }
 want "$(me $url/api/page)" '{"name":"notes","version":"1' "the new plugin is in use"
 curl -sN -b "roam=$token" $url/api/changes > "$work/changes" & hear=$!
-# The page only hears that it is connected with the first news, so there is some until then. What it heard before doesn't count.
-heard() { me -X POST -d '{"model":"anthropic/test","level":"high"}' $url/api/sessions/$id/model; [ -s "$work/changes" ]; }
-soon 30 heard; sleep 0.5; : > "$work/changes"
+want "$(me --compressed $url/)" '"plugins":[{"name":"' "the page has what it begins with"
+pack=$(me $url/ | sed -n 's|.*href="/pack/\([0-9]*\)".*|\1|p'); me --compressed -H 'Accept-Encoding: gzip' $url/pack/$pack > "$work/pack"; want "$(head -1 "$work/pack")" "[\"chat\",$(me $url/code/chat/$version | wc -c | tr -d ' ')]" "all built-in page code in one file"
+want "$(status $url/pack/$pack)$(status -b "roam=$token" $url/pack/1)" 401404 "only for who is signed in, and only this one"
+want "$(me $url/api/sessions/$id/part/end/0 | head -1)" '"from":' "a part of a log says where it begins"; want "$(me "$url/api/sessions?of=$id" | jq -r length)" 1 "one chat of the list"; want "$(me "$url/api/sessions?of=1" | jq -r length)" 0 "or none"
+comes "cat $work/changes" "event: hello" "the stream says at once that it is open"
 want "$(me -X POST -d '{"text":"from the page"}' $url/api/ask/notes/add)" done "the page asks its server side"
 say 'RUN {"name":"notes__add","input":{"text":"from the agent"}}'
 rest

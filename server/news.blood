@@ -1,0 +1,298 @@
+/// What is new. One thread hears from the system which files in Roam's folder changed, whoever changed them: an agent, a plugin or the server itself. It tells the open pages
+/// that may know of it, and wakes the server's own loops. So nobody looks at files again and again, and a Roam in which nothing happens rests.
+///
+/// After a rest macOS can take more than a second for the first notice. So what is on a page now is looked at ten times a second, and those are only a few files.
+/// A notice can get lost, as when thousands of files change at once. So it also looks at everything now and then. Before the system said anything at all it does that all the
+/// time, because on some disks it never does.
+namespace server
+
+const LOOK_EVERY_MS: u64 = 30_000
+const BLIND_MS: u64 = 100
+const NEAR_MS: u64 = 100
+/// While no page is open it asks this often whether one is by now.
+const FAR_MS: u64 = 1_000
+/// Changes this close together are told in one go.
+const TOGETHER_MS: u64 = 15
+
+/// What wakes a loop of the server before its time.
+struct Bells { plugins: std.sync.Semaphore, steps: std.sync.Semaphore, agents: std.sync.Semaphore }
+
+fn new_bells() -> Bells { Bells { plugins: std.sync.Semaphore.new(0), steps: std.sync.Semaphore.new(0), agents: std.sync.Semaphore.new(0) } }
+
+/// Waits for a bell, but not longer than `ms`. However often it rang, that is one time. Answers whether it did.
+fn hears_bell(bell: std.sync.Semaphore, ms: u64) -> bool {
+    let rang = bell.acquire_timeout(1, std.time.millis(ms.to_i64()))
+    while bell.try_acquire_one() { }
+    rang
+}
+
+fn Bells.ring_all(b: Bells) {
+    b.plugins.release(1)
+    b.steps.release(1)
+    b.agents.release(1)
+}
+
+// ---- Who is told
+
+/// A browser with a page open, by its sign-in: whose it is, the plugins that it got something from, and the conversations that it read last.
+struct Ear { who: roam.Who, plugins: Map<str, bool> = Map.new(), reads: Vec<str> = [] }
+
+/// A page shows one conversation and perhaps some beside it, and a browser can have several pages.
+const MOST_READ: u64 = 6
+
+/// What open pages show: conversations and plugins.
+struct Near { chats: Vec<str> = [], plugins: Vec<str> = [] }
+
+/// Who may hear something.
+enum For { Everyone, Chat(str), Plugin(str) }
+
+shareable service Ears {
+    /// A page of this browser is open from now on.
+    fn opens(sign: str, who: roam.Who)
+    /// It is about to ask a plugin, which let it. From then on it hears when that plugin's data changes.
+    fn asks(sign: str, who: roam.Who, plugin: str)
+    /// It reads a conversation.
+    fn reads(sign: str, conversation: str)
+    /// What is on the pages that are open now. None when no page is.
+    fn near() -> Option<Near>
+    /// Whether something was told since this was asked last. The server has to be woken then.
+    fn told() -> bool
+    /// Tells the pages of those who may hear it.
+    fn tell(event: str, data: str, to: For)
+    /// Forgets the browsers that are signed out.
+    fn sort_out(token: str)
+}
+
+layer Ears.Open: Ears needs { world.World, http.SseHub, std.sys.Clock } {
+    let all: std.sync.Mutex<Map<str, Ear>> = no_ears()
+    let new: std.sync.Atomic<bool> = not_yet()
+
+    fn told() -> bool { new.swap(false, .AcqRel) }
+
+    fn opens(sign: str, who: roam.Who) { all.with { mut m => if !m.contains(sign) { m.insert(sign.clone(), Ear { who: who.clone() }) } } }
+
+    fn asks(sign: str, who: roam.Who, plugin: str) {
+        all.with { mut m =>
+            let ear = m.lookup(sign) ?? Ear { who: who.clone() }
+            if ear.plugins.contains(plugin) { return }
+            ear.plugins.insert(plugin.clone(), true)
+            m.insert(sign.clone(), ear)
+        }
+    }
+
+    fn reads(sign: str, conversation: str) {
+        all.with { mut m => if m.lookup(sign) is .Some(old) {
+            let ear = old.clone()
+            ear.reads = ear.reads.filter { c => c != conversation }
+            if ear.reads.len() >= MOST_READ { ear.reads = ear.reads.slice(1, ear.reads.len()) }
+            ear.reads.push(conversation.clone())
+            m.insert(sign.clone(), ear)
+        } }
+    }
+
+    fn near() -> Option<Near> {
+        let ears = all.with { mut m => m.clone() }
+        let out = Near {}
+        let any = false
+        for sign in ears.keys() {
+            let ear = ears.lookup(sign) ?? continue
+            if http.SseHub.subscriber_count(sign) == 0 { continue }
+            any = true
+            for id in ear.reads { if !out.chats.contains(id) { out.chats.push(id.clone()) } }
+            for name in ear.plugins.keys() { if !out.plugins.contains(name) { out.plugins.push(name.clone()) } }
+        }
+        if any { .Some(out) } else { .None }
+    }
+
+    fn tell(event: str, data: str, to: For) {
+        let ears = all.with { mut m => m.clone() }
+        for sign in ears.keys() {
+            let ear = ears.lookup(sign) ?? continue
+            // Whoever comes back asks for everything again.
+            if http.SseHub.subscriber_count(sign) == 0 {
+                all.with { mut m => { let _ = m.remove(sign) } }
+                continue
+            }
+            let may = match to {
+                .Everyone => true
+                .Chat(id) => (world.look({ t => t.role_of(ear.who, id) != "none" }) ?? false)
+                .Plugin(name) => ear.plugins.contains(name)
+            }
+            if may {
+                let _ = http.SseHub.publish(sign, http.SseFrame { event: event.clone(), data: data.clone() })
+                new.store(true, .Release)
+            }
+        }
+    }
+
+    fn sort_out(token: str) {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let signs = all.with { mut m => m.keys() }
+        for sign in signs { if (try asker(token, sign, now)).is_err() { all.with { mut m => { let _ = m.remove(sign) } } } }
+    }
+}
+
+priv fn not_yet() -> std.sync.Atomic<bool> { std.sync.Atomic.new(false) }
+
+priv fn no_ears() -> std.sync.Mutex<Map<str, Ear>> { std.sync.Mutex.new(Map.new()) }
+
+// ---- What there is to tell
+
+/// How each thing was when it was looked at last, as a text that is another one after a change.
+struct Marks { of: Map<str, str> = Map.new() }
+
+priv fn Marks.moved(mut m: Marks, name: str, now: str) -> bool {
+    let old = m.of.lookup(name)
+    if old == .Some(now.clone()) { return false }
+    m.of.insert(name.clone(), now.clone())
+    true
+}
+
+/// Changes when something of a session does that a list shows. A folder's time moves when a file in it comes, goes or is written anew, and `working` is written where it stands.
+fn mark_of_session(data: str, session: str) -> str needs { std.sys.Fs } {
+    let dir = host.session_dir(data, session)
+    let out = "${(try std.sys.Fs.stat(dir)).ok().map({ move s => s.modified.ns }) ?? 0}"
+    for n in std.sys.Fs.list(dir) ?? [] {
+        if !host.is_id("$session.${n.name}") { continue }
+        let working = (try std.sys.Fs.stat("$dir/${n.name}/working")).ok().map({ move s => s.modified.ns }) ?? 0
+        out.push(" ${n.name} ${(try std.sys.Fs.stat("$dir/${n.name}")).ok().map({ move s => s.modified.ns }) ?? 0} $working")
+    }
+    out
+}
+
+/// A conversation grew. The page then reads the new part itself.
+priv fn look_at_log(setup: Setup, mut known: Marks, id: str) needs { Ears, std.sys.Fs } {
+    let size = (try std.sys.Fs.stat("${host.conversation_dir(setup.data, id)}/log.jsonl")).ok().map({ move s => s.len }) ?? 0
+    if known.moved("log $id", "$size") { Ears.tell("", id, .Chat(host.session_of(id))) }
+}
+
+priv fn look_at_session(setup: Setup, mut known: Marks, session: str) needs { Ears, std.sys.Fs } {
+    if known.moved("session $session", mark_of_session(setup.data, session)) { Ears.tell("sessions", session, .Chat(session.clone())) }
+}
+
+priv fn look_at_data(setup: Setup, mut known: Marks, plugin: str) needs { Ears, std.sys.Fs } {
+    if known.moved("data $plugin", host.mark_of("${setup.data}/plugin-data/$plugin")) { Ears.tell("data", plugin, .Plugin(plugin.clone())) }
+}
+
+/// Names, places, roles and sign-ins. The page asks again what it may see.
+priv fn look_at_table(setup: Setup, mut known: Marks, bells: Bells) needs { world.World, Ears, std.sys.Fs } {
+    if !known.moved("table", world.mark(setup.data)) { return }
+    bells.steps.release(1)
+    Ears.tell("people", "changed", .Everyone)
+    Ears.sort_out(setup.token)
+    // What a plugin with things answers can be another now, because a thing moved, came or went.
+    for name in world.look({ t => t.with_kinds() }) ?? [] { Ears.tell("data", name, .Plugin(name.clone())) }
+}
+
+/// One mark for all of them, so a page plugin that was undone or added is noticed too.
+priv fn look_at_plugins(setup: Setup, mut known: Marks, bells: Bells) needs { Ears, std.sys.Fs } {
+    bells.plugins.release(1)
+    bells.steps.release(1)
+    if known.moved("page", std.json.encode(plugin.page_plugins(setup.data, setup.home, true) ?? [])) { Ears.tell("page", "changed", .Everyone) }
+}
+
+priv fn look_at_all(setup: Setup, mut known: Marks, bells: Bells) needs { world.World, Ears, std.sys.Fs } {
+    for d in std.sys.Fs.list("${setup.data}/sessions") ?? [] {
+        for n in std.sys.Fs.list("${setup.data}/sessions/${d.name}") ?? [] { if host.is_id("${d.name}.${n.name}") { look_at_log(setup, mut known, "${d.name}.${n.name}") } }
+        look_at_session(setup, mut known, d.name)
+    }
+    look_at_table(setup, mut known, bells)
+    for d in std.sys.Fs.list("${setup.data}/plugin-data") ?? [] { look_at_data(setup, mut known, d.name) }
+    look_at_plugins(setup, mut known, bells)
+    bells.ring_all()
+}
+
+/// Whether a list shows something of this file of a session.
+fn is_shown(name: str) -> bool { name == "facts.json" || name == "working" || name == "conversation.json" || name == "read.json" || name == "pins.json" || name == "session.json" }
+
+/// Looks at what these files are about, each once. Answers false when one of them isn't where it was looked for.
+priv fn look_at(setup: Setup, mut known: Marks, bells: Bells, paths: [str], data: str, bin: str) -> bool needs { world.World, Ears, std.sys.Fs } {
+    let logs: Map<str, bool> = Map.new()
+    let sessions: Map<str, bool> = Map.new()
+    let plugins: Map<str, bool> = Map.new()
+    let table = false
+    let builds = false
+    for path in paths {
+        if path.starts_with("$bin/") {
+            builds = true
+            continue
+        }
+        if !path.starts_with("$data/") { return false }
+        let rest = path[data.len() + 1..path.len()].clone()
+        let parts = rest.split("/")
+        let name = parts[parts.len() - 1].clone()
+        match parts[0] {
+            "sessions" => if parts.len() > 1 && host.is_id(parts[1]) {
+                if parts.len() == 4 && name == "log.jsonl" { logs.insert("${parts[1]}.${parts[2]}", true) }
+                if name == "working" { bells.agents.release(1) }
+                if parts.len() < 4 || is_shown(name) { sessions.insert(parts[1].clone(), true) }
+            }
+            "plugin-data" => if parts.len() > 1 { plugins.insert(parts[1].clone(), true) }
+            "builds" | "off" => builds = true
+            "run" => if name.ends_with(".up") || name.ends_with(".failed") { builds = true }
+            _ => if name.starts_with("roam.db") { table = true }
+        }
+    }
+    if table { look_at_table(setup, mut known, bells) }
+    for id in logs.keys() { look_at_log(setup, mut known, id) }
+    for id in sessions.keys() { look_at_session(setup, mut known, id) }
+    for name in plugins.keys() { look_at_data(setup, mut known, name) }
+    if builds { look_at_plugins(setup, mut known, bells) }
+    true
+}
+
+priv fn time_in(path: str) -> i64 needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).ok().map({ move s => s.modified.ns }) ?? 0 }
+
+/// Looks at what is on open pages: a few files, and only at the times of folders, which move when a file in them is written anew.
+priv fn look_near(setup: Setup, mut known: Marks, bells: Bells, near: Near) needs { world.World, Ears, std.sys.Fs } {
+    for id in near.chats {
+        look_at_log(setup, mut known, id)
+        let dir = host.conversation_dir(setup.data, id)
+        if known.moved("near $id", "${time_in(dir)} ${time_in("$dir/working")}") { look_at_session(setup, mut known, host.session_of(id)) }
+    }
+    for name in near.plugins { if known.moved("near data $name", "${time_in("${setup.data}/plugin-data/$name")}") { look_at_data(setup, mut known, name) } }
+    look_at_table(setup, mut known, bells)
+}
+
+/// Hears of changes until the server ends. Fails when the system can't tell of any here.
+priv fn hear(setup: Setup, mut known: Marks, bells: Bells, handle: http.ServerHandle, closing: std.sync.Atomic<bool>) needs { world.World, Ears, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let w = watch.Watch.open(watch.Config { ignore: ["/core", "/libraries", "/plugins", "/uploads"], coalesce_ms: TOGETHER_MS, gitignore: false })?
+    defer watch.Watch.close(move w)
+    // It says each path without links.
+    let data = std.path.resolve(setup.data)?
+    let bin = std.path.resolve("${setup.home}/bin") ?? "${setup.home}/bin"
+    let _ = w.attach(data)
+    // Built-in plugins that are built anew.
+    let _ = w.attach(bin)
+    let heard = false
+    while !closing.load(.Acquire) {
+        look_at_all(setup, mut known, bells)
+        if Ears.told() { handle.wake() }
+        let until = std.sys.Clock.now() + (if heard { LOOK_EVERY_MS } else { BLIND_MS }) * 1_000_000
+        while !closing.load(.Acquire) && std.sys.Clock.now() < until {
+            let all: Vec<watch.Event> = []
+            let near = Ears.near()
+            let left = (until - std.sys.Clock.now()) / 1_000_000 + 1
+            let _ = w.next_batch(mut all, std.num.min(left, if near.is_some() { NEAR_MS } else { FAR_MS }))?
+            if near is .Some(n) { look_near(setup, mut known, bells, n) }
+            let lost: Vec<watch.Overflow> = []
+            let missed = w.take_overflow(mut lost) > 0
+            if !all.is_empty() { heard = true }
+            let paths: Vec<str> = []
+            for e in all { paths.push(e.path.clone()) }
+            if missed || !look_at(setup, mut known, bells, paths, data, bin) { break }
+            if Ears.told() { handle.wake() }
+        }
+    }
+}
+
+/// The thread that hears of everything new, for as long as the server runs.
+fn keep_news(setup: Setup, bells: Bells, handle: http.ServerHandle, closing: std.sync.Atomic<bool>) needs { world.World, Ears, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let known = Marks {}
+    hear(setup, mut known, bells, handle, closing) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("the system doesn't tell of changes here, so Roam looks for them: $kind: $path") }
+    while !closing.load(.Acquire) {
+        look_at_all(setup, mut known, bells)
+        if Ears.told() { handle.wake() }
+        std.sys.Clock.sleep(std.time.millis(BLIND_MS.to_i64()))
+    }
+}

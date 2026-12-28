@@ -13,7 +13,7 @@ What of Pi Roam is here, what is not, and where our design departs from Pi's.
 | | Ported | Part | Missing | Left out |
 | --- | --- | --- | --- | --- |
 | Pi's 44 plugins | 4 | 32 | 5 | 3 |
-| Their features, with the base | 216 | 52 | 115 | 7 |
+| Their features, with the base | 217 | 51 | 115 | 7 |
 | Studio's features | 31 | 8 | 1 | 0 |
 
 Of 44 design decisions, 26 are the same, 16 differ and 2 are missing here.
@@ -84,7 +84,7 @@ These get costlier with every plugin, because each plugin would build on what is
 - Each chat has a small file with it, the list carries it, and what each person has seen is kept for them. `host/sessions.blood` (`Facts`, `read_by`), `roam.mood`.
 - Left: marks for other things and other marks such as pinned, once there are things (1).
 
-**Can wait, but costs more later:** finer live data and long lists (D3), preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
+**Can wait, but costs more later:** finer live data (D3), preferences and settings (D5), one shape for many kinds (A5), prompt sections (B6).
 
 ### Every decision
 
@@ -188,7 +188,7 @@ These get costlier with every plugin, because each plugin would build on what is
 
 - **D1.** Pi: React components. We: WebAssembly that answers HTML, and a small core that changes only what differs. A plugin's page code can't reach the network, and a crash stays in its part. `LESSONS.md` has the reasons. `server/web/core.js`.
 - **D2.** Pi: replace a part, which gets a *model* of what it draws and the finished pieces; add at a place; or say in place what shows elsewhere. `docs/ui-extension-points.md`. We: the first two, and a part that gives data to whoever draws the place, as rows for Home. A chat's menu has a place for more. The sidebar draws every row itself, so nobody can add to a row. `roam/part.blood` (`gives`), `plugins/sidebar`.
-- **D3.** Pi: the server sends each changed value to who holds it, and long lists by page. `chord/docs/design.md` sections 11 and 22. We: the page hears "something in this plugin changed" and asks for all of it again, on every open page. A chat's log is read from the start. `server/main.blood` (`Watch`), `server/web/app.js`.
+- **D3.** Pi: the server sends each changed value to who holds it, and long lists by page. `chord/docs/design.md` sections 11 and 22. We: the page hears which plugin or which chat changed, but only of what its person may see, and asks again. A chat is read in parts from its end, or around a message that an address names, and older ones come as someone scrolls. The list of chats is in the page whole, its newest with the page itself, and after a change only that chat comes. The sidebar draws a group in pages. Finer changes within a plugin's data are missing. `server/{news,log,list,page}.blood`, `server/web/app.js`.
 - **D4.** Pi: `/at/w/PLACE…` with an app, a view and its own part. Back closes a sheet first. `src/things/{view-host,page-view}.ts`, `docs/page.md`. We: the same order after a `#`, without an app. Back closes a sheet first, too. `roam/address.blood`, `server/web/app.js` (`placeNow`).
 - **D5.** Pi: a plugin declares a command, a personal setting or a settings page, and the menu, the keys and Settings follow. `src/api/v1/web/commands.ts`, `plugins/preferences`. We: commands the same, but a plugin's code keeps no functions here, so a command presses the element that has its name in `runs`. Pi has pages in the menu, and we open what the button opens. For the rest a slot for rows on the page Preferences, and each plugin keeps its own by the person's id. `server/web/core.js`, `plugins/commands`, `plugins/preferences`, `plugins/chat/server`.
 - **D6.** Pi: texts in catalogs. We: English in the code.
@@ -271,7 +271,7 @@ The design for point 1 (A1 to A4, A8, C9). It follows Pi's `docs/target-api.md`,
 - `made`, a step after a thing is there. `make` and the plugin's own `work` do for what we have.
 - Names of places that someone can't see on the way to one that they can. We show the nearest one that they see as the top.
 
-**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat. Version 4 has `roam/save`, for a file from a frame.
+**Built:** the table with people, projects and sessions in it; kinds, making and steps; what comes down, disabling and a nearer one taking over; the plugin `things`, with the settings of a place, the menu of a project or thing and the page around a thing. And `prompt`, `computers` and the keys as things. The contract with plugins is frozen since then. Version 2 of it has what code mode added: `tools` and `how` in `about()`, and `of` in an item of the chat. Version 4 has `roam/save`, for a file from a frame. Version 5 has `roam/earlier` and `roam/later`, for a chat that is read in parts. A plugin that was built before that takes `items` for the whole chat, so while one is there that reads them, the page reads all of it.
 
 ### Texts that several write at once
 
@@ -324,7 +324,7 @@ The design for `canvas`. It is in `plugins/canvas/server`.
 
 **What carries a board: a frame.** A part of ours answers HTML and has no program in the browser. Each move of a finger would go through WebAssembly and a new drawing of the whole board, and a pen can't wait for that. So a board is an `<iframe page="page">`, as a widget is, with a program of its own that draws on two canvases: one with the items, and one with what is being drawn. The core knows nothing of boards. It got one small thing for any frame: `keeps`, a value in this browser, because a frame has no storage.
 
-Measured on an M1, in a headless Chrome with a phone's size: a move is drawn in the same picture in which the page hears of it. With 4000 strokes on the board, moving all of it takes 3 ms a picture, 9 at most, and opening it 0.8 s. A finished stroke is on another page after about 0.1 s, 0.2 at most. That is mostly the 0.1 s in which the server looks for changes. No real iPhone was measured.
+Measured on an M1, in a headless Chrome with a phone's size: a move is drawn in the same picture in which the page hears of it. With 4000 strokes on the board, moving all of it takes 3 ms a picture, 9 at most, and opening it 0.8 s. A finished stroke is on another page after about 0.1 s, 0.2 at most. No real iPhone was measured.
 
 **How changes are put in order.** Pi has a row for each item and a list that every page follows. We have the same rows, in SQLite, and one number for each board that every change makes one larger.
 - Each item has the number of the change that touched it last. A page asks for what is newer than the number it knows. An erased item stays with its number, so a page hears of it and undo has it back where it was.
@@ -930,7 +930,7 @@ In the order of the alphabet. What we have and Pi doesn't is under "More here".
 - [x] How much shows, as your own choice
 - [x] Copy and Quote
 - [x] When a message was sent
-- [~] A long chat loads in pieces. The page draws the last 60 rows and more as you go up. Missing: it still reads the whole log
+- [x] A long chat loads in pieces, from its end or around a message that the address names. Older ones come as you go up, and what you read stays where it is
 - [x] A button to the end
 - [ ] Colored code and formulas
 - [x] A picture opens large
@@ -1110,7 +1110,7 @@ These touch the same few files, so one worker does them one after another: `host
 3. MCP servers. Done
 4. Boards
 5. Agents that write to each other
-6. Finer live data and long lists, once a list is slow (D3)
+6. Finer live data, once a plugin with much data is slow (D3)
 
 **5. Running it.**
 1. The vault, then backup

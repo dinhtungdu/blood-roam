@@ -81,6 +81,9 @@ Then on both, the last line in the clone of this repo:
 - SQLite in Blood has FTS5, but only `AND` between phrases and beginnings: no `OR`, no `NOT`, no `rank` or `bm25`, no `snippet`, and no `column : word` inside the question. Two `MATCH` on two columns go together with `AND`. `WHERE id IN (SELECT rowid FROM found WHERE words MATCH ...)` is ten times as fast as a join.
 - FTS5 leaves out the marks of letters but keeps the line of `đ`, so that one needs a step of its own.
 
+- `http` sends the head of a stream only with its first frame, and a browser's `onopen` waits for that. So the server says `hello` at once.
+- A Semaphore is a bell that can ring again: `acquire_timeout` waits for it. A `WaitFlag` rings once.
+- Blood's thread pool and its poller wake up some sixty times a second by themselves. That is 0.15% of a core, and nothing of ours can change it.
 - JSON that is deeper than 128 levels can't be read. Data that is itself read and then put in something bigger can so become unreadable together with all that stands beside it. So what comes from strangers gets a limit of its own that is much lower.
 - A child program's pipes can't be used by two threads at once: `IoChild` has one owner, and it doesn't give out the numbers of its files. To write while another thread reads, use two named pipes, opened as `.ReadWrite`, and start the program with `sh -c 'exec "$@" <"$0"'`. Their end is never told then, so look with `try_wait`.
 - A closure in `serve_at` can call `host.Plugin.call`. That is how a program tells its own layer that it has to end soon.
@@ -127,11 +130,15 @@ Use what works on both, and don't ask which system it is.
 - **Waiting runs nothing.** An agent whose tools all wait ends, and the server starts it when it is time.
 - **What the model was told is kept each time it changed,** in files next to the log and not in it. Everybody who may read a chat gets its log, and the instructions say more than they should know.
 - **A fresh start is a message that cuts.** What the model gets begins with it, once a reply came from someone who read it. So a step that is under way is finished, nothing unread is lost, and no second event has to follow.
+- **A chat is read from its end.** A part of a log begins after a turn, where nothing is under way, so the page needs to know only the model and the number of the line. In a turn that is very long it begins at a reply that had read everything. The keys of items are the numbers of their lines, so they are the same wherever the reading began.
 - **What a chat asks is only in its log.** The inbox reads it from there and keeps how far it read. A second list would have to be kept the same as the log across every crash and Stop.
 - **A plugin of others is fetched, read and shown before it is built.** Building runs none of its code, but the first start does, to ask what it adds. So all that the owner sees before their yes comes from its files.
 - **Old libraries come with Roam.** A plugin from somewhere else can be made for any older version, and its source only builds with the functions of then. The folder `ROOT/libraries` has only what was built here.
 - **What a place says of its tools is only what is different in it.** A copy of all that holds above would go on saying what was so on the day it was made.
 - **Roam's own code is built by a program that outlives the server.** The server and every plugin restart when it is live, so the job only looks how far that program is.
+- **The system says which files changed, and nobody looks at them again and again.** `server/news.blood` hears it with Blood's `watch`, which is FSEvents on a Mac and inotify on Linux, about 30 ms after a file was closed. After a rest of some seconds the first notice on a Mac can take 1.5 s, so the few files that an open page shows are also looked at ten times a second. Whoever writes has to say nothing, so it also holds for an agent or a plugin that was built before. Every 30 seconds it looks at everything, because a notice can get lost.
+- A file that a program holds open is told only once it is closed. Our own writers open a log for each event. One that keeps a table open has to call `host.tell()`.
+- **A browser hears only of what its person may see.** Each one has a name of its own in the stream, its sign-in. It hears of a plugin once it got an answer from it, so no list says who uses what.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
 - **One kind of plugin.** There was a second one, a program that printed a page for each request. The agent that built a counter with it couldn't press its button. Now the page and the agent call the same methods.
 - **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
@@ -157,6 +164,7 @@ Use what works on both, and don't ask which system it is.
 
 ## Testing
 
+- `python3 tools/measure.py` says how light and how fast the build in `bin/` is. Run it before and after a change that could make something slower.
 - Calls to the API need the header `X-Roam: 1` and the cookie `roam=TOKEN`. The token is in the file `token` in the data folder. `/?token=TOKEN` signs a browser in.
 - `pkill -f` and `pgrep -f` also match the shell that runs them. Use a pattern only the program has, such as its socket.
 - `test/lib.sh` gives each run free ports. Put `$port` in the name of a program that a test starts and looks for, as in `sleep 77.$port`. Otherwise it finds another run's, and stops it.
@@ -191,6 +199,10 @@ Use what works on both, and don't ask which system it is.
 - **After a dialog closed, the page itself goes one step back.** A link that is pressed in the same moment is lost, because the step back comes after it. So `go` in `core.js` waits for that, also for links.
 - A key press that a test sends comes before the page was drawn again. Wait for what the key will press, not only for the address.
 - On a Mac `mod` is Cmd alone, as in Pi. Ctrl+J does nothing there, and a test needs the modifier of its system.
+- **What moves the list itself has to say so.** The page holds the row that is read in its place, by where it stood when it was looked at last. When an address scrolled to a message, that was the wrong row, and the chat jumped by some thousand pixels once older ones came.
+- What is drawn again costs more than what is asked. `setData` compares what comes with what is there, and draws nothing for the same.
+- **The code of all page plugins is 15 MB, and most of it is the same,** above all what reads and writes JSON. Packed one by one it is 4.5 MB, and as one file with Brotli's large window 1.1 MB. So the first visit loads one file. A browser takes Brotli only over https or from its own computer. Else it is 4.5 MB.
+- A headless Chrome draws some 20 pictures a second whatever the page does, so late frames say nothing there. `tools/measure.py` counts for how long the page is busy.
 - Safari looks at a `:has()` again only when the style around it changes. Put a mark on the element itself where a phone depends on it.
 
 - **A flex item keeps its `z-index` also when it isn't positioned.** So a row that was `sticky` and is made `static` still lies over what is moved onto it.

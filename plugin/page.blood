@@ -17,7 +17,12 @@ pub struct PagePlugin {
     pub version: str
     /// Whether it is the person's own.
     pub own: bool
+    /// Whether this very build is in the file with all of them, which `pack_version` names.
+    pub packed: bool = false
 }
+
+/// The version of `HOME/bin/page.pack`, which has the page code of all built-in plugins. Empty when there is none.
+pub fn pack_version(home: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.stat("$home/bin/page.pack")).ok().map({ move s => "${s.modified.ns}" }) ?? "" }
 
 const LIBRARIES: [str; 3] = ["ai", "host", "roam"]
 
@@ -327,12 +332,16 @@ pub fn page_plugins(root: str, home: str, own: bool) -> Vec<PagePlugin> needs { 
         }
     }
     if std.sys.Fs.exists("$home/bin/page")? {
+        let pack = std.num.parse_i64(pack_version(home)) ?? 0
         for f in std.sys.Fs.list("$home/bin/page")? {
             let name = f.name.replace(".wasm", "")
             let has_own = false
             for p in out { if p.name == name { has_own = true } }
             // One that is off still draws the safe page, which is the way back from any mistake.
-            if !has_own && !(own && is_off(root, name)) { out.push(PagePlugin { name, version: "b${std.sys.Fs.stat("$home/bin/page/${f.name}")?.modified.ns}", own: false }) }
+            if !has_own && !(own && is_off(root, name)) {
+                let built = std.sys.Fs.stat("$home/bin/page/${f.name}")?.modified.ns
+                out.push(PagePlugin { name, version: "b$built", own: false, packed: built <= pack })
+            }
         }
     }
     out.sort_by({ a, b => a.name.cmp(b.name) })

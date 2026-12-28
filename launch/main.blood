@@ -96,7 +96,9 @@ fn serve(data: str, shipped: str, port: str, watcher: std.sys.SignalWatcher, mut
     let stopped = false
     let served = false
     loop {
-        if (try std.sys.Signals.wait(watcher, .Some(50_000_000))) is .Ok(.Some(_)) { stopped = true }
+        // Closely while it starts or ends. After that only a crash or a new version can come, and neither is in a hurry.
+        let pause: u64 = if served && ending == 0 { 250_000_000 } else { 50_000_000 }
+        if (try std.sys.Signals.wait(watcher, .Some(pause))) is .Ok(.Some(_)) { stopped = true }
         let now = now_ms()
         if (try child.try_wait()) is .Ok(.Some(_)) { break }
         if !served && (std.sys.Fs.exists(up) ?? false) {

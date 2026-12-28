@@ -164,18 +164,23 @@ const MOST_PAST: u64 = 100
 
 /// What waits for someone, the newest first, or what is over. An agent sees what is asked in the chats that it can see.
 pub fn requests_for(root: str, by: roam.Who, past: bool) -> Vec<roam.Request> needs { World, std.sys.Fs } fails { No } {
+    let chats: Vec<(Thing, str)> = []
+    for x in seen_by(by)? {
+        if x.0.archived > 0 && !past { continue }
+        for c in host.conversations_in(root, x.0.id) { if past || host.facts_in(root, c.id).needs_you { chats.push((x.0.clone(), c.id.clone())) } }
+    }
+    requests_among(root, by, past, chats)?
+}
+
+/// The same when it is known which conversations can have some, each with its session.
+pub fn requests_among(root: str, by: roam.Who, past: bool, chats: [(Thing, str)]) -> Vec<roam.Request> needs { World, std.sys.Fs } fails { No } {
     let all: Vec<(roam.Request, str)> = []
-    for x in sessions_for(root, by)? {
-        let s = x.0.clone()
-        if s.archived > 0 && !past { continue }
-        for c in host.conversations_in(root, s.id) {
-            if !past && !host.facts_in(root, c.id).needs_you { continue }
-            for asked in host.asks_in(root, c.id) {
-                if (asked.state == "open") == past { continue }
-                let r = asked.clone()
-                r.by = roam.Who { kind: "agent", id: s.id.clone(), name: s.title.clone() }
-                all.push((r.clone(), s.id.clone()))
-            }
+    for x in chats {
+        for asked in host.asks_in(root, x.1) {
+            if (asked.state == "open") == past { continue }
+            let r = asked.clone()
+            r.by = roam.Who { kind: "agent", id: x.0.id.clone(), name: x.0.name.clone() }
+            all.push((r.clone(), x.0.id.clone()))
         }
     }
     let out = look({ t =>

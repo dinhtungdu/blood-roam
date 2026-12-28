@@ -7,10 +7,6 @@ struct Setup { data: str, home: str, token: str, host: str, agent: str, shipped:
 @derive(std.Json)
 struct NewSession { cwd: str = "", at: str = "roam", on: str = "", model: str = "", level: str = "", text: str = "", mentions: Vec<roam.Mention> = [], files: Vec<str> = [] }
 
-/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
-@derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, at: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }
-
 /// The time of the newest answer that is on the person's screen.
 @derive(std.Json)
 struct Shown { at: i64 }
@@ -80,6 +76,9 @@ const ATTACHED: u32 = 52
 const TAKE: u32 = 53
 const FRAME: u32 = 54
 const BACK_FROM: u32 = 55
+const PART: u32 = 56
+const WEB: u32 = 57
+const PACK: u32 = 58
 
 /// Plugins make HTML from text that others wrote. If one forgets to make it safe, this keeps programs in that text from running.
 const PAGE_RULES: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -208,25 +207,35 @@ priv fn log_from(path: str, from: u64) -> http.Response needs { std.sys.Fs } fai
     http.Response.bytes(200, std.bytes.Bytes.into_vec(move out)).with_content_type("application/x-ndjson")
 }
 
+fn split_ids(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in text.split(",") { out.push(id.clone()) }
+    out
+}
+
+/// A part of a log, as `log.blood` cuts it.
+priv fn log_part(path: str, which: str, at: u64) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
+    http.Response.bytes(200, std.bytes.Bytes.into_vec(part_of(std.sys.Fs.read(path)?, which, at))).with_content_type("application/x-ndjson")
+}
+
 /// Where the page asks from: the session in the header X-Roam-At, or all of Roam. Someone who is let into one session can
 /// so use the plugins there. That gives an editor nothing new, because the agent in it runs any command for them.
 priv fn asked_at(req: http.Request) -> str { req.header("X-Roam-At") ?? world.ROOT.clone() }
 
-/// A chat that waits for someone else is only at work for this person.
-priv fn for_them(state: str, asked: Vec<str>, conversation: str) -> str { if state == "needs-you" && !asked.contains(conversation) { "working" } else { state.clone() } }
-
 /// Every address has the lowest role it needs. What isn't about one place needs it in all of Roam.
-priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
+priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Response needs { world.World, Ears, Files, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.Malformed, http.Answered, world.No, host.Refused } {
     // The safe page comes from the Roam that was shipped, so no change of the person's or the agent's can break it.
     let safe = req.route_id == SAFE_PAGE || req.route_id == SAFE_SCRIPT || req.route_id == SAFE_CORE || req.route_id == BUILT_IN
     let home = if safe { setup.shipped.clone() } else { setup.home.clone() }
     if req.route_id == PAGE || req.route_id == SAFE_PAGE {
         let page = std.sys.Fs.read_text("$home/server/web/index.html")?
-        if safe { page = page.replace("/app.js", "/safe/app.js") }
-        return http.Response.text(200, page).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-cache").with_header("Content-Security-Policy", PAGE_RULES)
+        page = if safe { page.replace("/app.js", "/safe/app.js") } else { with_beginning(setup, a, page)? }
+        return http.Response.text(200, page).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "private, no-cache").with_header("Content-Security-Policy", PAGE_RULES)
     }
     if req.route_id == SCRIPT || req.route_id == SAFE_SCRIPT { return file("$home/server/web/app.js", "text/javascript; charset=utf-8") }
     if req.route_id == CORE || req.route_id == SAFE_CORE { return file("$home/server/web/core.js", "text/javascript; charset=utf-8") }
+    if req.route_id == WEB { return web_file(setup.home, req.param(0) ?? "", req.param(1) ?? "") }
+    if req.route_id == PACK { return pack(setup.home, req.param(0) ?? "", req.header("Accept-Encoding") ?? "") }
     if req.route_id == PEOPLE {
         let out = world.about_people(a, req.param(0) ?? "", req.json<world.Act>()?, std.sys.Clock.wall().ns / 1_000_000)?
         return http.Response.bytes(200, std.bytes.of_str(out)).with_content_type("application/json").with_header("Cache-Control", "no-store")
@@ -264,27 +273,10 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         return http.Response.no_content()
     }
     if req.route_id == SESSIONS {
-        let out: Vec<Seen> = []
-        // Only who may answer is told that a chat needs them.
-        let asked: Vec<str> = []
-        for r in world.requests_for(setup.data, a.who, false)? { asked.push(r.conversation.clone()) }
-        for one in world.sessions_for(setup.data, a.who)? {
-            let s = one.0.clone()
-            let on = world.computer_name(s.on)
-            let f = host.facts_in(setup.data, s.id)
-            let state = for_them(host.state_in(setup.data, s.id, f), asked, host.conversation_id(s.id))
-            let others: Vec<roam.Conversation> = []
-            for c in host.conversations_in(setup.data, s.id) {
-                if c.parent.is_empty() { continue }
-                let its = host.facts_in(setup.data, c.id)
-                let one = for_them(host.state_in(setup.data, c.id, its), asked, c.id)
-                // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
-                if one == "needs-you" || one == "working" && state != "needs-you" { state = one.clone() }
-                others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: one, name: c.name.clone(), touched: if its.touched > 0 { its.touched } else { c.created }, since: its.since, why: its.why.clone(), model: its.model.clone(), cwd: c.cwd.clone(), on: world.computer_name(c.on), forked: c.forked, archived: c.archived })
-            }
-            out.push(Seen { state, touched: if f.touched > 0 { f.touched } else { s.created }, answered: f.answered, read: host.read_by(setup.data, s.id, a.who.id), pinned: host.pinned_by(setup.data, s.id, a.who.id), archived: s.archived, id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone(), created: s.created, others, at: s.at.clone(), role: one.1.clone(), on })
-        }
-        return http.Response.json(200, out)
+        // `of=ID,ID` asks only for these, after a change.
+        let query = std.bytes.to_str(req.query())?
+        let only: Option<Vec<str>> = if query.starts_with("of=") { .Some(split_ids(query[3..query.len()].clone())) } else { .None }
+        return http.Response.json(200, listed(setup.data, a.who, only)?).with_header("Cache-Control", "no-cache")
     }
     if req.route_id == NEW {
         let asked = req.json<NewSession>()?
@@ -314,7 +306,7 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
         need(a, asked_at(req), "participant")?
         return take_upload(setup.data, a, req)?
     }
-    if req.route_id == REQUESTS || req.route_id == PAST_REQUESTS { return http.Response.json(200, world.requests_for(setup.data, a.who, req.route_id == PAST_REQUESTS)?).with_header("Cache-Control", "no-store") }
+    if req.route_id == REQUESTS || req.route_id == PAST_REQUESTS { return http.Response.json(200, if req.route_id == REQUESTS { waits_for(setup.data, a.who)? } else { world.requests_for(setup.data, a.who, true)? }).with_header("Cache-Control", "no-store") }
     if req.route_id == ANSWERED {
         let p = req.json<Pressed>()?
         world.answer_plugin(p.id, p.value, a.who)?
@@ -332,8 +324,10 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
     let s = world.session(setup.data, id) catch { world.No { .. } => return http.Response.status(404) }
     let c = host.conversation_in(setup.data, id) ?? return http.Response.status(404)
     let dir = host.conversation_dir(setup.data, id)
-    need(a, s.id, if req.route_id == LOG || req.route_id == PICTURE || req.route_id == ATTACHED || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
+    need(a, s.id, if req.route_id == LOG || req.route_id == PART || req.route_id == PICTURE || req.route_id == ATTACHED || req.route_id == READ || req.route_id == DOING { "viewer" } else if req.route_id == CHOOSE { "editor" } else { "participant" })?
+    if req.route_id == LOG || req.route_id == PART { Ears.reads(shown_in(req), host.conversation_id(id)) }
     if req.route_id == LOG { return log_from("$dir/log.jsonl", std.num.parse_u64(req.param(1) ?? "0") ?? 0)? }
+    if req.route_id == PART { return log_part("$dir/log.jsonl", req.param(1) ?? "", std.num.parse_u64(req.param(2) ?? "0") ?? 0)? }
     if req.route_id == PICTURE { return picture(host.session_dir(setup.data, s.id), req.param(1) ?? "") }
     if req.route_id == ATTACHED { return attached("${host.session_dir(setup.data, s.id)}/files", req.param(1) ?? "") }
     if req.route_id == TAKE {
@@ -371,16 +365,25 @@ priv fn answer(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Resp
 }
 
 /// Starts an agent wherever one was cut off, also when this computer went down, and wherever it is time or something came in for one that waits.
-priv fn revive(setup: Setup) needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    for d in std.sys.Fs.list("${setup.data}/sessions")? { for n in std.sys.Fs.list("${setup.data}/sessions/${d.name}") ?? [] {
-        let id = "${d.name}.${n.name}"
-        if !host.is_id(id) { continue }
+/// Answers which of these conversations have an agent at work or waiting now.
+priv fn revive(setup: Setup, ids: [str]) -> Vec<str> needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    for id in ids {
         let working = std.sys.Fs.read_text("${host.conversation_dir(setup.data, id)}/working") ?? continue
+        out.push(id.clone())
         let made = !working.is_empty() && host.facts_in(setup.data, id).needs_you && world.settle_made_in(setup.data, id)
         if !made && std.sys.Clock.wall().ns / 1_000_000 < (std.num.parse_i64(working) ?? 0) || !host.is_idle(setup.data, id) { continue }
         // One that was put away goes on once it is back.
-        if (try world.session(setup.data, id)).ok() is .Some(s) { if s.archived == 0 { start_agent(setup, s, id)? } }
-    } }
+        if (try world.session(setup.data, id)).ok() is .Some(s) { if s.archived == 0 { start_agent(setup, s, id) ?? () } }
+    }
+    out
+}
+
+/// Every conversation there is.
+priv fn all_conversations(data: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for d in std.sys.Fs.list("$data/sessions") ?? [] { for n in std.sys.Fs.list("$data/sessions/${d.name}") ?? [] { if host.is_id("${d.name}.${n.name}") { out.push("${d.name}.${n.name}") } } }
+    out
 }
 
 /// Asks the server to end once stdin closes, which happens when `roam` wants that or is gone itself.
@@ -389,10 +392,21 @@ priv fn listen_for_end(handle: http.ServerHandle) needs { std.sys.Stdio } {
     handle.shutdown()
 }
 
-priv fn keep_agents(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// Looks at those that are under way every second, and at all of them when the bell rings and now and then.
+priv fn keep_agents(setup: Setup, bells: Bells, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let under_way: Vec<str> = []
+    let looked: i64 = 0
+    let rang = true
     while !closing.load(.Acquire) {
-        revive(setup) ?? ()
-        std.sys.Clock.sleep(std.time.seconds(1))
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        if rang || now - looked > LOOK_EVERY_MS.to_i64() {
+            under_way = all_conversations(setup.data)
+            looked = now
+        }
+        under_way = revive(setup, under_way)
+        rang = hears_bell(bells.agents, if under_way.is_empty() { LOOK_EVERY_MS } else { 1_000 })
+        // Whoever wrote to an agent starts it too, and is given the time for it.
+        if rang { std.sys.Clock.sleep(std.time.millis(200)) }
     }
 }
 
@@ -408,13 +422,13 @@ priv fn learn_kinds(setup: Setup, mut known: str) needs { world.World, std.sys.F
 }
 
 /// Has plugins do what is left to do for things that were archived, restored or deleted.
-priv fn do_steps(setup: Setup, closing: std.sync.Atomic<bool>) needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
+priv fn do_steps(setup: Setup, bells: Bells, closing: std.sync.Atomic<bool>) needs { world.World, host.Reach, host.Posix, std.sys.Process, std.sys.Stdio } {
     let later: std.Map<str, world.Later> = std.Map.new()
     let known = ""
     while !closing.load(.Acquire) {
         learn_kinds(setup, mut known)
         world.do_steps(setup.data, mut later)
-        std.sys.Clock.sleep(std.time.millis(100))
+        let _ = hears_bell(bells.steps, 1_000)
     }
 }
 
@@ -445,16 +459,19 @@ layer Core(setup: Setup, env: std.sys.EnvMap): host.Plugin needs { world.World, 
 }
 
 /// Answers what plugins ask of Roam itself.
-priv fn let_plugins_ask(setup: Setup, env: std.sys.EnvMap, closing: std.sync.Atomic<bool>) needs { world.World, std.sys.Random, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
+priv fn let_plugins_ask(setup: Setup, env: std.sys.EnvMap, ended: std.sync.WaitFlag) needs { world.World, std.sys.Random, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.os.Libc, std.tasks.Tasks } {
     provide { Core(setup, env) } {
-        world.serve_core(setup.data, { => while !closing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(50)) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
+        world.serve_core(setup.data, { => { let _ = ended.wait_cancel(.None) } }) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("plugins can't ask Roam: $kind: $path") }
     }
 }
+
+/// The sign-in that a browser shows.
+priv fn shown_in(req: http.Request) -> str { http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? "" }
 
 /// Who sends a request. Fails with what to say when that is nobody known, or not our own page.
 /// Another site can't add the X-Roam header, so it can't make the signed-in browser act for it.
 priv fn who(req: http.Request, token: str) -> world.Asker needs { world.World, std.sys.Clock, std.sys.Fs } fails { http.Answered } {
-    let a = asker(token, http.cookie_str_opt(req.wire(), req.rx.view_of(), "roam") ?? "", std.sys.Clock.wall().ns / 1_000_000)?
+    let a = asker(token, shown_in(req), std.sys.Clock.wall().ns / 1_000_000)?
     if req.method() == http.Method.Post && !(req.header("X-Roam") is .Some(_)) { fail http.Answered { answer: http.Response.status(403) } }
     a
 }
@@ -477,8 +494,8 @@ priv fn let_in(setup: Setup, req: http.Request, j: Option<world.Joining>) -> htt
 }
 
 /// The answer, or what went wrong.
-priv fn reply(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Outcome needs { world.World, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
-    try { .Reply(answer(setup, a, mut req)?) } catch {
+priv fn reply(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Outcome needs { world.World, Ears, Files, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    try { .Reply(smaller(req, answer(setup, a, mut req)?)) } catch {
         std.sys.IoError { kind, path } => .Reply(http.Response.text(500, "$kind: $path"))
         std.Malformed { .. } => .Reply(http.Response.text(400, "that is not text"))
         http.Answered { answer } => .Reply(answer.clone())
@@ -488,7 +505,7 @@ priv fn reply(setup: Setup, a: world.Asker, mut req: http.Request) -> http.Outco
 }
 
 /// Runs what can be slow on other threads: plugins, other computers, and asking providers. The rest of the server goes on meanwhile.
-layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.World, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
+layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.World, Ears, Files, host.Posix, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.os.Libc } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if !known_host(req.header("Host") ?? "", setup.host) { return .Reply(http.Response.text(421, "unknown host name")) }
         if meta.route_id == BACK_FROM { return .Reply(returned(setup, req.param(0) ?? "", std.bytes.to_str(req.query()) ?? "")) }
@@ -510,6 +527,8 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
                 let to = roam.member(name).plugin
                 let about = host.about_of("$data/run", to)
                 (world.look({ t => try t.let_through(to, about, c) })?)?
+                // Before it is asked, so that no change after the answer is missed.
+                Ears.asks(shown_in(req), a.who, to)
                 // A plugin that crashed or isn't up yet said nothing, so asking again can help.
                 let got = plugin.pass(data, setup.home, name, c, 60) catch { host.Refused { message } => return .Reply(http.Response.text(503, message.clone())) }
                 if got.ok { http.Response.bytes(200, std.bytes.of_str(got.text)).with_content_type("application/json") } else {
@@ -519,17 +538,17 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
                 world.No { code, message } => answered(world.No { code, message }).answer
                 std.Malformed { .. } => http.Response.text(400, "that is not text")
             }
-            return .Reply(asked.with_header("Cache-Control", "no-store"))
+            return .Reply(smaller(req, asked.with_header("Cache-Control", "no-store")))
         }
         // The models that the keys for this place open.
         let keys = world.look({ t => t.keys_at(at) }) ?? []
         let out = plugin.call("${setup.home}/bin/keys", data, ["list"], std.bytes.of_str(std.json.encode(keys)), 60) ?? return .Reply(http.Response.text(500, "the keys program could not be started"))
         if !(out.status is std.sys.Exit.Code { code: 0 }) { return .Reply(http.Response.text(400, out.stderr.trim().clone())) }
-        .Reply(http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store"))
+        .Reply(smaller(req, http.Response.bytes(200, std.bytes.of_str(out.stdout)).with_content_type("application/json").with_header("Cache-Control", "no-store")))
     }
 }
 
-layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
+layer Roam(setup: Setup): http.Exchange needs { world.World, Ears, Files, http.SseHub, host.Posix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", PAGE)?
         b.add(.Get, "/safe", SAFE_PAGE)?
@@ -539,6 +558,8 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add_with_plan(.Get, "/api/raw/*path", RAW, http.BodyPlan.Worker {})?
         b.add(.Get, "/app.js", SCRIPT)?
         b.add(.Get, "/core.js", CORE)?
+        b.add(.Get, "/web/{version}/{name}", WEB)?
+        b.add(.Get, "/pack/{version}", PACK)?
         b.add(.Get, "/api/page", PAGE_PLUGINS)?
         b.add(.Get, "/api/page/built-in", BUILT_IN)?
         b.add_with_plan(.Post, "/api/ask/{name}/{method}", ASK, http.BodyPlan.Worker {})?
@@ -548,6 +569,7 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         b.add(.Get, "/api/sessions", SESSIONS)?
         b.add_with_plan(.Post, "/api/sessions", NEW, http.BodyPlan.Worker {})?
         b.add(.Get, "/api/sessions/{id}/log/{from}", LOG)?
+        b.add(.Get, "/api/sessions/{id}/part/{which}/{at}", PART)?
         b.add(.Get, "/api/sessions/{id}/images/{name}", PICTURE)?
         b.add(.Post, "/api/sessions/{id}/say", SAY)?
         b.add_with_plan(.Post, "/api/uploads/{name}", UPLOAD, http.BodyPlan.Worker { max_bytes: .Some(host.MOST_UPLOAD) })?
@@ -595,79 +617,15 @@ layer Roam(setup: Setup): http.Exchange needs { world.World, http.SseHub, host.P
         let a = try { who(req, setup.token)? } catch { http.Answered { answer } => return .Reply(answer.clone()) }
         if meta.match_status != 200 && meta.match_status != 0 { return .Reply(http.Response.status(meta.match_status)) }
         if meta.route_id == CHANGES {
-            let _ = http.SseHub.subscribe(meta.conn_id, "changes")
+            // Its sign-in is the name by which it is told of changes, because someone can be signed in with several browsers.
+            let sign = shown_in(req)
+            let _ = http.SseHub.subscribe(meta.conn_id, sign)
+            Ears.opens(sign, a.who)
+            // A browser takes the stream for open only once something comes. Which Roam this is tells it whether it has to load itself anew.
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { event: "hello", data: version_of(setup) })
             return .Sse { head: http.ResponseHead.sse() }
         }
         reply(setup, a, mut req)
-    }
-}
-
-/// Tells open pages which conversations grew. The pages then read the new part themselves.
-layer Watch(data: str, home: str): http.Ticker needs { world.World, http.SseHub, std.sys.Fs } {
-    let sizes: Shared<Mutex<Map<str, u64>>> = Shared.new_mutex<Map<str, u64>>(Map.new())
-
-    fn on_tick(_now_ms: u64) -> http.TickAction {
-        let moved = false
-        for d in std.sys.Fs.list("$data/sessions") ?? [] { for n in std.sys.Fs.list("$data/sessions/${d.name}") ?? [] {
-            let id = "${d.name}.${n.name}"
-            if !host.is_id(id) { continue }
-            let size = (try std.sys.Fs.stat("${host.conversation_dir(data, id)}/log.jsonl")).ok().map({ move s => s.len }) ?? 0
-            let grew = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup(id) != .Some(size)
-                known.insert(id.clone(), size)
-                changed
-            })
-            if grew { let _ = http.SseHub.publish("changes", http.SseFrame.data(id.clone())) }
-            // A folder's time moves when a file in it comes, goes or is written anew, as those do that say how the conversation is.
-            let folder = (try std.sys.Fs.stat(host.conversation_dir(data, id))).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
-            let other = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup("folder $id") != .Some(folder)
-                known.insert("folder $id", folder)
-                changed
-            })
-            if other { moved = true }
-        } }
-        // The same for sessions, whose name, project and pins are next to their conversations, and for which there are.
-        let folders: Vec<str> = ["sessions"]
-        for d in std.sys.Fs.list("$data/sessions") ?? [] { folders.push("sessions/${d.name}") }
-        for path in folders {
-            let folder = (try std.sys.Fs.stat("$data/$path")).ok().map({ move s => s.modified.ns.to_u64() }) ?? 0
-            let other = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup("folder $path") != .Some(folder)
-                known.insert("folder $path", folder)
-                changed
-            })
-            if other { moved = true }
-        }
-        if moved { let _ = http.SseHub.publish("changes", http.SseFrame { event: "sessions", data: "changed" }) }
-        // Names, places, roles and sign-ins. The page asks again what it may see.
-        let book = std.hash.fnv1a32(std.bytes.of_str(world.mark(data))).to_u64()
-        let renamed = Shared.with_mutex(sizes, { mut known =>
-            let changed = known.lookup("people") != .Some(book)
-            known.insert("people", book)
-            changed
-        })
-        // What a plugin with things answers can be another now, because a thing moved, came or went.
-        if renamed { for name in world.look({ t => t.with_kinds() }) ?? [] { let _ = http.SseHub.publish("changes", http.SseFrame { event: "data", data: name.clone() }) } }
-        if renamed { for event in ["sessions", "people"] { let _ = http.SseHub.publish("changes", http.SseFrame { event: event.clone(), data: "changed" }) } }
-        for d in std.sys.Fs.list("$data/plugin-data") ?? [] {
-            let now = std.hash.fnv1a32(std.bytes.of_str(host.mark_of("$data/plugin-data/${d.name}"))).to_u64()
-            let changed = Shared.with_mutex(sizes, { mut known =>
-                let changed = known.lookup("data ${d.name}") != .Some(now)
-                known.insert("data ${d.name}", now)
-                changed
-            })
-            if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "data", data: d.name.clone() }) }
-        }
-        // One text for all of them, so a page plugin that was undone or added is noticed too.
-        let now = std.hash.fnv1a32(std.bytes.of_str(std.json.encode(plugin.page_plugins(data, home, true) ?? []))).to_u64()
-        let changed = Shared.with_mutex(sizes, { mut known =>
-            let changed = known.lookup("page") != .Some(now)
-            known.insert("page", now)
-            changed
-        })
-        if changed { let _ = http.SseHub.publish("changes", http.SseFrame { event: "page", data: "changed" }) }
-        .Continue
     }
 }
 
@@ -685,30 +643,33 @@ pub fn main() -> u8 {
             let home = root.clone()
             let setup = Setup { data: data.clone(), home: root.clone(), token: load_token("$data/token")?, host: std.sys.Env.var("ROAM_HOST") ?? "", agent: "$root/bin/agent", shipped: std.sys.Env.arg(1) ?? root.clone() }
             let port = std.num.parse_u64(std.sys.Env.arg(0) ?? "8799")?
-            provide { world.Kept(data), http.SseHub.Memory(http.SseHubConfig {}), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
+            provide { world.Kept(data), http.SseHub.Memory(http.SseHubConfig {}), Ears.Open, Files.Kept(data), Slow(setup, std.sys.Env.snapshot()), std.tasks.PoolTasks } {
                 let pool = http.WorkerPool.new(http.WorkerConfig { workers: 16 })?
                 defer pool.release()
-                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), tick_ms: .Some(100), drain_ms: 500, config: http.Config { max_body: host.MOST_UPLOAD } })?
+                let (srv, handle) = http.BoundServer.bind(http.ServerConfig { port: port.to_u16(), drain_ms: 500, config: http.Config { max_body: host.MOST_UPLOAD } })?
                 defer handle.release()
                 // Says that this version is up, and where.
                 std.sys.Fs.write_atomic("$data/run/server", std.bytes.of_str("$root\n${handle.port()}\n")) catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$kind: $path") }
                 std.sys.Stdio.eprintln("Open http://localhost:${handle.port()}/?token=${setup.token}")
                 let kept = std.sys.Env.arg(1) is .Some(_)
                 let closing: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-                let ended_all: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+                let ended_all = std.sync.WaitFlag.new()
+                defer std.sync.WaitFlag.close(move ended_all)
+                let bells = new_bells()
                 let kinds = ""
                 let env = std.sys.Env.snapshot()
                 learn_kinds(setup, mut kinds)
                 let problem = scope {
                     let workers = fork { pool.run() }
-                    let keeper = fork { plugin.keep(data, home, closing) }
+                    let keeper = fork { plugin.keep(data, home, bells.plugins, closing) }
                     let roam = fork { if kept { listen_for_end(handle) } }
-                    let agents = fork { keep_agents(setup, closing) }
-                    let steps = fork { do_steps(setup, closing) }
+                    let agents = fork { keep_agents(setup, bells, closing) }
+                    let steps = fork { do_steps(setup, bells, closing) }
+                    let news = fork { keep_news(setup, bells, handle, closing) }
                     let core = fork { let_plugins_ask(setup, env, ended_all) }
                     defer pool.close()
                     let ended = provide { http.WorkerLane.FromPool(pool) } {
-                        provide { Roam(setup), Watch(data, home), http.PipeLane.None } {
+                        provide { Roam(setup), http.Ticker.None, http.PipeLane.None } {
                             try {
                                 srv.run()?
                                 ""
@@ -721,10 +682,14 @@ pub fn main() -> u8 {
                     pool.close()
                     workers.join_ok()
                     closing.store(true, .Release)
+                    bells.ring_all()
+                    // A file that changes, for the thread that hears of those.
+                    std.sys.Fs.write_atomic("$data/run/ending", []) ?? ()
+                    news.join_ok()
                     keeper.join_ok()
                     steps.join_ok()
                     // Plugins can ask for as long as one runs.
-                    ended_all.store(true, .Release)
+                    ended_all.notify_all()
                     core.join_ok()
                     agents.join_ok()
                     roam.join_ok()

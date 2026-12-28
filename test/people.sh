@@ -34,6 +34,14 @@ want "$(join leo "$link" Leo)" "used already" "an invite for one works once"
 want "$(as kim GET /api/sessions | jq -c '[.[]|[.id,.role]]')" "[[\"$one\",\"viewer\"]]" "a guest sees only the shared session"
 want "$(code kim GET "/api/sessions/$one/log/0")$(code kim GET "/api/sessions/$two/log/0")" 200404 "and only its log"
 
+# The stream of changes tells each one only of what they may see.
+curl -sN -b "$work/kim" $url/api/changes > "$work/kim-hears" & hear=$!; curl -sN -b "$work/owner" $url/api/changes > "$work/owner-hears" & hear="$hear $!"
+comes "cat $work/kim-hears" hello "a guest's stream"; comes "cat $work/owner-hears" hello "the owner's stream"
+as owner POST /api/ask/chat/set '{"detail":3}' > /dev/null; as owner POST "/api/sessions/$two/model" '{"model":"anthropic/test","level":"high"}'; as owner POST "/api/sessions/$one/model" '{"model":"anthropic/test","level":"high"}'
+comes "cat $work/kim-hears" "data: $one.1" "a guest hears of the chat they are in"; comes "cat $work/owner-hears" "data: $two.1" "the owner hears of all"
+want "$(cat "$work/owner-hears")" "data: chat" "and of a plugin that their page uses"
+lacks "$(cat "$work/kim-hears")" "$two" "a guest hears nothing of another chat"; lacks "$(cat "$work/kim-hears")" "data: chat" "nor of a plugin they never asked"; kill $hear
+
 # What a viewer must not do.
 for try in "/api/sessions/$one/say {\"text\":\"x\"}" "/api/sessions/$one/stop {}" "/api/sessions/$one/answer {\"call\":\"a\",\"value\":true}" "/api/sessions/$one/model {\"model\":\"a/b\",\"level\":\"low\"}" "/api/people/invite {\"at\":\"$one\",\"role\":\"admin\"}" "/api/people/role {\"at\":\"$one\",\"who\":\"person/2\",\"role\":\"admin\"}"; do
   want "$(code kim POST ${try%% *} "${try#* }")" 403 "a viewer at ${try%% *}"

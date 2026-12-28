@@ -106,8 +106,11 @@ priv fn tend(root: str, home: str, mut r: Running, want: str, mut past: std.Map<
     true
 }
 
-/// Runs until `closing`, then ends every program the same way as for new code.
-pub fn keep(root: str, home: str, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// How long a program is watched closely after it started, because new code crashes soon or not at all.
+const YOUNG_MS: i64 = 11_000
+
+/// `bell` rings when there may be another program to run. Runs until `closing`, then ends every program the same way as for new code.
+pub fn keep(root: str, home: str, bell: std.sync.Semaphore, closing: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let running: Vec<Running> = []
     let past: std.Map<str, Past> = std.Map.new()
     loop {
@@ -136,7 +139,12 @@ pub fn keep(root: str, home: str, closing: std.sync.Atomic<bool>) needs { std.sy
             }
         }
         if closing.load(.Acquire) && running.is_empty() { break }
-        std.sys.Clock.sleep(std.time.millis(25))
+        // While something starts or ends it looks often. Otherwise only a crash can come, and nobody rings for that.
+        let busy = closing.load(.Acquire)
+        for r in running { if !r.up || r.ending > 0 || now - r.started < YOUNG_MS && !r.version.starts_with("b") { busy = true } }
+        for p in past.values_view() { if p.again > now { busy = true } }
+        let _ = bell.acquire_timeout(1, std.time.millis(if busy { 25 } else { 1_000 }))
+        while bell.try_acquire_one() { }
     }
     running.drain_with({ move r =>
         let Running { child, .. } = move r

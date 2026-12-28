@@ -6,7 +6,7 @@
 
 One session coordinates, and each piece is made in a worktree of its own under `~/workspace/.worktrees/blood-roam`. In work, at the same time:
 
-- [ ] **Speed and an idle server**, on `work/speed`. Versions 1 to 4 of what plugins get are in use and frozen. New additions go in version 5
+- [ ] Nothing is half done. Versions 1 to 4 of what plugins get are in use and frozen. New additions go in version 5
 - [ ] **Studio's screens.** Home, the bars, the calm chat and the question card are there. Left are the lines without a mark under "Studio" in `PORTING.md`, and a try on a real phone
 
 ## Next
@@ -21,7 +21,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
-- [ ] The stream of changes tells everyone who is signed in the ids of chats they can't see, and the names of plugins. It is `Watch` in `server/main.blood`
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"
 - [ ] A chat that nobody opened never shows a new answer as new, as in Pi. So one that a plugin starts, or that is left before its first answer, stays asleep
 - [ ] The box and the row at a chat's foot on a real iPhone: opening it by the keyboard button, the keyboard over the page, Back, and a flick up in a long chat
@@ -39,8 +38,13 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 - [ ] Never tried: a second real computer over SSH, real image and classifier models, real accounts other than Anthropic
 - [ ] Code mode on Linux. It compiles there, but `test/codemode.sh` and `test/scripts.sh` never ran, and the seccomp list in `codemode/sandbox/doors.c` may miss a call. The agent reaches every app through it, so without it no app can be used there
 
-- [ ] A server with 1,000 chats uses about a third of a core while nobody does anything, because it looks at all their files ten times a second. It is `Watch` in `server/main.blood`
 - [ ] Real models: do they hand off only when the person asks, and is their note enough to go on with?
+
+- [ ] With 1,000 chats each part that reads `sessions` gets all of them again when the address changes, which is most of the time that going from one chat to another takes. A part that only needs the chat on screen should read `session`, and a closed dialog should read nothing
+- [ ] Twice in some thousand starts something was wrong right after a full build: once the server ran for a minute without starting one plugin, and once a page stayed empty. Neither came back in 900 starts and 110 page loads, also with every core busy. `tools/measure.py` writes down what the server does when it has no plugins
+- [ ] A phone whose network changed can keep a dead stream of changes for a while. The server could say something in it now and then, and the page open a new one when nothing came
+- [ ] A plugin with `follows` or `hears` looks for news ten times a second. The server knows of them by now and could tell it
+- [ ] The first load over a real phone line, and whether Roam's address there is https, without which the page code is four times as large
 
 ## Later: an iPhone app
 

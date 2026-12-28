@@ -45,21 +45,22 @@ priv fn end_group(mut out: Vec<Row>, mut group: Vec<roam.ItemLine>, kind: str) {
 }
 
 /// What a person said meanwhile and the agent hasn't read stands below all that goes on.
-fn rows_of(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>) -> Vec<Row> {
+/// `begins` says that the first of the items is what the conversation was begun with.
+fn rows_of(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>, begins: bool) -> Vec<Row> {
     let read: Vec<roam.ItemLine> = []
     let queued: Vec<Row> = []
     for i in items { if i.queued.is_empty() { read.push(i.clone()) } else { queued.push(one("item", i)) } }
-    let out = read_rows(read, level, busy, slots, started)
+    let out = read_rows(read, level, busy, slots, started, begins)
     out.append_move(move queued)
     out
 }
 
-priv fn read_rows(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>) -> Vec<Row> {
+priv fn read_rows(items: [roam.ItemLine], level: u64, busy: bool, slots: Vec<str>, started: Vec<str>, begins: bool) -> Vec<Row> {
     let hidden = is_quiet(level) && has_voice(items, slots)
     let out: Vec<Row> = []
     let steps: Vec<roam.ItemLine> = []
     let lines: Vec<roam.ItemLine> = []
-    let first = true
+    let first = begins
     let asking = false
     for i in items {
         let top = first
@@ -203,42 +204,42 @@ test "steps are one line between what was said, and only the levels change what 
     let note = roam.ItemLine { by: "agent", ..line("4", "user") }
     let all = [line("1", "user"), line("2", "thinking"), line("3", "tool"), note.clone(), line("5", "tool"), line("6", "reply"), line("7", "tool"), roam.ItemLine { final: true, ..line("8", "reply") }].to_vec()
     // What another agent wrote in between doesn't cut the run at the quiet levels.
-    assert shape(rows_of(all, 2, false, [], [])) == "item run3 item run item"
-    assert shape(rows_of(all, 1, false, [], [])) == "item run5 item"
-    assert shape(rows_of(all, 3, false, [], [])) == "item item run line run item run item"
-    assert shape(rows_of(all, 4, false, [], [])) == "item item item line item item item item"
+    assert shape(rows_of(all, 2, false, [], [], true)) == "item run3 item run item"
+    assert shape(rows_of(all, 1, false, [], [], true)) == "item run5 item"
+    assert shape(rows_of(all, 3, false, [], [], true)) == "item item run line run item run item"
+    assert shape(rows_of(all, 4, false, [], [], true)) == "item item item line item item item item"
 }
 
 test "quiet lines take no room, but one at the top stays, and so they do when there is nothing else" {
     let note = roam.ItemLine { by: "plugin", ..line("1", "user") }
     let tick = roam.ItemLine { tick: true, final: true, ..line("2", "reply") }
     let begun = [note.clone(), line("3", "tool"), note.clone(), tick.clone(), note.clone()].to_vec()
-    assert shape(rows_of(begun, 2, false, [], [])) == "line run"
-    assert shape(rows_of(begun, 3, false, [], [])) == "line run line item line"
-    assert shape(rows_of([note.clone(), note.clone()], 2, false, [], [])) == "updates2" && shape(rows_of([note.clone(), note.clone()], 3, false, [], [])) == "updates2"
+    assert shape(rows_of(begun, 2, false, [], [], true)) == "line run"
+    assert shape(rows_of(begun, 3, false, [], [], true)) == "line run line item line"
+    assert shape(rows_of([note.clone(), note.clone()], 2, false, [], [], true)) == "updates2" && shape(rows_of([note.clone(), note.clone()], 3, false, [], [], true)) == "updates2"
     // What a plugin draws itself stays, and so does a helper that failed.
     let entry = roam.ItemLine { entry: "todos/added", ..line("4", "entry") }
     let failed = roam.ItemLine { by: "subagent", failed: true, ..line("5", "user") }
     let said = [line("1", "user"), entry.clone(), failed.clone()].to_vec()
-    assert shape(rows_of(said, 2, false, [], [])) == "item item" && shape(rows_of(said, 2, false, ["chat.entry.todos/added"], [])) == "item item item"
+    assert shape(rows_of(said, 2, false, [], [], true)) == "item item" && shape(rows_of(said, 2, false, ["chat.entry.todos/added"], [], true)) == "item item item"
 }
 
 test "a subagent that was started is one row" {
     let call = roam.ItemLine { tool: "subagents__spawn", call: "c", ..line("2", "tool") }
     let all = [line("1", "user"), line("3", "tool"), call.clone(), line("4", "tool")].to_vec()
-    assert shape(rows_of(all, 2, false, [], ["c"])) == "item run result run" && shape(rows_of(all, 4, false, [], ["c"])) == "item item item result item"
-    assert shape(rows_of(all, 2, false, [], [])) == "item run3"
+    assert shape(rows_of(all, 2, false, [], ["c"], true)) == "item run result run" && shape(rows_of(all, 4, false, [], ["c"], true)) == "item item item result item"
+    assert shape(rows_of(all, 2, false, [], [], true)) == "item run3"
 }
 
 test "what waits for a person stands by itself, and the end says that work goes on" {
     let ask = roam.ItemLine { asks: true, person: true, live: true, ..line("3", "tool") }
     let made = roam.ItemLine { pictures: true, ..line("4", "tool") }
-    assert shape(rows_of([line("1", "user"), line("2", "tool"), ask.clone()], 2, true, [], [])) == "item run ask"
+    assert shape(rows_of([line("1", "user"), line("2", "tool"), ask.clone()], 2, true, [], [], true)) == "item run ask"
     ask.person = false
-    assert shape(rows_of([line("1", "user"), ask.clone(), made.clone()], 1, true, [], [])) == "item ask run result work"
-    assert shape(rows_of([line("1", "user")], 2, true, [], [])) == "item work" && shape(rows_of([line("1", "user"), line("2", "tool")], 2, true, [], [])) == "item run…"
+    assert shape(rows_of([line("1", "user"), ask.clone(), made.clone()], 1, true, [], [], true)) == "item ask run result work"
+    assert shape(rows_of([line("1", "user")], 2, true, [], [], true)) == "item work" && shape(rows_of([line("1", "user"), line("2", "tool")], 2, true, [], [], true)) == "item run…"
     let live = roam.ItemLine { live: true, ..line("2", "reply") }
-    assert shape(rows_of([line("1", "user"), live.clone()], 2, true, [], [])) == "item item" && shape(rows_of([line("1", "user"), live.clone()], 1, true, [], [])) == "item work"
+    assert shape(rows_of([line("1", "user"), live.clone()], 2, true, [], [], true)) == "item item" && shape(rows_of([line("1", "user"), live.clone()], 1, true, [], [], true)) == "item work"
 }
 
 test "a run says what it did" {

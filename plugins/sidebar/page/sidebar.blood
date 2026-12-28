@@ -3,8 +3,17 @@
 namespace sidebar.page
 
 /// How the person set the list up, kept in their browser. `renaming` is the chat whose name is a field now.
+/// `more` says how many pages of a long group they scrolled through, by the project, "" for the chats in none and "archive", on the `visit` of the page.
 @derive(std.Json)
-struct Set { pub folded: Vec<str> = [], pub archive: bool = false, pub renaming: str = "" }
+struct Set { pub folded: Vec<str> = [], pub archive: bool = false, pub renaming: str = "", pub more: Map<str, u64> = Map.new(), pub visit: str = "" }
+
+/// A group shows this many chats at first, and as many more each time someone gets to its last one.
+const PAGE: u64 = 40
+
+fn most(set: Set, group: str) -> u64 { PAGE * (1 + (set.more.lookup(group) ?? 0)) }
+
+/// What stands after the last row of a group that has more.
+fn rest(set: Set, group: str) -> str { "<div class=\"rest\" key=\"rest$group ${most(set, group)}\" on-seen=\"more $group\" style=\"height: 1px\"></div>" }
 
 @derive(std.Json)
 struct Hidden { pub hidden: bool = false }
@@ -25,7 +34,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
         roam.Part { name: "sidebar", slot: "sidebar", kept: true },
         roam.Part { name: "new", slot: "sidebar.header", order: 200, reads: ["me", "place"] },
-        roam.Part { name: "sessions", slot: "sidebar.list", kept: true, reads: ["sessions", "archived", "place", "me", "minute"] },
+        roam.Part { name: "sessions", slot: "sidebar.list", kept: true, reads: ["sessions", "archived", "place", "me", "minute", "visit"] },
     ], commands: [
         roam.Command { name: "hide", title: "Hide or show the sidebar", icon: roam.icons.DOCK_TO_RIGHT },
         roam.Command { name: "new-project", title: "New project…", icon: roam.icons.FOLDER, first: 1 },
@@ -36,7 +45,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "happened" { return happened(a, all) }
     let html = match a.part {
         "new" => new(roam.from<Making>(a.state) ?? Making {}, me, place)
-        "sessions" => sessions(all, roam.data<Vec<roam.Session>>(a, "archived") ?? [], place, me.projects, roam.data<i64>(a, "minute") ?? 0, roam.from<Set>(a.state) ?? Set {})
+        "sessions" => sessions(all, roam.data<Vec<roam.Session>>(a, "archived") ?? [], place, me.projects, roam.data<i64>(a, "minute") ?? 0, set_of(a))
         _ => sidebar((roam.from<Hidden>(a.state) ?? Hidden {}).hidden)
     }
     roam.Answer { html }
@@ -52,7 +61,12 @@ fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
         if h.name == "create" { return roam.Answer { calls: [roam.Call { to: "chats@1/make-project", args: roam.json(Project { at: "roam", name: h.fields.lookup("name") ?? "" }), then: "made" }] } }
         return roam.state(Making { open: h.name == "made" && !h.ok, problem: if h.ok { "" } else { h.value.clone() } })
     }
-    let set = roam.from<Set>(a.state) ?? Set {}
+    let set = set_of(a)
+    if h.name.starts_with("more ") {
+        let group = h.name[5..h.name.len()].clone()
+        set.more.insert(group.clone(), (set.more.lookup(group) ?? 0) + 1)
+        return roam.state(set)
+    }
     match h.name {
         "menu" => tell("chats/menu", "open", "${h.value} row")
         "project" => tell("things/menu", "open", h.value)
@@ -84,6 +98,17 @@ fn happened(a: roam.Asked, all: [roam.Session]) -> roam.Answer {
             roam.state(set)
         }
     }
+}
+
+/// Another visit begins with short lists again.
+fn set_of(a: roam.Asked) -> Set {
+    let set = roam.from<Set>(a.state) ?? Set {}
+    let visit = roam.data<str>(a, "visit") ?? ""
+    if set.visit != visit {
+        set.more = Map.new()
+        set.visit = visit
+    }
+    set
 }
 
 fn sidebar(hidden: bool) -> str {
@@ -135,7 +160,14 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
     let pinned = ""
     let out = ""
     // A pinned one stands only there, and those without a project that the person can see come before the projects.
-    for s in own { if s.pinned { pinned.push(line(s, open, 0, now, set)) } else if !known(projects, s.at) { out.push(line(s, open, 0, now, set)) } }
+    let loose: u64 = 0
+    for s in own {
+        if s.pinned { pinned.push(line(s, open, 0, now, set)) } else if !known(projects, s.at) {
+            if loose < most(set, "") { out.push(line(s, open, 0, now, set)) }
+            loose += 1
+        }
+    }
+    if loose > most(set, "") { out.push(rest(set, "")) }
     if !pinned.is_empty() { pinned = "<div class=\"list\"><h2>Pinned</h2>$pinned</div>" }
     let groups = ""
     for p in by_name {
@@ -146,6 +178,7 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
         let inside = ""
         let awake = ""
         let count: u64 = 0
+        let shown: u64 = 0
         for s in own {
             if s.at != p.id || s.pinned { continue }
             let mood = roam.mood(s)
@@ -153,20 +186,28 @@ fn sessions(all: [roam.Session], archived: [roam.Session], place: roam.Place, pr
                 awake.push(roam.creature(s.id, mood, 12))
                 count += 1
             }
-            if !folded { inside.push(line(s, open, deep + 1, now, set)) }
+            if folded { continue }
+            if shown < most(set, p.id) { inside.push(line(s, open, deep + 1, now, set)) }
+            shown += 1
         }
+        if shown > most(set, p.id) { inside.push(rest(set, p.id)) }
         let here = roam.current(place.kind == "project" && place.at == p.id.clone())
         groups.push("<div class=\"entry project\" key=\"project$id\"${indent(deep, 0)} on-contextmenu=\"project\" data-value=\"$id\"><button class=\"quiet fold\" on-click=\"fold\" data-value=\"$id\" aria-expanded=\"${!folded}\" aria-label=\"${if folded { "Unfold" } else { "Fold" }} $name\">${roam.icon(if folded { roam.icons.FOLDER } else { roam.icons.FOLDER_OPEN })}${roam.icon(if folded { roam.icons.CHEVRON_RIGHT } else { roam.icons.KEYBOARD_ARROW_DOWN })}</button><a href=\"${roam.link(roam.Place { at: p.id.clone() })}\" title=\"$name\"$here><span class=\"name\">$name</span><span class=\"awake\">$awake</span></a>${more("dots phone-only", id, name)}${more("away wide-only", id, name)}</div>$inside")
     }
     let past = ""
     if !archived.is_empty() {
         let rows = ""
+        let after = ""
         if set.archive {
             let last = archived.to_vec()
             last.sort_by({ a, b => b.archived.cmp(a.archived) })
+            if last.len() > most(set, "archive") {
+                last.truncate(most(set, "archive"))
+                after = rest(set, "archive")
+            }
             for s in last { rows.push("<div class=\"entry\" key=\"${roam.safe(s.id)}\" on-contextmenu=\"menu\" data-value=\"${roam.safe(s.id)}\"><button class=\"plain\" on-click=\"menu\" data-value=\"${roam.safe(s.id)}\" aria-haspopup=\"menu\"><span class=\"name\">${roam.safe(s.title)}</span><span class=\"time\">${roam.ago(s.archived, now)}</span></button></div>") }
         }
-        past = "<div class=\"list past\"><div class=\"entry\"><button class=\"plain\" on-click=\"archive\" aria-expanded=\"${set.archive}\">${roam.icon(roam.icons.ARCHIVE)}<span class=\"name\">Archive</span>${roam.icon(if set.archive { roam.icons.KEYBOARD_ARROW_DOWN } else { roam.icons.CHEVRON_RIGHT })}</button></div>$rows</div>"
+        past = "<div class=\"list past\"><div class=\"entry\"><button class=\"plain\" on-click=\"archive\" aria-expanded=\"${set.archive}\">${roam.icon(roam.icons.ARCHIVE)}<span class=\"name\">Archive</span>${roam.icon(if set.archive { roam.icons.KEYBOARD_ARROW_DOWN } else { roam.icons.CHEVRON_RIGHT })}</button></div>$rows$after</div>"
     }
     "$pinned<div class=\"list\">$out$groups</div>$past"
 }

@@ -15,7 +15,7 @@ const STYLE: str = """
 .calm + .calm { margin-top: 8px }
 /* 22, so that a line's middle is 48 from the words before and after it, as in Studio. */
 .turn:not(.calm) + .calm, .calm + .turn:not(.calm) { margin-top: 22px }
-.row-earlier { height: 1px }
+.row-more { height: 1px }
 .item { overflow-wrap: anywhere }
 
 /* ---- The two voices */
@@ -160,7 +160,7 @@ dialog.viewer { width: fit-content; max-width: calc(100vw - 32px); max-height: c
 .rows > li > input[type=checkbox] { margin-right: 6px }
 
 .to-end { display: none; align-self: center; width: 32px; margin-bottom: 8px; padding: 0; border-radius: 50%; background: var(--studio-raised); box-shadow: var(--studio-lift); pointer-events: auto }
-.to-end[data-now-shown] { display: inline-flex }
+.to-end:is([data-now-shown], .far) { display: inline-flex }
 /* An answer below that wasn't seen yet. */
 .unseen::before { content: ''; position: absolute; top: 0; right: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--studio-blue) }
 .reading { margin: 0; padding: 12px max(12px, calc(50% - 384px)) }

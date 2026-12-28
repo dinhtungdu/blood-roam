@@ -1,0 +1,75 @@
+/// What a browser loads to begin with, and how it comes over a slow line: few requests, small answers, and nothing a second time that didn't change.
+namespace server
+
+/// What the page would ask for first. It is in the page itself, so that it can draw as soon as its code is there. `version` says which Roam this is, `pack` the version of the file that
+/// has all built-in page code, `me` is as from `/api/people/me`, and `sessions` are the newest chats. When there are more, `all` is false and the page asks for the rest.
+@derive(std.Json)
+struct Beginning { version: str, pack: str, plugins: Vec<plugin.PagePlugin>, me: std.json.Value, sessions: Vec<Seen>, all: bool }
+
+const FIRST_CHATS: u64 = 60
+
+/// Says which Roam this is: another build has another folder or another version of the contract.
+fn version_of(setup: Setup) -> str { "${setup.home} ${roam.VERSION}" }
+
+priv fn time_of(path: str) -> i64 needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).ok().map({ move s => s.modified.ns }) ?? 0 }
+
+/// Changes when one of the page's own scripts does. It is in their address, so a browser keeps them for good.
+priv fn web_version(home: str) -> str needs { std.sys.Fs } { "${time_of("$home/server/web/app.js")}-${time_of("$home/server/web/core.js")}" }
+
+fn web_file(home: str, version: str, name: str) -> http.Response needs { std.sys.Fs } {
+    if name != "app.js" && name != "core.js" { return http.Response.status(404) }
+    let found = file("$home/server/web/$name", "text/javascript; charset=utf-8")
+    if version == web_version(home) { for_good(found) } else { found }
+}
+
+fn for_good(move found: http.Response) -> http.Response { found.with_header("Cache-Control", "private, max-age=31536000, immutable") }
+
+/// All built-in page code in one file, `bin/page.pack`, as `build.sh` makes it: a line with the names and lengths, and then the code of each. The plugins have a lot of code in common,
+/// so together they are a quarter of the size. That takes a browser that reads Brotli, which they do only over https. Others get it with gzip.
+fn pack(home: str, version: str, takes: str) -> http.Response needs { std.sys.Fs } {
+    if version != plugin.pack_version(home) || version.is_empty() { return http.Response.status(404) }
+    for way in [("br", "br"), ("gzip", "gz")] {
+        if !takes.contains(way.0) { continue }
+        let bytes = std.sys.Fs.read("$home/bin/page.pack.${way.1}") ?? continue
+        return for_good(http.Response.bytes(200, bytes).with_content_type("application/octet-stream")).with_header("Content-Encoding", way.0).with_header("Vary", "Accept-Encoding")
+    }
+    for_good(file("$home/bin/page.pack", "application/octet-stream"))
+}
+
+/// The page with what it begins with.
+fn with_beginning(setup: Setup, a: world.Asker, page: str) -> str needs { world.World, Files, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { world.No, std.sys.IoError } {
+    let chats = listed(setup.data, a.who, .None)?
+    let all = chats.len() <= FIRST_CHATS
+    if !all {
+        chats.sort_by({ a, b => b.touched.cmp(a.touched) })
+        chats.truncate(FIRST_CHATS)
+    }
+    let me = world.about_people(a, "me", std.json.decode<world.Act>("{}") catch { std.json.Bad { .. } => fail world.No { message: "that does not fit" } }, std.sys.Clock.wall().ns / 1_000_000)?
+    let begin = Beginning { version: version_of(setup), pack: plugin.pack_version(setup.home), plugins: plugin.page_plugins(setup.data, setup.home, true)?, me: std.json.Value.parse(me) ?? std.json.Value.Null, sessions: chats, all }
+    let web = "/web/${web_version(setup.home)}"
+    let ahead = "<link rel=\"modulepreload\" href=\"$web/core.js\">${if begin.pack.is_empty() { "" } else { "<link rel=\"preload\" as=\"fetch\" href=\"/pack/${begin.pack}\" crossorigin>" }}"
+    // A name that someone chose could end the script.
+    let data = std.json.encode(begin).replace("<", "\\u003c")
+    page.replace("<!-- ahead -->", ahead).replace("/app.js", "$web/app.js").replace("<!-- beginning -->", "<script type=\"application/json\" id=\"beginning\">$data</script>")
+}
+
+/// Less than this isn't worth it: it fits in one packet.
+const SMALL: u64 = 1_200
+
+/// An answer as small as the browser can read it, and none at all when it has the same one already.
+fn smaller(req: http.Request, move r: http.Response) -> http.Response {
+    let kind = r.content_type.clone()
+    if r.status != 200 || r.body.len() < SMALL || r.header("Content-Encoding").is_some() { return r }
+    if !(kind.starts_with("text/") || kind.starts_with("application/json") || kind == "application/x-ndjson" || kind == "application/wasm" || kind == "image/svg+xml") { return r }
+    let sign = ""
+    if r.header("Cache-Control") == .Some("no-cache") || r.header("Cache-Control") == .Some("private, no-cache") {
+        sign = "\"${std.hash.fnv1a32(r.body.as_bytes())}-${r.body.len()}\""
+        r = r.with_header("ETag", sign)
+        if req.header("If-None-Match") == .Some(sign.clone()) { return http.Response.status(304).with_header("ETag", sign).with_header("Cache-Control", r.header("Cache-Control") ?? "no-cache") }
+    }
+    if !(req.header("Accept-Encoding") ?? "").contains("gzip") { return r }
+    let out: Vec<u8> = []
+    let _ = std.compress.gzip.compress_level_into(r.body.as_bytes(), if kind == "application/wasm" { 6 } else { 3 }, mut out)
+    r.body = http.Body.Bytes(out)
+    r.with_header("Content-Encoding", "gzip").with_header("Vary", "Accept-Encoding")
+}

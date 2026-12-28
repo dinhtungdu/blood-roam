@@ -261,7 +261,8 @@ pub fn state_in(root: str, id: str, f: Facts) -> str needs { std.sys.Fs } {
     if f.needs_you && !working.is_empty() { "needs-you" } else { "working" }
 }
 
-priv fn reads_in(root: str, id: str) -> Map<str, i64> needs { std.sys.Fs } { std.json.decode<Map<str, i64>>(std.sys.Fs.read_text("${conversation_dir(root, id)}/read.json") ?? "") ?? Map.new() }
+/// The time of the newest answer that each person has seen.
+pub fn reads_in(root: str, id: str) -> Map<str, i64> needs { std.sys.Fs } { std.json.decode<Map<str, i64>>(std.sys.Fs.read_text("${conversation_dir(root, id)}/read.json") ?? "") ?? Map.new() }
 
 /// The time of the newest answer in a session that a person has seen, 0 when they never opened it.
 pub fn read_by(root: str, id: str, person: str) -> i64 needs { std.sys.Fs } { reads_in(root, id).lookup(person) ?? 0 }
@@ -277,7 +278,8 @@ pub fn mark_read(root: str, id: str, person: str, at: i64) needs { std.sys.Fs } 
     }?
 }
 
-priv fn pins_in(root: str, id: str) -> Map<str, bool> needs { std.sys.Fs } { std.json.decode<Map<str, bool>>(std.sys.Fs.read_text("${session_dir(root, id)}/pins.json") ?? "") ?? Map.new() }
+/// Who pinned a session.
+pub fn pins_in(root: str, id: str) -> Map<str, bool> needs { std.sys.Fs } { std.json.decode<Map<str, bool>>(std.sys.Fs.read_text("${session_dir(root, id)}/pins.json") ?? "") ?? Map.new() }
 
 /// Whether a person pinned a session. Pins are each person's own.
 pub fn pinned_by(root: str, id: str, person: str) -> bool needs { std.sys.Fs } { pins_in(root, id).lookup(person) ?? false }

@@ -127,7 +127,7 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `on-hold` | on a button: a second way, for who holds it for a moment, presses it with the right button, or presses Alt+Enter in its form. `title` should say what it does |
 | `takes-files` | on an element with an `<input type="file">`: files that are chosen, pasted in it or dropped near it are sent to Roam at once, and this name is told how each goes. `a.happened.fields` has its `key`, `name`, `size` and `state`: sending (`sent` is the percentage), sent (`file` is what `roam/say` takes, at `/api/uploads/FILE` until then, and `picture` isn't empty when a browser can show it) or failed (`why`) |
 | `cursor` | on a textarea with a `value`: where the cursor goes after you changed the text, as the browser counts letters. `a.happened.fields` of `on-input` has the text up to the cursor in `before` |
-| `keep-end` | on something that scrolls and holds everything in one element: stays at the end while it grows. Further up, what the person reads stays where it is |
+| `keep-end` | on something that scrolls and holds everything in one element: stays at the end while it grows. Further up, what the person reads stays where it is. With `keep-end="later"` its end isn't the end, because more comes after it that isn't there yet: then nothing is held at the end |
 | `on-write` | on a textarea in which others write too: tells every change, with the text it has now in `a.happened.value` and the one before in `a.happened.fields` as `was`. When its `value` changes from elsewhere, the cursor and the selection stay at their words. See "A text that several write" |
 | `on-select` | words in it were selected, which `a.happened.value` has, or none are any more. Give what is in it `data-from` and `data-to`, such as where a paragraph stands in its text: `a.happened.fields` has the `from` of the first one, the `to` of the last one, and as `before` what stands before the words in the first one |
 | `on-fresh` | with a `key` and `data-at`, a time in milliseconds: told once when it came on the page within ten seconds after that time, to open something that an agent just made. Never on a phone, nor while the person is writing |
@@ -289,7 +289,7 @@ What is open in your view belongs in `what` and not in the state, so Back, a rel
 
 `reads: ["session"]` gets a part data, and draws it again when that changes. The types are in `roam/data.blood`.
 
-`place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
+`place` (`Place`), `sessions` (`Vec<Session>`), `session` (`Session`, the one on screen), `items` (`Vec<ItemLine>`, as far as the chat was read: `session.earlier` and `session.later` say whether there is more), `item/KEY` (`Item`), `slots` (`Vec<str>`, the slots that some part is drawn in),
 `archived` (`Vec<Session>`, the ones that were put away), `apps` (`Vec<App>`), `commands` (`Vec<KnownCommand>`), `narrow` (`bool`, whether it is as narrow as a phone), `choice` (the `model` and `level` the next chat starts with), `picked` (the same for the next chat in the place `at`, when that has a model of its own), `doing/SESSION` (`str`, one line of what its agent is at),
 `requests` and `requests/past` (`Vec<Request>`, what waits for this person's answer, wherever it was asked, and the latest that are over), `minute` (`i64`, the time, once a minute), `offset` (`i64`, the minutes to add for the person's own clock, as `roam.clock(at, offset)` does), `me` (`Me`, the person who looks at the page), `access/PLACE` (`Access`, who may do what there), `providers` (`Vec<Provider>`), `sign-in` (`SignIn`), `problem` (`str`), `now` (`Now`, once a second) and `visit` (`str`, a name for this visit of the page that no other one has).
 
@@ -310,6 +310,7 @@ With `again: true` the page makes it again and again while the server or the plu
 | --- | --- |
 | `NAME/METHOD` | anything: it goes to the server side of your plugin NAME. For another plugin it is `NAME@1/METHOD` |
 | `roam/say` | `conversation`, `text`: sends a message. `files` are attached ones, `mentions` what the text names (`roam.Mention`), and with `later` an agent at work reads it when it is done |
+| `roam/earlier`, `roam/later` | `conversation`: reads the part of a long chat that is before what `items` has, or after it. `roam/later` with `end` goes to the end of the chat. `chat/chat` does this |
 | `roam/take` | `conversation`, `message` (an item's `id`): takes back a message that the agent hasn't read, which only who wrote it can. With `edit` it goes back into the box |
 | `roam/stop` | `conversation` |
 | `roam/answer` | `conversation`, `call`, `value`: a person's answer to what a tool call asks. For what a plugin asks on its own `conversation` is empty and `call` the request's `id`. The usual card does this |

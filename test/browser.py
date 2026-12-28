@@ -180,12 +180,29 @@ def reading():
     until("!!document.querySelector('.to-end.unseen')", "a dot for an answer that wasn't seen")
     count = browser.run("document.querySelectorAll('.turn').length")
     browser.run("(() => { const l = document.getElementById('log'); l.scrollTop = 500; window.row = undefined })()")
+    before = browser.run(row)
     until(f"document.querySelectorAll('.turn').length > {count} + 20", "older rows")
     time.sleep(0.3)
     want(browser.run("document.getElementById('log').scrollTop") > 1000, "and they come over what is read, without moving it", browser.run("document.getElementById('log').scrollTop"))
+    want(abs(browser.run(row) - before) <= 2, "the row that is read stands where it stood", (before, browser.run(row)))
     browser.press(".to-end")
     until(f"{left} <= 1 && !document.querySelector('.to-end').offsetWidth", "the end")
     until("!document.querySelector('.to-end.unseen')", "the answer was seen")
+
+    # A message far up, by its address: only what is around it is read. The rest comes as someone goes on, and the way to the end goes there at once.
+    log = api(f"/api/sessions/{long_one}/log/0").splitlines()
+    far = next(i for i, one in enumerate(log) if '"Question 20"' in one)
+    shows = lambda text: f"[...document.querySelectorAll('.turn')].some((t) => t.textContent.includes('{text}'))"
+    browser.run(f"location.hash = '{long_one}/m/{far}'")
+    until(f"(() => {{ const r = [...document.querySelectorAll('.turn')].find((t) => t.textContent.includes('Question 20'))?.getBoundingClientRect(); return r?.top > 0 && r.bottom < innerHeight }})()", "a message far up")
+    want(not browser.run(shows("Say more")) and not browser.run(shows("Question 5")), "without all that is between")
+    until("!!document.querySelector('.to-end').offsetWidth", "the way to the end from there")
+    count = browser.run("document.querySelectorAll('.turn').length")
+    browser.run("(() => { const l = document.getElementById('log'); l.scrollTop = l.scrollHeight })()")
+    until(f"document.querySelectorAll('.turn').length > {count} + 10", "what comes after it")
+    want(browser.run(left) > 100, "and that doesn't carry the reader along", browser.run(left))
+    browser.press(".to-end")
+    until(f"{shows('Say more')} && {left} <= 1 && !document.querySelector('.to-end').offsetWidth", "the end of a chat that was read in its middle")
     want(not browser.run(SIDEWAYS), "nothing scrolls sideways")
 
 

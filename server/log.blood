@@ -1,0 +1,222 @@
+/// A part of a conversation's log, for the page, so that a long chat opens as quickly as a short one.
+///
+/// A page that reads from the middle has to know how things stood there. So a part begins where that is easy to say: after the end of a turn, when nothing is under way, or in a very long turn
+/// at a reply, before which every call has its result and every message was read. The first line of an answer says it, and the lines of the log follow.
+/// The pieces of an answer that is whole by now are left out, because they are most of a log and nobody sees them again.
+namespace server
+
+/// Where a part begins, by its byte and line, and how things stood there: the time of the event before it, the model, and whether the agent was at work. `to` is the byte after its end,
+/// and `more` says that the log went on there. `skipped` lines of the log are not in it, each time as {"skip": 3}.
+@derive(std.Json)
+struct Part { from: u64 = 0, line: u64 = 0, last: i64 = 0, model: str = "", level: str = "", busy: bool = false, to: u64 = 0, more: bool = false }
+
+@derive(std.Json)
+struct Skip { skip: u64 }
+
+/// A part has at least this many events, and at most so many or so many bytes when it can't begin after a turn.
+const ENOUGH: u64 = 60
+const MANY: u64 = 400
+const LARGE: u64 = 600_000
+
+@derive(std.Json)
+struct Mark { kind: str = "", at: Option<i64> = Option.None, model: str = "", text: str = "", seen: u64 = 0 }
+
+priv fn at_of(line: str) -> Mark { std.json.decode<Mark>(line) ?? Mark {} }
+
+/// The kind of an event, without reading all of it. In a text of someone the quotes would have a backslash.
+priv fn kind_in(log: [u8], from: u64, to: u64) -> str {
+    let key = std.bytes.of_str("\"kind\":")
+    let i = from
+    while i + 10 < to {
+        if log[i] == '"' && std.bytes.eq(log[i..i + 7], key) {
+            i += 7
+            if log[i] == ' ' { i += 1 }
+            let start = i + 1
+            i = start
+            while i < to && log[i] != '"' { i += 1 }
+            return std.bytes.to_str(log[start..i]) ?? ""
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn is_piece(kind: str) -> bool { kind == "delta" || kind == "thinking" || kind == "output" }
+
+priv fn ends_turn(kind: str) -> bool { kind == "done" || kind == "error" || kind == "stopped" }
+
+/// One line of the log: where it is and what kind.
+struct Place { from: u64, to: u64, kind: str }
+
+/// The whole lines between two bytes.
+priv fn places(log: [u8], from: u64, to: u64) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let start = from
+    while start < to {
+        let end = std.bytes.find_byte(log, start, to, '\n')
+        if end == to { return out }
+        out.push(Place { from: start, to: end, kind: kind_in(log, start, end) })
+        start = end + 1
+    }
+    out
+}
+
+/// The line that a part which ends before the line `end` begins with.
+priv fn begin_of(log: [u8], all: [Place], end: u64) -> u64 {
+    let events: u64 = 0
+    let i = end
+    while i > 0 {
+        i -= 1
+        if !is_piece(all[i].kind) { events += 1 }
+        let much = events >= MANY || all[end - 1].to - all[i].from > LARGE
+        if events < ENOUGH && !much { continue }
+        if i > 0 && ends_turn(all[i - 1].kind) { return i }
+        if much && all[i].kind == "assistant" && all_read(log, all, i) { return i }
+    }
+    0
+}
+
+/// Whether every message before a reply was read by it, or was taken back.
+priv fn all_read(log: [u8], all: [Place], reply: u64) -> bool {
+    let seen = at_of(std.text.from_utf8_lossy(log[all[reply].from..all[reply].to])).seen
+    let i = reply
+    while i > 0 && !ends_turn(all[i - 1].kind) {
+        i -= 1
+        if all[i].kind == "queued" || (all[i].kind == "user" || all[i].kind == "entry" || all[i].kind == "fresh") && i >= seen { return false }
+    }
+    true
+}
+
+/// The lines from `from` up to `to`, without the pieces of what is whole.
+priv fn lines_between(log: [u8], all: [Place], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let gone: Map<u64, bool> = Map.new()
+    let whole = false
+    let i = to
+    while i > from {
+        i -= 1
+        let kind = all[i].kind.clone()
+        if kind == "assistant" || kind == "summary" || kind == "kept" || kind == "retry" || kind == "resumed" { whole = true } else if ends_turn(kind) { whole = false } else if whole && is_piece(kind) { gone.insert(i, true) }
+    }
+    let skip: u64 = 0
+    for n in from..to {
+        if gone.contains(n) {
+            skip += 1
+            continue
+        }
+        if skip > 0 { out.push_str("${std.json.encode(Skip { skip })}\n") }
+        skip = 0
+        out.push_bytes(log[all[n].from..all[n].to])
+        out.push_byte('\n')
+    }
+    if skip > 0 { out.push_str("${std.json.encode(Skip { skip })}\n") }
+}
+
+/// How things stood before the line `n`.
+priv fn standing(log: [u8], all: [Place], n: u64) -> Part {
+    let p = Part { from: if n < all.len() { all[n].from } else if n == 0 { 0 } else { all[n - 1].to + 1 }, line: n, busy: n > 0 && !ends_turn(all[n - 1].kind) }
+    let i = n
+    while i > 0 && (p.last == 0 || p.model.is_empty()) {
+        i -= 1
+        if all[i].kind != "model" && (p.last > 0 || is_piece(all[i].kind)) { continue }
+        let m = at_of(std.text.from_utf8_lossy(log[all[i].from..all[i].to]))
+        if p.last == 0 { p.last = m.at ?? 0 }
+        if all[i].kind == "model" && p.model.is_empty() {
+            p.model = m.model.clone()
+            p.level = m.text.clone()
+        }
+    }
+    p
+}
+
+/// The number of the line that begins at a byte, or the last one before it.
+priv fn line_at(all: [Place], byte: u64) -> u64 {
+    let low: u64 = 0
+    let high = all.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if all[mid].from < byte { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// `which` is "end", "before/BYTE" for what is before that byte, "around/LINE" for where an event is, or "after/BYTE" to go on from there.
+fn part_of(log: [u8], which: str, at: u64) -> std.bytes.Bytes {
+    let all = places(log, 0, log.len())
+    let from: u64 = 0
+    let to = all.len()
+    match which {
+        "end" => from = begin_of(log, all, to)
+        "before" => {
+            to = line_at(all, at)
+            from = if to == 0 { 0 } else { begin_of(log, all, to) }
+        }
+        _ => {
+            if which == "around" {
+                // Some of what was said before it stands above it.
+                from = if at >= all.len() { begin_of(log, all, all.len()) } else { begin_of(log, all, at + 1) }
+                to = at
+            } else {
+                from = line_at(all, at)
+                to = from
+            }
+            let events: u64 = 0
+            while to < all.len() && events < ENOUGH {
+                if !is_piece(all[to].kind) { events += 1 }
+                to += 1
+            }
+        }
+    }
+    let p = standing(log, all, from)
+    p.to = if to == 0 { 0 } else if to > all.len() { log.len() } else { all[to - 1].to + 1 }
+    p.more = to < all.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str("${std.json.encode(p)}\n")
+    lines_between(log, all, from, to, mut out)
+    out
+}
+
+priv fn text_of(log: [u8], which: str, at: u64) -> str { std.text.from_utf8_lossy(part_of(log, which, at).view_of()) }
+
+priv fn turn(n: u64, pieces: u64) -> str {
+    let out = "{\"kind\":\"user\",\"text\":\"say \\\"kind\\\":\\\"done\\\" $n\",\"at\":${n * 10}}\n{\"kind\":\"asking\",\"seen\":1}\n"
+    for _ in 0..pieces { out.push("{\"kind\":\"delta\",\"text\":\"x\"}\n") }
+    out.push("{\"failed\":false,\"kind\":\"assistant\",\"seen\":1,\"at\":${n * 10 + 5}}\n{\"kind\":\"done\",\"at\":${n * 10 + 6}}\n")
+    out
+}
+
+test "the end of a log is a part that begins after a turn, and the parts before it make it whole" {
+    let log = "{\"kind\":\"start\",\"version\":1}\n{\"kind\":\"model\",\"model\":\"a/b\",\"text\":\"high\"}\n"
+    for n in 1..101 { log.push(turn(n, 9)) }
+    let bytes = std.bytes.of_str(log)
+    let end = text_of(bytes, "end", 0)
+    let p = std.json.decode<Part>(end.lines()[0])?
+    assert !p.busy && p.model == "a/b" && p.level == "high" && p.line == 2 + 85 * 13 && p.last == 856 && p.to == bytes.len() && !p.more
+    assert end.lines().len() == 1 + 15 * 5 && end.lines()[1].contains("\"at\":860}") && end.lines()[3] == "{\"skip\":9}"
+    let before = std.json.decode<Part>(text_of(bytes, "before", p.from).lines()[0])?
+    assert before.line == 2 + 70 * 13 && before.to == p.from && before.more
+    let first = before
+    let parts: u64 = 0
+    while first.from > 0 {
+        first = std.json.decode<Part>(text_of(bytes, "before", first.from).lines()[0])?
+        parts += 1
+    }
+    assert parts == 5
+    assert first.line == 0 && first.from == 0 && first.last == 0 && first.model.is_empty()
+    let around = std.json.decode<Part>(text_of(bytes, "around", 2 + 60 * 13).lines()[0])?
+    assert around.line == 2 + 45 * 13 && around.more && std.json.decode<Part>(text_of(bytes, "after", around.to).lines()[0])?.from == around.to
+}
+
+test "a turn that is long begins at a reply that had read everything, and pieces of what was cut off stay" {
+    let log = "{\"kind\":\"start\"}\n{\"kind\":\"user\",\"text\":\"a\"}\n"
+    for n in 0..500 { log.push("{\"kind\":\"assistant\",\"seen\":2,\"at\":$n}\n{\"kind\":\"result\",\"call_id\":\"$n\"}\n") }
+    log.push("{\"kind\":\"user\",\"text\":\"b\"}\n")
+    let p = std.json.decode<Part>(text_of(std.bytes.of_str(log), "end", 0).lines()[0])?
+    assert p.busy && p.line == 2 + 2 * 300
+    log.push("{\"kind\":\"delta\",\"text\":\"x\"}\n{\"kind\":\"stopped\"}\n")
+    let text = text_of(std.bytes.of_str(log), "end", 0)
+    assert text.contains("\"delta\"") && !text.contains("skip")
+    // A message that wasn't read holds everything after it in the same part.
+    let held = "{\"kind\":\"start\"}\n{\"kind\":\"user\"}\n{\"kind\":\"queued\"}\n"
+    for _ in 0..500 { held.push("{\"kind\":\"assistant\",\"seen\":2}\n{\"kind\":\"result\"}\n") }
+    assert std.json.decode<Part>(text_of(std.bytes.of_str(held), "end", 0).lines()[0])?.from == 0
+}

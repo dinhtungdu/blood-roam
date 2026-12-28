@@ -13,9 +13,9 @@ pub fn session(root: str, id: str) -> host.Session needs { World, std.sys.Fs } f
     joined(one, host.work_in(root, id) ?? host.Work {})
 }
 
-/// All sessions that someone can see, with their role there, the newest first.
-pub fn sessions_for(root: str, by: roam.Who) -> Vec<(host.Session, str)> needs { World, std.sys.Fs } fails { No } {
-    let seen = look({ t =>
+/// The sessions that someone can see, with their role there, the newest first, as far as the table knows them.
+pub fn seen_by(by: roam.Who) -> Vec<(Thing, str)> needs { World } fails { No } {
+    look({ t =>
         let out: Vec<(Thing, str)> = []
         for one in t.of_kind(SESSION) {
             let role = t.role_of(by, one.id)
@@ -23,8 +23,12 @@ pub fn sessions_for(root: str, by: roam.Who) -> Vec<(host.Session, str)> needs {
         }
         out
     })?
+}
+
+/// The same with what is in their files.
+pub fn sessions_for(root: str, by: roam.Who) -> Vec<(host.Session, str)> needs { World, std.sys.Fs } fails { No } {
     let out: Vec<(host.Session, str)> = []
-    for x in seen { out.push((joined(x.0, host.work_in(root, x.0.id) ?? host.Work {}), x.1.clone())) }
+    for x in seen_by(by)? { out.push((joined(x.0, host.work_in(root, x.0.id) ?? host.Work {}), x.1.clone())) }
     out
 }
 

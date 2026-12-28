@@ -5,8 +5,7 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 // Turns a build into a function that asks it something. A crash can leave its memory broken, so the next call gets a fresh copy.
-async function load(bytes) {
-  const code = await WebAssembly.compile(bytes)
+function load(code) {
   let e
   const start = () => {
     e = new WebAssembly.Instance(code).exports
@@ -33,6 +32,14 @@ async function load(bytes) {
       throw error
     }
   }
+}
+
+// Whether two pieces of data say the same.
+export function same(a, b) {
+  if (a === b) return true
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false
+  const names = Object.keys(a)
+  return names.length === Object.keys(b).length && names.every((name) => Object.hasOwn(b, name) && same(a[name], b[name]))
 }
 
 // What the person sees of these is a property, which stops following the attribute once they touched the field.
@@ -606,8 +613,12 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     const el = [...(slot?.querySelectorAll("*") ?? [])].find((one) => one.getClientRects().length)
     if (!el) return
     revealing = null
-    slot.closest("[keep-end]").away = true
     el.scrollIntoView({ block: "center" })
+    // From here on it is what the person reads, and what comes over it doesn't move it.
+    const list = slot.closest("[keep-end]")
+    list.away = true
+    list.last = list.scrollTop
+    read(list)
     el.animate([{ background: "var(--semantic-color-background-fill-secondary)" }, { background: "transparent" }], 2500)
   }
 
@@ -814,6 +825,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // Further up, what the person reads stays where it is, whatever comes, goes or gets longer over it. Safari before 27 does not do that by itself.
   const NEAR = 80 // this close to the end counts as being there
   const leftOf = (el) => el.scrollHeight - el.scrollTop - el.clientHeight
+  // With `keep-end="later"` its end isn't the end, because what comes after it isn't there yet.
+  const goesOn = (el) => el.getAttribute("keep-end") === "later"
   const toEnd = (el) => {
     el.scrollTop = el.scrollHeight
     el.last = el.scrollTop
@@ -841,13 +854,14 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   function hold(el) {
     // What was just pressed stays under the finger, also at the end.
     const pressed = el.pressed && performance.now() - el.pressed.at < 400 && el.pressed.row.isConnected ? el.pressed : null
+    if (goesOn(el)) el.away = true
     if (!el.away && !pressed) toEnd(el)
     // An iPhone stops a list that still runs when it is moved, so it is left alone meanwhile.
     else if (pressed || performance.now() - (el.moved ?? 0) > 120) {
       const kept = pressed ?? el.rows?.find(({ row }) => row.isConnected)
       const off = kept ? topIn(el, kept.row) - kept.top : 0
       if (Math.abs(off) > 1) el.scrollTop += off
-      el.away = leftOf(el) > NEAR
+      el.away = leftOf(el) > NEAR || goesOn(el)
       el.last = el.scrollTop
     }
     read(el)
@@ -857,7 +871,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   function catchUp() {
     for (const el of root.querySelectorAll("[keep-end]")) {
       if (!el.kept || Math.abs(el.scrollTop - el.last) <= 1) continue
-      el.away = leftOf(el) > NEAR
+      el.away = leftOf(el) > NEAR || goesOn(el)
       el.last = el.scrollTop
       read(el)
     }
@@ -865,7 +879,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // Only scrolling up leaves the end. More below it, which may come before the browser tells of the last scroll, doesn't.
   root.addEventListener("scroll", ({ target: el }) => {
     const was = el.away
-    if (leftOf(el) <= NEAR) el.away = false
+    if (leftOf(el) <= NEAR && !goesOn(el)) el.away = false
     else if (el.scrollTop < el.last) el.away = true
     el.last = el.scrollTop
     if (!el.kept) return
@@ -1254,8 +1268,11 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     view.addEventListener("resize", measure)
   }
 
-  // Takes a change to several pieces of data at once and draws each part that uses one of them, once.
-  function setData(changes) {
+  // Takes a change to several pieces of data at once and draws each part that uses one of them, once. What says the same as before is no change.
+  // An item of a chat is changed where it is, so for that nobody can tell.
+  function setData(all) {
+    const changes = Object.fromEntries(Object.entries(all).filter(([name, value]) => !(name in data) || /(^|\|)item\//.test(name) || !same(data[name], value)))
+    if (!Object.keys(changes).length) return
     catchUp()
     const before = changes.place && JSON.stringify(changes.place) !== JSON.stringify(data.place) ? standing() : null
     Object.assign(data, changes)
@@ -1309,12 +1326,13 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       toEnd(el)
       showEnds()
     },
-    // Puts new code in: a list of { name, version, bytes }. Each must first draw every one of its parts that is on the page now.
+    // Puts new code in: a list of { name, version, code }, where the code can be the error that came of making it. Each must first draw every one of its parts that is on the page now.
     // When one can't, its old code stays.
     async swap(list) {
-      for (const { name, version, bytes } of list) {
+      for (const { name, version, code } of list) {
         try {
-          const ask = await load(bytes)
+          if (code instanceof Error) throw code
+          const ask = load(code)
           const { parts = [], commands = [], roam: knows } = ask({ what: "parts" })
           if (knows > today()) throw new Error(`${name} was built with version ${knows} of Roam's libraries, but this Roam has version ${today()}`)
           for (const part of parts) Object.assign(part, { plugin: name, knows })
@@ -1329,11 +1347,13 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       }
       const before = String(data.slots)
       arrange()
+      const now = data.slots
       for (const name of gathered()) data[name] = gather(name)
       fill(root)
       for (const box of boxes()) if (box.entry.reads?.some((name) => name.startsWith("parts/"))) draw(box)
-      if (String(data.slots) === before) settle()
-      else setData({ slots: data.slots })
+      if (String(now) === before) return settle()
+      delete data.slots // so that it counts as another one
+      setData({ slots: now })
     },
     remove(name) {
       plugins.delete(name)
@@ -1346,6 +1366,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (box) happened(box, what)
       return Boolean(box)
     },
+    // Whether a plugin that was built with a version before this one reads a piece of data.
+    older: (name, version) => [...plugins.values()].some((p) => p.knows < version && p.parts.some((part) => part.reads?.includes(name))),
     has: (part, scope = "") => boxes().some((box) => box.scope === scope && (box.entry.full === part || box.entry.replaces === part)),
     // Scrolls to one item of the chat, as soon as it is drawn.
     reveal(key) {

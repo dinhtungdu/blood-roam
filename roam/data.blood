@@ -31,6 +31,9 @@ pub struct Session {
     /// Whether this person pinned it, and when it was put away. "sessions" has only those that weren't, and "archived" the others.
     pub pinned: bool = false
     pub archived: i64 = 0
+    /// Only of the one on screen: whether more was said before what "items" has, and after it. A long chat is read in parts, and `roam/earlier` and `roam/later` bring the next one.
+    pub earlier: bool = false
+    pub later: bool = false
 }
 
 /// "apps" is a list of these: Home, the chats, and every view that a plugin draws in the slot `view.NAME`, but for the settings.
@@ -75,7 +78,7 @@ pub struct Conversation {
     pub archived: i64 = 0
 }
 
-/// "items" is a list of these: what the chat shows, in order. "item/KEY" is the whole item.
+/// "items" is a list of these: what the chat shows, in order, as far as it was read. "item/KEY" is the whole item.
 @derive(std.Json, Shape)
 pub struct ItemLine {
     pub key: str

@@ -1,0 +1,79 @@
+/// The list of chats, as a person sees it.
+namespace server
+
+/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
+@derive(std.Json)
+struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, at: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }
+
+struct Other { c: host.Conversation, facts: host.Facts, state: str }
+
+/// What a session's files say, whoever asks.
+struct Filed { mark: str, work: host.Work, facts: host.Facts, state: str, others: Vec<Other>, reads: Map<str, i64>, pins: Map<str, bool> }
+
+/// Keeps what the files of each session said, and reads them again only when one of them changed. Their times tell that, so it is never older than the files.
+shareable service Files { fn of(session: str) -> Filed }
+
+layer Files.Kept(data: str): Files needs { std.sys.Fs } {
+    let all: std.sync.Mutex<Map<str, Filed>> = none_filed()
+
+    fn of(session: str) -> Filed {
+        let mark = mark_of_session(data, session)
+        let had: Option<Filed> = all.with { mut m => m.lookup(session) }
+        if had is .Some(f) { if f.mark == mark { return f.clone() } }
+        let f = filed_in(data, session, mark)
+        all.with { mut m => m.insert(session.clone(), f.clone()) }
+        f
+    }
+}
+
+priv fn none_filed() -> std.sync.Mutex<Map<str, Filed>> { std.sync.Mutex.new(Map.new()) }
+
+priv fn filed_in(data: str, session: str, mark: str) -> Filed needs { std.sys.Fs } {
+    let facts = host.facts_in(data, session)
+    let others: Vec<Other> = []
+    for c in host.conversations_in(data, session) {
+        if c.parent.is_empty() { continue }
+        let its = host.facts_in(data, c.id)
+        others.push(Other { c: c.clone(), facts: its.clone(), state: host.state_in(data, c.id, its) })
+    }
+    Filed { mark: mark.clone(), work: host.work_in(data, session) ?? host.Work {}, state: host.state_in(data, session, facts), facts, others, reads: host.reads_in(data, session), pins: host.pins_in(data, session) }
+}
+
+/// A chat that waits for someone else is only at work for this person.
+priv fn for_them(state: str, asked: Vec<str>, conversation: str) -> str { if state == "needs-you" && !asked.contains(conversation) { "working" } else { state.clone() } }
+
+/// What waits for someone, the newest first.
+fn waits_for(data: str, by: roam.Who) -> Vec<roam.Request> needs { world.World, Files, std.sys.Fs } fails { world.No } {
+    let chats: Vec<(world.Thing, str)> = []
+    for x in world.seen_by(by)? {
+        if x.0.archived > 0 { continue }
+        let f = Files.of(x.0.id)
+        if f.facts.needs_you { chats.push((x.0.clone(), host.conversation_id(x.0.id))) }
+        for o in f.others { if o.facts.needs_you { chats.push((x.0.clone(), o.c.id.clone())) } }
+    }
+    world.requests_among(data, by, false, chats)?
+}
+
+/// The chats that someone can see, the newest first, or only those of them that are in `only`.
+fn listed(data: str, by: roam.Who, only: Option<Vec<str>>) -> Vec<Seen> needs { world.World, Files, std.sys.Fs } fails { world.No } {
+    let out: Vec<Seen> = []
+    // Only who may answer is told that a chat needs them.
+    let asked: Vec<str> = []
+    for r in waits_for(data, by)? { asked.push(r.conversation.clone()) }
+    for x in world.seen_by(by)? {
+        let (one, role) = x
+        if only is .Some(ids) { if !ids.contains(one.id) { continue } }
+        let f = Files.of(one.id)
+        let state = for_them(f.state, asked, host.conversation_id(one.id))
+        let others: Vec<roam.Conversation> = []
+        for o in f.others {
+            let c = o.c.clone()
+            let its = for_them(o.state, asked, c.id)
+            // A session works, or needs someone, when any of its conversations does. One that failed is told where it was started.
+            if its == "needs-you" || its == "working" && state != "needs-you" { state = its.clone() }
+            others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: its, name: c.name.clone(), touched: if o.facts.touched > 0 { o.facts.touched } else { c.created }, since: o.facts.since, why: o.facts.why.clone(), model: o.facts.model.clone(), cwd: c.cwd.clone(), on: world.computer_name(c.on), forked: c.forked, archived: c.archived })
+        }
+        out.push(Seen { state, touched: if f.facts.touched > 0 { f.facts.touched } else { one.made }, answered: f.facts.answered, read: f.reads.lookup(by.id) ?? 0, pinned: f.pins.lookup(by.id) ?? false, archived: one.archived, id: one.id.clone(), title: one.name.clone(), cwd: f.work.cwd.clone(), created: one.made, others, at: one.at.clone(), role: role.clone(), on: world.computer_name(f.work.on) })
+    }
+    out
+}

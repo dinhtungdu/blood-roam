@@ -1,4 +1,4 @@
-import { createPage } from "./core.js"
+import { createPage, same } from "./core.js"
 
 // The page's data and actions. It draws nothing: the plugins do, from this data. `roam/data.blood` describes it.
 // Says which conversation it is about, because someone can have a role in only that session: the one that the request names, or the one on screen.
@@ -14,6 +14,9 @@ addEventListener("pagehide", () => {
 })
 
 const safe = location.pathname === "/safe" // shows only the built-in plugins
+// What the server put in the page itself, so that it can draw before it asked for anything. `server/page.blood` has what it is.
+const beginning = JSON.parse(document.getElementById("beginning")?.textContent ?? "null")
+let whole = false // whether `sessions` are all there are, or only the newest
 let sessions = []
 let projects = null // the ones the person sees, so that an address of one is known as such
 let archived = []
@@ -116,9 +119,11 @@ function publicPart(s) {
   // Another conversation than the first can work elsewhere. What is new in a session is what its first one said.
   const own = s.others.find((c) => c.id === s.conversation)
   const work = own?.cwd ? own : s
-  return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read, archived: s.archived }
+  return { id: s.id, title: s.title, cwd: work.cwd, created: s.created, conversation: s.conversation, earlier: s.from > 0, later: s.more, others: s.others, model: s.model, level: s.level, busy: s.busy, at: s.at, role: s.role, on: work.on, state: s.state, touched: s.touched, answered: own ? 0 : s.answered, read: own ? 0 : s.read, archived: s.archived }
 }
-const opened = (known, conversation) => ({ ...known, conversation, upTo: 0, next: 1, items: [], waiting: [], given: 0, back: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false })
+// A part of the log is read at a time: `from` and `first` are the byte and the line that it begins with here, `upTo` the byte it was read to, and `more` says that the log goes on there.
+// `free` are the keys of pieces that the whole of them takes over.
+const opened = (known, conversation) => ({ ...known, conversation, from: 0, first: 0, upTo: -1, more: false, free: [], items: [], waiting: [], given: 0, back: [], calls: new Map(), lines: 0, last: 0, said: new Map(), model: "", level: "", busy: false, around: undefined, before: null, shown: null, reading: false, again: false, fetching: false, goesOn: false })
 // The page's data of a conversation. One beside the one on screen has its id in front of each name.
 const named = (s, data) => (s === current ? data : Object.fromEntries(Object.entries(data).map(([name, value]) => [`${s.conversation}|${name}`, value])))
 
@@ -140,7 +145,7 @@ function readTo(s, seen, changed) {
   s.given = seen
   for (const item of s.waiting.filter((i) => i.queued === "next" && Number(i.id) < seen)) {
     s.waiting.splice(s.waiting.indexOf(item), 1)
-    Object.assign(item, { queued: "", key: String(s.next++) })
+    Object.assign(item, { queued: "", key: item.id })
     s.items.push((changed[`item/${item.key}`] = item))
   }
 }
@@ -155,8 +160,11 @@ function without(s, id) {
 
 // Puts one event of the log into the session's items. `changed` collects the data that must be drawn again.
 function take(s, e, changed) {
+  let nth = 0
   const add = (item) => {
-    const key = String(s.next++)
+    // By the line of its event, so it is the same wherever the reading began.
+    const key = s.free.shift() ?? (nth ? `${s.lines}-${nth}` : String(s.lines))
+    nth++
     s.items.push((changed[`item/${key}`] = { key, id: String(s.lines), at: e.at ?? 0, from: s.last, session: s.id, conversation: s.conversation, ...item }))
     return s.items.at(-1)
   }
@@ -168,7 +176,7 @@ function take(s, e, changed) {
   }
   // The whole reply replaces its pieces, so pieces from a run that was cut off can't stay behind.
   const dropPieces = () => {
-    while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.next = Number(s.items.pop().key)
+    while (s.items.at(-1)?.live && s.items.at(-1).kind !== "tool") s.free.unshift(s.items.pop().key)
   }
   if (e.kind === "user" || e.kind === "queued") {
     const text = e.text ?? ""
@@ -281,6 +289,36 @@ function take(s, e, changed) {
   }
 }
 
+// Takes lines of the log in. Answers what has to be drawn again.
+function takeLines(s, lines) {
+  const changed = {}
+  for (const line of lines) if (line) {
+    const e = JSON.parse(line)
+    if (e.skip) s.lines += e.skip
+    else {
+      take(s, e, changed)
+      s.free = []
+      s.lines++
+      if (e.at) s.last = e.at
+    }
+  }
+  return changed
+}
+
+// A part of a log, and how things stood where it begins.
+async function part(s, which, at) {
+  const res = await fetch(`/api/sessions/${s.conversation}/part/${which}/${at}`).catch(() => null)
+  if (!res?.ok) return null
+  const [first, ...lines] = (await res.text()).split("\n")
+  return { ...JSON.parse(first), lines }
+}
+// Begins to read with a part.
+const begins = (s, { from, line, last, model, level, busy }) => Object.assign(s, { from, first: line, lines: line, given: line, last, model, level, busy })
+const isShown = (s) => s === current || s === beside.get(s.conversation)
+
+// A plugin of before version 5 takes `items` for all there are, so for one the log is read from its start.
+const readsAll = () => page.older("items", 5)
+
 // One read at a time. A change that comes in during a read starts another one after it.
 async function read(s) {
   s.again = true
@@ -288,26 +326,64 @@ async function read(s) {
   s.reading = true
   while (s.again) {
     s.again = false
-    const res = await fetch(`/api/sessions/${s.conversation}/log/${s.upTo}`).catch(() => null)
-    if (!res?.ok) break
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    if (s !== current && s !== beside.get(s.conversation)) break
-    const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
-    s.upTo += end
-    const changed = {}
-    const before = JSON.stringify(view(s))
-    for (const line of new TextDecoder().decode(bytes.subarray(0, end)).split("\n")) if (line) {
-      const e = JSON.parse(line)
-      take(s, e, changed)
-      s.lines++
-      if (e.at) s.last = e.at
+    let changed
+    if (s.upTo < 0 && !readsAll()) {
+      const got = await part(s, s.around ? "around" : "end", s.around ?? 0)
+      if (!got) break
+      if (!isShown(s)) break
+      begins(s, got)
+      s.upTo = got.to
+      s.more = got.more
+      s.again ||= !got.more
+      changed = takeLines(s, got.lines)
+      if (s === current && s.from) s.before = part(s, "before", s.from)
+    } else if (s.more) {
+      if (!s.goesOn) break
+      s.goesOn = false
+      const got = await part(s, "after", s.upTo)
+      if (!got || !isShown(s)) break
+      s.upTo = got.to
+      s.more = got.more
+      s.again ||= !got.more
+      changed = takeLines(s, got.lines)
+    } else {
+      const res = await fetch(`/api/sessions/${s.conversation}/log/${Math.max(s.upTo, 0)}`).catch(() => null)
+      if (!res?.ok) break
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      if (!isShown(s)) break
+      const end = bytes.lastIndexOf(10) + 1 // leaves a half-written line for the next read
+      s.upTo = Math.max(s.upTo, 0) + end
+      changed = takeLines(s, new TextDecoder().decode(bytes.subarray(0, end)).split("\n"))
     }
-    if (JSON.stringify(view(s)) !== before) Object.assign(changed, view(s))
-    page.setData(named(s, changed))
+    page.setData(named(s, { ...changed, ...view(s, changed) }))
     reveal()
   }
   s.reading = false
   giveBack(s)
+}
+
+// Puts what was said before in front of it. The part before that is asked for at once, so that it is there when someone goes on.
+async function readEarlier(s) {
+  if (s.fetching || !s.from) return
+  s.fetching = true
+  const got = await (s.before ?? part(s, "before", s.from))
+  s.before = null
+  s.fetching = false
+  if (!got || !isShown(s) || got.to !== s.from) return
+  const old = begins(opened(s, s.conversation), got)
+  const changed = takeLines(old, got.lines)
+  s.items = [...old.items, ...old.waiting, ...s.items]
+  Object.assign(s, { from: got.from, first: got.line })
+  if (s.from) s.before = part(s, "before", s.from)
+  page.setData(named(s, { ...changed, ...view(s, changed) }))
+}
+
+// Reads the conversation anew: from its end, or around the event `at`.
+function readAgain(s, at) {
+  const again = { ...opened(s, s.conversation), around: at }
+  if (s === current) current = again
+  else beside.set(s.conversation, again)
+  return read(again)
 }
 
 // What a stop gave back goes into the box of who wrote it, on whichever of their browsers is there first. The server lets only one have it.
@@ -329,7 +405,18 @@ const lineOf = ({ key, kind, tool, entry, call, of, by, at, from, ended, live, f
   key, kind, tool, entry, call, of, at, from, ended, live, failed, final, person,
   by: by?.kind, asks: Boolean(ask), pictures: Boolean(images?.length), tick: kind === "reply" && text.trim() === "✓", queued,
 })
-const view = (s) => ({ session: publicPart(s), items: s ? [...s.items, ...s.waiting].map(lineOf) : [] })
+// Those of the items that didn't change are the same as before, and when all are, so is the list.
+const lines = new WeakMap()
+function view(s, changed = {}) {
+  if (!s) return { session: s, items: [] }
+  for (const [name, item] of Object.entries(changed)) if (name.startsWith("item/")) {
+    const now = lineOf(item)
+    if (!same(lines.get(item), now)) lines.set(item, now)
+  }
+  const all = [...s.items, ...s.waiting].map((item) => lines.get(item) ?? lines.set(item, lineOf(item)).get(item))
+  if (all.length !== s.shown?.length || all.some((line, i) => line !== s.shown[i])) s.shown = all
+  return { session: publicPart(s), items: s.shown }
+}
 
 // Reads what `roam/address.blood` writes: PLACE, /t/THING or /m/MESSAGE in it, and after -/ the view with its own part.
 function placeNow() {
@@ -378,6 +465,7 @@ function show() {
     page.forgetPlaces() // the same path can be on another computer
     const before = current?.id
     current = known ? opened(known, conversation) : null
+    if (current && place.message) current.around = Number(place.message)
     // Another chat can have other keys, and so other models.
     if (current?.id !== before && page.names("providers").length) loadProviders()
     // A server side can answer something else for another session.
@@ -387,7 +475,7 @@ function show() {
   page.setData({ place, sessions, archived, apps: apps(place), ...view(current) })
   page.tidy()
   showBeside()
-  // Before the sessions are there, nobody knows what the address means.
+  // Before all sessions are there, nobody knows what the address means.
   if (place.kind && location.hash !== shownHash) {
     wanted = place.message
     shownHash = location.hash
@@ -421,7 +509,12 @@ function reveal() {
   // Several items can be of one event. What was said counts, and not a step on the way to it.
   const all = wanted ? (current?.items.filter((i) => i.id === wanted) ?? []) : []
   const item = all.find((i) => i.kind !== "thinking" && i.kind !== "tool") ?? all[0]
-  if (!item) return
+  if (!item) {
+    // It isn't in what was read of the log.
+    const at = Number(wanted)
+    if (wanted && current?.upTo >= 0 && (at < current.first || (current.more && at >= current.lines))) readAgain(current, at)
+    return
+  }
   wanted = ""
   // One far up, or among the steps of a run, isn't drawn yet.
   page.tell("chat/chat", { name: "reveal", value: item.key })
@@ -549,13 +642,40 @@ async function loadMe() {
   if (news && sessions) show()
 }
 
+const inOrder = (all) => all.sort((a, b) => Number(b.id) - Number(a.id))
+function takeSessions(all) {
+  const old = new Map([...sessions, ...archived].map((s) => [s.id, s]))
+  const news = all.map((s) => (same(old.get(s.id), s) ? old.get(s.id) : s))
+  const kept = (list, now) => (list.length === now.length && list.every((s, i) => s === now[i]) ? list : now)
+  sessions = kept(sessions, news.filter((s) => !s.archived))
+  archived = kept(archived, news.filter((s) => s.archived))
+}
 async function refresh() {
   if (!projects) await loadMe()
   const all = await get("/api/sessions", null)
   if (all) {
-    sessions = all.filter((s) => !s.archived)
-    archived = all.filter((s) => s.archived)
+    whole = true
+    takeSessions(all)
   }
+  show()
+  loadRequests()
+}
+
+// Asks for only those that changed, one question at a time.
+const stale = new Set()
+let freshening = false
+async function freshen(id) {
+  if (!whole) return
+  stale.add(id)
+  if (freshening) return
+  freshening = true
+  while (stale.size) {
+    const ids = [...stale]
+    stale.clear()
+    const got = await get(`/api/sessions?of=${ids.join(",")}`, null)
+    if (got) takeSessions(inOrder([...[...sessions, ...archived].filter((s) => !ids.includes(s.id)), ...got]))
+  }
+  freshening = false
   show()
   loadRequests()
 }
@@ -581,6 +701,7 @@ function tellDone(said, call) {
   if (said) doneTimer = setTimeout(end, DONE_MS)
 }
 
+const shownOf = (conversation) => [current, ...beside.values()].find((one) => one?.conversation === conversation)
 let picked = null // the model for the next chat in one place
 const ACTIONS = {
   done: ({ said, undo }) => tellDone(said, undo),
@@ -595,16 +716,31 @@ const ACTIONS = {
   // When the connection breaks nobody knows whether it arrived, so it is sent again with the same key, which counts once.
   async say({ conversation, text, files, mentions, later }) {
     const key = [...crypto.getRandomValues(new Uint32Array(3))].join("-")
-    page.toEnd("log", conversation === current?.conversation ? "" : conversation)
+    ACTIONS.later({ conversation, end: true })
     for (let wait = 500; ; wait *= 2) {
       const done = await ask(`/api/sessions/${conversation}/say`, { text, key, files: files ?? [], mentions: mentions ?? [], later: later ?? false })
       if (done.ok || !done.lost || wait > 4000) return done
       await new Promise((go) => setTimeout(go, wait))
     }
   },
+  // More of a chat that is only read in part: what was said before it, what comes after it, or with `end` its end.
+  earlier({ conversation }) {
+    const s = shownOf(conversation)
+    if (s) readEarlier(s)
+  },
+  later({ conversation, end }) {
+    const s = shownOf(conversation)
+    if (s?.more && !end) {
+      s.goesOn = true
+      read(s)
+    }
+    const goes = () => page.toEnd("log", conversation === current?.conversation ? "" : conversation)
+    if (end && s?.more) readAgain(s).then(goes)
+    else if (end) goes()
+  },
   // Takes back a message that the agent hasn't read. With `edit` it goes back into the box.
   async take({ conversation, message, edit }, scope) {
-    const s = [current, ...beside.values()].find((one) => one?.conversation === conversation)
+    const s = shownOf(conversation)
     const item = [...(s?.waiting ?? []), ...(s?.items ?? [])].find((one) => one.id === message)
     const done = await ask(`/api/sessions/${conversation}/take`, { message })
     if (done.ok && edit && item) page.tell(COMPOSER, { name: "back", value: draftOf(item) }, scope)
@@ -667,7 +803,7 @@ const ACTIONS = {
 }
 
 // The texts an action can't do without.
-const NEEDS = { part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], save: ["frame"], "sign-in": ["provider"], "signed-in": ["address"] }
+const NEEDS = { earlier: ["conversation"], later: ["conversation"], part: ["part", "name"], people: ["what"], say: ["conversation", "text"], stop: ["conversation"], take: ["conversation", "message"], answer: ["conversation", "call"], choose: ["conversation", "model", "level"], done: ["said"], run: ["command"], go: ["to"], copy: ["text"], save: ["frame"], "sign-in": ["provider"], "signed-in": ["address"] }
 
 // `scope` is the conversation that the part which asks shows, when it isn't the one on screen.
 async function call(to, args, scope, again) {
@@ -693,20 +829,34 @@ async function callOnce(to, args, scope) {
 // ---- Plugins. Each one is swapped by itself, only when its version changed.
 
 let loading = Promise.resolve()
-async function loadPlugins() {
-  const list = await get(safe ? "/api/page/built-in" : "/api/page", null)
+// The built-in ones come in one file at the first visit, and one by one when there are new ones later.
+async function unpack(version) {
+  const res = await fetch(`/pack/${version}`).catch(() => null)
+  if (!res?.ok) return new Map()
+  const all = new Uint8Array(await res.arrayBuffer())
+  let at = all.indexOf(10) + 1
+  return new Map(JSON.parse(new TextDecoder().decode(all.subarray(0, at))).map(([name, size]) => [name, all.subarray(at, (at += size))]))
+}
+async function codeOf({ name, version }) {
+  const code = await fetch(`/code/${name}/${version}`).catch(() => null)
+  return code?.ok ? code.arrayBuffer() : null
+}
+async function loadPlugins(first) {
+  const list = first?.plugins ?? (await get(safe ? "/api/page/built-in" : "/api/page", null))
   if (!list) return
   const gone = [...versions.keys()].filter((name) => !list.some((p) => p.name === name))
   for (const name of gone) {
     versions.delete(name)
     page.remove(name)
   }
+  const pack = first?.pack ? await unpack(first.pack) : new Map()
+  // All of them at the same time, because the browser has more than one thread for it.
   const next = await Promise.all(
     list
       .filter(({ name, version }) => versions.get(name) !== version)
-      .map(async ({ name, version }) => {
-        const code = await fetch(`/code/${name}/${version}`).catch(() => null)
-        return code?.ok ? { name, version, bytes: await code.arrayBuffer() } : null
+      .map(async (one) => {
+        const bytes = (one.packed && pack.get(one.name)) || (await codeOf(one))
+        return bytes && { name: one.name, version: one.version, code: await WebAssembly.compile(bytes).catch((error) => error) }
       }),
   )
   const got = next.filter(Boolean)
@@ -714,6 +864,8 @@ async function loadPlugins() {
   if (got.length || gone.length) {
     await page.swap(got)
     page.setData({ apps: apps(placeNow()) })
+    // One that needs all of a chat came, while only a part of it is read.
+    if (readsAll()) for (const s of [current, ...beside.values()]) if (s?.from || s?.more) readAgain(s)
   }
   for (const { name, version } of got) {
     const loaded = Promise.all(page.names("").filter((one) => one.split(/[@/]/)[0] === name && one.includes("/")).map(load))
@@ -721,7 +873,7 @@ async function loadPlugins() {
     if (/^\d/.test(version)) loaded.then(() => post("/api/drawn", { plugin: name, version, parts: page.drawn(name) })).catch(() => {})
   }
 }
-const pluginsChanged = () => (loading = loading.then(loadPlugins))
+const pluginsChanged = (first) => (loading = loading.then(() => loadPlugins(first)))
 
 onhashchange = show
 if (location.hash.startsWith("#signed-in?")) {
@@ -730,39 +882,46 @@ if (location.hash.startsWith("#signed-in?")) {
   signIn = { step: "back", url: "", problem: "" }
   ACTIONS["signed-in"]({ address }).then((done) => setSignIn({ step: "back", problem: done.ok ? "" : done.value }))
 }
-const changes = new EventSource("/api/changes")
-// Also runs after a lost connection, so nothing written meanwhile is missed.
 let version = ""
-const hidden = new Set()
-changes.onopen = async () => {
+const isVersion = (now) => {
+  version = now
+  today = Number(now.split(" ").at(-1)) || today
+}
+if (beginning) {
+  isVersion(beginning.version)
+  projects = beginning.me.projects
+  me = beginning.me.id
+  whole = beginning.all
+  takeSessions(inOrder(beginning.sessions))
+  page.setData({ me: { ...beginning.me, origin: location.origin } })
+  show()
+  pluginsChanged(beginning)
+}
+const changes = new EventSource("/api/changes")
+// The first thing that comes, also after a lost connection, so nothing written meanwhile is missed.
+changes.addEventListener("hello", ({ data: now }) => {
   // Roam's own code can change too. What parts remember survives the reload.
-  const now = await fetch("/api/version").then((res) => (res.ok ? res.text() : ""), () => "")
-  if (version && now && now !== version) return location.reload()
-  version ||= now
-  today = Number(now.split("\n")[1]) || today
+  if (version && now !== version) return location.reload()
+  isVersion(now)
   refresh()
   pluginsChanged()
   loadMe()
   for (const name of page.names("")) if (name.includes("/") && !name.startsWith("parts/")) load(name)
-}
-changes.onmessage = (event) => {
-  const [id, number] = event.data.split(".")
-  const known = sessions.find((s) => s.id === id)
-  const listed = known && (number === "1" ? known.title !== "New chat" : known.others.some((c) => c.id === event.data))
-  // One that isn't in the list even after asking is in a session this person can't see.
-  if (!listed && !hidden.has(id)) refresh().then(() => sessions.some((s) => s.id === id) || hidden.add(id))
-  if (event.data === current?.conversation) read(current)
-  if (beside.has(event.data)) read(beside.get(event.data))
-  if (number === "1" && page.names(`doing/${id}`).length) load(`doing/${id}`)
+})
+changes.onmessage = ({ data: id }) => {
+  const [session, number] = id.split(".")
+  if (!chatOf(session)) freshen(session)
+  const s = shownOf(id)
+  if (s) read(s)
+  if (number === "1" && page.names(`doing/${session}`).length) load(`doing/${session}`)
 }
 changes.addEventListener("people", () => {
-  hidden.clear()
   refresh()
   loadMe() // also without a part that reads it: the page needs the projects itself
   for (const name of page.names("access/")) load(name)
 })
-changes.addEventListener("sessions", refresh)
-changes.addEventListener("page", pluginsChanged)
+changes.addEventListener("sessions", ({ data: id }) => freshen(id))
+changes.addEventListener("page", () => pluginsChanged())
 changes.addEventListener("data", (event) => {
   if (event.data === "keys" && page.names("providers").length) loadProviders()
   for (const name of page.names("")) if (name.split(/[@/]/)[0] === event.data && name.includes("/") && !finals.has(name)) load(name)

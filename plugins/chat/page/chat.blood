@@ -3,9 +3,9 @@
 /// `rules.blood` says which items show and which stand together, and `words.blood` what a step is called.
 namespace chat.page
 
-/// `open` are the runs and lines the person unfolded, by their first item. `more` is how often they went further back in the conversation `of`.
+/// `open` are the runs and lines the person unfolded, by their first item.
 @derive(std.Json)
-struct Look { pub open: Vec<str> = [], pub more: u64 = 0, pub of: str = "" }
+struct Look { pub open: Vec<str> = [] }
 
 /// What an item remembers: whether it is unfolded, whether all of a long output shows, the picture that is open large, and what went wrong with an answer.
 @derive(std.Json)
@@ -36,14 +36,14 @@ struct Since { pub at: i64 }
 
 fn answer(a: roam.Asked) -> roam.Answer {
     if a.what == "parts" { return roam.Answer { parts: [
-        roam.Part { name: "chat", slot: "chat", reads: ["session", "items", "sessions", "slots", "chat/settings"] },
+        roam.Part { name: "chat", slot: "chat", reads: ["session", "items", "slots", "chat/settings"] },
         roam.Part { name: "user", slot: "chat.user", reads: ["me", "session", "place"] },
         roam.Part { name: "reply", slot: "chat.reply" },
         roam.Part { name: "foot", slot: "chat.reply.foot" },
         roam.Part { name: "thinking", slot: "chat.thinking", reads: ["chat/settings"] },
         roam.Part { name: "tool", slot: "chat.tool" },
         roam.Part { name: "only", slot: "chat.only" },
-        roam.Part { name: "result", slot: "chat.result", reads: ["sessions"] },
+        roam.Part { name: "result", slot: "chat.result", reads: ["session"] },
         roam.Part { name: "ask", slot: "chat.ask", reads: ["session", "me", "requests"] },
         roam.Part { name: "working", slot: "chat.working" },
         roam.Part { name: "clock", slot: "chat.clock", reads: ["now"] },
@@ -81,7 +81,7 @@ fn answer(a: roam.Asked) -> roam.Answer {
         "tool" => tool(item, now)
         // The only step of a run, under the run's own line.
         "only" => if item.kind == "tool" { step(item, now, true) } else { "<div class=\"said${if item.kind == "reply" { " reply\">${roam.markdown(item.text)}" } else { "\">$text" }}</div>" }
-        "result" => result(item, roam.data<Vec<roam.Session>>(a, "sessions") ?? [], now)
+        "result" => result(item, (roam.data<roam.Session>(a, "session") ?? roam.Session { id: "", title: "" }).others, now)
         "ask" => {
             // The inbox shows it without a chat around it, and only to those who may answer.
             let may = !a.given.is_null()
@@ -138,54 +138,49 @@ fn happened(h: roam.Happened, item: roam.Item, move now: Item) -> roam.Answer {
 
 // ---- The conversation
 
-/// This many rows show at first, and as many more each time someone gets to the top. A long chat opens quickly that way.
-const ROWS: u64 = 60
-
-/// The rows of the chat, all of them.
+/// The rows of the chat, as far as it was read.
 fn shown(a: roam.Asked, s: roam.Session) -> Vec<Row> {
     let started: Vec<str> = []
-    for one in roam.data<Vec<roam.Session>>(a, "sessions") ?? [] { if one.id == s.id { for c in one.others { if c.parent == s.conversation { started.push(c.call.clone()) } } } }
-    rows_of(roam.data<Vec<roam.ItemLine>>(a, "items") ?? [], (roam.data<Settings>(a, "chat/settings") ?? Settings {}).detail, s.busy, roam.data<Vec<str>>(a, "slots") ?? [], started)
+    for c in s.others { if c.parent == s.conversation { started.push(c.call.clone()) } }
+    rows_of(roam.data<Vec<roam.ItemLine>>(a, "items") ?? [], (roam.data<Settings>(a, "chat/settings") ?? Settings {}).detail, s.busy, roam.data<Vec<str>>(a, "slots") ?? [], started, !s.earlier)
 }
 
-/// Goes back as far as an item that an address names, and unfolds what it is in.
+/// Unfolds what an item is in that an address names.
 fn reveal(mut look: Look, conversation: str, key: str, all: [Row]) {
-    for n in 0..all.len() { for i in all[n].items {
+    for r in all { for i in r.items {
         if i.key != key { continue }
-        // A few more above it, so that it can stand in the middle.
-        while all.len() - n + 10 > ROWS * (look.more + 1) { look.more += 1 }
-        let name = "$conversation ${all[n].key}"
-        if (all[n].kind == "run" || all[n].kind == "updates") && !look.open.contains(name) { look.open.push(name) }
+        let name = "$conversation ${r.key}"
+        if (r.kind == "run" || r.kind == "updates") && !look.open.contains(name) { look.open.push(name) }
         return
     } }
 }
+
+@derive(std.Json)
+struct GoOn { pub conversation: str, pub end: bool = false }
 
 fn chat(a: roam.Asked) -> roam.Answer {
     let s = roam.data<roam.Session>(a, "session") ?? return roam.Answer {}
     // The state is one for all conversations, so what is unfolded has the conversation in its name.
     let look = roam.from<Look>(a.state) ?? Look {}
-    if look.of != s.conversation {
-        look.more = 0
-        look.of = s.conversation.clone()
-    }
     if a.what == "happened" {
-        if a.happened.name == "earlier" { look.more += 1 }
-        if a.happened.name == "reveal" { reveal(mut look, s.conversation, a.happened.value, shown(a, s)) }
-        if a.happened.name == "open" {
-            let key = "${s.conversation} ${a.happened.value}"
-            if look.open.contains(key) { look.open.retain { o => o != key } } else { look.open.push(key) }
+        match a.happened.name {
+            "earlier" | "later" | "end" => return roam.Answer { calls: [roam.Call { to: if a.happened.name == "earlier" { "roam/earlier" } else { "roam/later" }, args: roam.json(GoOn { conversation: s.conversation.clone(), end: a.happened.name == "end" }) }] }
+            "reveal" => reveal(mut look, s.conversation, a.happened.value, shown(a, s))
+            "open" => {
+                let key = "${s.conversation} ${a.happened.value}"
+                if look.open.contains(key) { look.open.retain { o => o != key } } else { look.open.push(key) }
+            }
+            _ => ()
         }
         return roam.state(look)
     }
     let all = shown(a, s)
-    let most = ROWS * (look.more + 1)
-    // In steps, so that not each new row takes one away at the top.
-    let from = if all.len() > most { (all.len() - most) / 30 * 30 } else { 0 }
-    let log = if from == 0 { "" } else { "<div class=\"row-earlier\" key=\"earlier${look.more}\" on-seen=\"earlier\"></div>" }
-    for r in all.slice(from, all.len()) { log.push(row(r, look.open.contains("${s.conversation} ${r.key}"))) }
+    let log = if s.earlier && !all.is_empty() { "<div class=\"row-more\" key=\"earlier${all[0].key}\" on-seen=\"earlier\"></div>" } else { "" }
+    for r in all { log.push(row(r, look.open.contains("${s.conversation} ${r.key}"))) }
+    if s.later && !all.is_empty() { log.push("<div class=\"row-more\" key=\"later${all[all.len() - 1].key}\" on-seen=\"later\"></div>") }
     roam.Answer { html: """
-<div class="pane chat"><div class="fades" key="${roam.safe(s.conversation)}"><div class="log" id="log" keep-end><div class="turns" aria-live="polite">$log</div></div></div>
-<div class="chat-foot" high-as="--chat-foot">${roam.slot("chat.above", s.conversation, "null")}<button class="to-end${if s.answered > s.read { " unseen" } else { "" }}" end-of="log" aria-label="To the end of the chat">${roam.icon(roam.icons.ARROW_DOWNWARD)}</button>${roam.slot("composer", s.conversation, "null")}</div></div>
+<div class="pane chat"><div class="fades" key="${roam.safe(s.conversation)}"><div class="log" id="log" keep-end${if s.later { "=\"later\"" } else { "" }}><div class="turns" aria-live="polite">$log</div></div></div>
+<div class="chat-foot" high-as="--chat-foot">${roam.slot("chat.above", s.conversation, "null")}<button class="to-end${if s.answered > s.read { " unseen" } else { "" }}${if s.later { " far" } else { "" }}" ${if s.later { "on-click=\"end\"" } else { "end-of=\"log\"" }} aria-label="To the end of the chat">${roam.icon(roam.icons.ARROW_DOWNWARD)}</button>${roam.slot("composer", s.conversation, "null")}</div></div>
 """.trim() }
 }
 
@@ -421,12 +416,12 @@ fn fields(input: std.json.Value) -> str {
 }
 
 /// What of a call is for everybody to see: the pictures it made, and the conversations it started, in that order.
-fn result(item: roam.Item, sessions: [roam.Session], now: Item) -> str {
+fn result(item: roam.Item, others: [roam.Conversation], now: Item) -> str {
     let out = pictures(item, now)
-    for s in sessions { if s.id == item.session { for c in s.others { if c.parent == item.conversation && c.call == item.call {
+    for c in others { if c.parent == item.conversation && c.call == item.call {
         let state = match c.state { "working" => "working", "needs-you" => "needs you", "failed" => "failed", _ => "" }
         out.push("<a class=\"item helper\" href=\"${if c.name.is_empty() { roam.link(roam.Place { at: c.id.clone() }) } else { way_to(c.id, true) }}\">${roam.creature(c.id, roam.mood_of(c.state), 16)}<span class=\"words\">${roam.safe(c.title)}</span><span class=\"time\">$state</span>${roam.icon(roam.icons.CHEVRON_RIGHT)}</a>")
-    } } } }
+    } }
     out
 }
 

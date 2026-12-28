@@ -88,6 +88,10 @@ pub struct Choice { pub model: str = "", pub level: str = "", pub at: str = "" }
 @derive(std.Json, roam.Shape)
 struct ToStop { pub conversation: str }
 
+/// Reads on in a chat of which only a part is read, or with `end` goes to its end.
+@derive(std.Json, roam.Shape)
+struct ToGoOn { pub conversation: str, pub end: bool = false }
+
 /// A person's answer to the question that a tool call asks.
 @derive(std.Json, roam.Shape)
 struct ToAnswer { pub conversation: str, pub call: str, pub value: std.json.Value }
@@ -194,6 +198,8 @@ pub fn core() -> roam.About {
         asks("page/problem", none.clone(), text.clone())
         asks("page/now", none.clone(), roam.shape<roam.Now>())
         asks("page/roam/say", roam.shape<ToSay>(), none.clone())
+        asks("page/roam/earlier", roam.shape<ToStop>(), none.clone())
+        asks("page/roam/later", roam.shape<ToGoOn>(), none.clone())
         asks("page/roam/take", roam.shape<ToTake>(), none.clone())
         asks("page/roam/stop", roam.shape<ToStop>(), none.clone())
         asks("page/roam/answer", roam.shape<ToAnswer>(), none.clone())
