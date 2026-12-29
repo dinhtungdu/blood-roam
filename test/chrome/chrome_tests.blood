@@ -54,6 +54,13 @@ test "on a phone a chat draws its answer while it is written, and its box stands
         chat.write("{\"kind\":\"assistant\",\"seen\":99,\"blocks\":[{\"kind\":\"text\",\"text\":\"One two three.\"}]}")
         chat.write("{\"kind\":\"done\"}")
         assert c.until("[...document.querySelectorAll('.final p')].at(-1)?.textContent === 'One two three.'")
+        // The last words end above what lies over them, also in a chat that is opened again.
+        let clear = "document.querySelector('.home') === null && parseFloat(getComputedStyle(document.querySelector('.turns')).paddingBottom) === document.querySelector('.chat-foot').offsetHeight + 8"
+        assert c.until(clear)
+        c.go("")
+        assert c.shows(".home")
+        c.go(chat.id)
+        assert c.shows(".turns .final") && c.until(clear)
         // One that lies over it, as on an iPhone. The bar at the foot makes way.
         assert c.press(".write")
         let _ = c.run("(Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => 500 }), visualViewport.dispatchEvent(new Event('resize')))")

@@ -208,7 +208,6 @@ dialog.pop .error:empty { display: none }
   .bar .person { width: 44px; padding: 0 }
   .bar .person:is(:hover, :active) { background: none }
   .waits { justify-content: center; width: 44px; height: 44px; padding: 0 }
-  .bar:has(~ roam-slot .done), .frame:has(~ roam-slot .done) > .bar .bar-title > * { visibility: hidden }
   /* The way to the list is a small list: a dot and a name, thrice, in the creatures' own pixels and on their tile. */
   .bar .to-list { --dot: linear-gradient(currentColor 0 0); flex: none; width: 48px; padding: 0; background: none; color: var(--semantic-color-icon-secondary) }
   .bar .to-list:is(:active, :focus-visible) { color: var(--studio-blue); background: none }
@@ -270,7 +269,7 @@ dialog.pop .error:empty { display: none }
   .dock .pi-mark { width: 22px; height: 22px }
   .dock :active > .icon { scale: 0.9 }
   /* Home goes on under its edge, and fades into it. */
-  .frame:has(> main .home) > .dock::before, .frame:has(> main .home) .dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 28px; background: linear-gradient(to top, var(--studio-ground), transparent); pointer-events: none }
+  .frame.at-home .dock::before { content: ''; position: absolute; inset: auto 0 100%; height: 28px; background: linear-gradient(to top, var(--studio-ground), transparent); pointer-events: none }
   /* While a phone's keyboard is up, only what is written shows. The page measures it. */
   :root:is([data-keyboard=over], [data-keyboard=beside]) .dock { display: none }
 }

@@ -179,8 +179,8 @@ fn chat(a: roam.Asked) -> roam.Answer {
     for r in all { log.push(row(r, look.open.contains("${s.conversation} ${r.key}"))) }
     if s.later && !all.is_empty() { log.push("<div class=\"row-more\" key=\"later${all[all.len() - 1].key}\" on-seen=\"later\"></div>") }
     roam.Answer { html: """
-<div class="pane chat"><div class="fades" key="${roam.safe(s.conversation)}"><div class="log" id="log" keep-end${if s.later { "=\"later\"" } else { "" }}><div class="turns" aria-live="polite">$log</div></div></div>
-<div class="chat-foot" high-as="--chat-foot">${roam.slot("chat.above", s.conversation, "null")}<button class="to-end${if s.answered > s.read { " unseen" } else { "" }}${if s.later { " far" } else { "" }}" ${if s.later { "on-click=\"end\"" } else { "end-of=\"log\"" }} aria-label="To the end of the chat">${roam.icon(roam.icons.ARROW_DOWNWARD)}</button>${roam.slot("composer", s.conversation, "null")}</div></div>
+<div class="pane chat"><div class="fades" key="${roam.safe(s.conversation)}"><div class="log" id="log" keep-end${if s.later { "=\"later\"" } else { "" }}><div class="turns" id="turns" aria-live="polite">$log</div></div></div>
+<div class="chat-foot" high-as="--chat-foot" high-for="turns">${roam.slot("chat.above", s.conversation, "null")}<button class="to-end${if s.answered > s.read { " unseen" } else { "" }}${if s.later { " far" } else { "" }}" ${if s.later { "on-click=\"end\"" } else { "end-of=\"log\"" }} aria-label="To the end of the chat">${roam.icon(roam.icons.ARROW_DOWNWARD)}</button>${roam.slot("composer", s.conversation, "null")}</div></div>
 """.trim() }
 }
 

@@ -2,9 +2,11 @@
 namespace chat.page
 
 const STYLE: str = """
-/* ---- Where things lie. What stands at the chat's foot lies over it, and the chat's last words end above that: the page measures it as --chat-foot. */
+/* ---- Where things lie. What stands at the chat's foot lies over it, and the chat's last words end above that: the page measures it as --chat-foot.
+   Only .turns has it, because all that inherits a height is styled anew when it changes, and that is every line of the chat. */
+@property --chat-foot { syntax: "<length>"; inherits: false; initial-value: 0px }
 .log { flex: 1; min-height: 0; overflow: auto; overflow-x: clip; overscroll-behavior: contain }
-.turns { padding: 16px max(12px, calc(50% - 384px)) calc(var(--chat-foot, 0px) + 8px) }
+.turns { padding: 16px max(12px, calc(50% - 384px)) calc(var(--chat-foot) + 8px) }
 .chat > .fades::after { content: none }
 .chat-foot { position: absolute; z-index: 2; inset: auto 0 0; display: flex; flex-direction: column; pointer-events: none }
 .chat-foot > * > * > * { pointer-events: auto }

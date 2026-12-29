@@ -6,9 +6,7 @@
 
 Since 2026-12-28 the work is on Linux, in an Amp Orb. The build and all of `blood test` pass there, on Debian 13 with Chromium.
 
-Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam.view` is there. The other one, to send only what changed, was measured and not built: `LESSONS.md` says why, under "The page in a browser". There is less work after each draw now. What is left there:
-
-- [ ] **Opening a chat.** Working out the styles takes some 110 of 470 ms on a processor four times slower. Look which rules in the plugins' `<style>` cost the most
+Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam.view` is there. The other one, to send only what changed, was measured and not built: `LESSONS.md` says why, under "The page in a browser". There is less work after each draw now, and a chat that opens is styled once and not three times. The rest needs a real phone to say what is still slow.
 
 Good to know:
 

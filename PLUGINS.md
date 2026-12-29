@@ -160,7 +160,7 @@ Scripts and `onclick` don't run on the page. Use these attributes instead:
 | `on-seen` | it came in sight, or nearly, told once. For the rest of a long list. Give the next one another `key` |
 | `focuses` | on a button: puts the cursor at the end of the field with this id, after what the press changed was drawn |
 | `end-of` | on a button: goes to the end of the element with `keep-end` that has this id, and has `data-now-shown` while there is more below |
-| `high-as` | the element's height as a CSS variable, such as `--chat-foot`, for what must keep clear of it |
+| `high-as` | the element's height as a CSS variable, such as `--chat-foot`, for what must keep clear of it. With `high-for`, the `id` of an element, only that one has it, which is much quicker where a lot stands. Say then `@property --NAME { syntax: "<length>"; inherits: false; initial-value: 0px }` in your style |
 | `at-rest` | takes the cursor away from what is in it |
 | `on-size` | how many letters fit in the element, as `80x24`. Told when it comes on the page and when that changes |
 | `keep-focus` | on a button: pressing it leaves the focus, and a phone's keyboard, where it is |

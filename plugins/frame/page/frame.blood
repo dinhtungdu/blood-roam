@@ -90,6 +90,9 @@ fn has_list(place: roam.Place) -> bool { place.kind == "session" || place.kind =
 /// Where a chat begins in no project. A project's own page is the same one with the project in it.
 fn is_new(place: roam.Place) -> bool { place.kind == "view" && place.view == "new" }
 
+/// Whether Home is what `frame` shows.
+fn at_home(place: roam.Place) -> bool { place.kind == "roam" && place.thing.is_empty() || !["session", "project", "roam", "view"].to_vec().contains(place.kind) }
+
 fn frame(place: roam.Place, open: bool) -> str {
     let main = match place.kind {
         "session" => if place.view.is_empty() && place.thing.is_empty() { roam.slot("chat", "", "null") } else { "<div class=\"split\"><div class=\"half\"><header class=\"wide-only\"><div class=\"tabs\"><a href=\"${roam.link(roam.Place { at: place.at.clone() })}\" aria-current=\"page\">Chat</a></div></header>${roam.slot("chat", "", "null")}</div><div class=\"half side\">${roam.slot("side", "", "null")}</div></div>" }
@@ -101,7 +104,7 @@ fn frame(place: roam.Place, open: bool) -> str {
         _ => roam.slot("home", "", "null")
     }
     let list = if !has_list(place) { "" } else { "<div class=\"sidebar\"${if open { " on-back=\"close\"" } else { "" }}>${roam.slot("sidebar", "", "null")}</div>${if open { "<div class=\"scrim\" on-click=\"close\"></div>" } else { "" }}" }
-    "<style>$VALUES$STYLE$AROUND</style><div class=\"frame${if has_list(place) { " listed" } else { "" }}\">$list<div class=\"bar\"><div class=\"bar-title\">${roam.slot("bar.title", "", "null")}</div><div class=\"bar-end\">${roam.slot("bar.end", "", "null")}</div></div><main>$main</main>${roam.slot("dock", "", "null")}</div>${roam.slot("over", "", "null")}"
+    "<style>$VALUES$STYLE$AROUND</style><div class=\"frame${if has_list(place) { " listed" } else { "" }}${if at_home(place) { " at-home" } else { "" }}\">$list<div class=\"bar\"><div class=\"bar-title\">${roam.slot("bar.title", "", "null")}</div><div class=\"bar-end\">${roam.slot("bar.end", "", "null")}</div></div><main>$main</main>${roam.slot("dock", "", "null")}</div>${roam.slot("over", "", "null")}"
 }
 
 /// What is shown, at the bar's start: the chat's name with what can be done with it. An app's page has its own name on a desk, and on a phone it is here.
@@ -232,7 +235,8 @@ fn problem(text: str) -> str {
 /// What a press just did, for a moment, with the way back.
 fn done(d: roam.Done) -> str {
     if d.said.is_empty() { return "" }
-    "<div class=\"done-place\"><output class=\"done\"><span>${roam.safe(d.said)}</span>${if d.undo { "<button on-click=\"undo\">${roam.icon(roam.icons.UNDO)}Undo</button>" } else { "" }}</output></div>"
+    // On a phone it stands in the place of the title. A rule about a frame that has it somewhere would make the browser look through the whole page whenever anything comes or goes.
+    "<style>@media (width < 48rem) { .bar .bar-title > * { visibility: hidden } }</style><div class=\"done-place\"><output class=\"done\"><span>${roam.safe(d.said)}</span>${if d.undo { "<button on-click=\"undo\">${roam.icon(roam.icons.UNDO)}Undo</button>" } else { "" }}</output></div>"
 }
 
 /// Pi's mark, a pixel \u{3c0} in its three colors.

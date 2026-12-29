@@ -128,7 +128,7 @@ function morph(old, next) {
     }
     if (o.nodeName !== "ROAM-SLOT") morph(o, n)
     // Whether a box or dialog is open is the person's choice once it is there.
-    const kept = (name) => (name === "open" && (o.nodeName === "DETAILS" || o.nodeName === "DIALOG")) || (name === "style" && o.hasAttribute("at-press"))
+    const kept = (name) => (name === "open" && (o.nodeName === "DETAILS" || o.nodeName === "DIALOG")) || (name === "style" && (o.hasAttribute("at-press") || o.raised))
     for (const { name } of [...o.attributes]) {
       // `data-now-` is what the core itself says of an element.
       if (n.hasAttribute(name) || kept(name) || name.startsWith("data-now-")) continue
@@ -795,8 +795,12 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       if (Date.now() - Number(el.dataset.at) < FRESH && !phone.matches && !writing && document.visibilityState === "visible") setTimeout(() => el.isConnected && happened(el.closest("roam-part"), { name: el.getAttribute("on-fresh") }))
     }
     for (const el of those("[high-as]")) {
+      tellHeight(el) // what it is told to can be another element by now
       if (el.measured) continue
-      el.measured = new ResizeObserver(() => (el.closest("[of]")?.firstElementChild ?? document.documentElement).style.setProperty(el.getAttribute("high-as"), `${el.offsetHeight}px`))
+      el.measured = new ResizeObserver(() => {
+        el.high = `${el.offsetHeight}px`
+        tellHeight(el)
+      })
       el.measured.observe(el)
     }
     showEnds()
@@ -820,6 +824,15 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       el.sized = ""
       sizes.observe(el)
     }
+  }
+  // Whatever inherits the height is styled anew when it changes. So `high-for` names the one element that needs it, and without that it is the whole page, or the whole chat of an `of`.
+  function tellHeight(el) {
+    if (!el.high) return
+    const [name, only] = [el.getAttribute("high-as"), el.getAttribute("high-for")]
+    const to = only ? byId(only, el.closest("[of]")) : (el.closest("[of]")?.firstElementChild ?? document.documentElement)
+    if (!to || to.style.getPropertyValue(name) === el.high) return
+    to.raised = true
+    to.style.setProperty(name, el.high)
   }
   // How many letters fit in an element, as "COLUMNSxROWS". It is told once it is on the page and whenever that changes.
   const sizes = new ResizeObserver((all) => {
