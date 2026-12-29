@@ -33,7 +33,8 @@ It needs Blood 0.0.25, on a Mac with Apple Silicon or on Linux. `workspace.blood
 
     export PATH=$HOME/.blood/bin:$PATH BLOOD_CALLS=off SOURCE_DATE_EPOCH=1; unset ROAM_DATA
     blood pkg fetch                          # once in a new clone or worktree
-    blood test -k "WORDS"                    # while you work: the tests with these words in their name, in seconds
+    blood test PATH/FILE.blood --skip-tag real    # while you work: only the tests that a file you changed is in. A plugin takes under 10 seconds
+    blood test -k "WORDS"                    # or: the tests with these words in their name, in seconds
     blood run tools.check.main -- quick      # everything that needs no build
     blood run tools.check.main               # before a push: check, build and all tests, some minutes
     blood run tools.build.main -- --dev --tests   # only the build, into bin/. The first time takes many minutes

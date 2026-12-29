@@ -4,7 +4,7 @@ namespace server
 /// What the page would ask for first. It is in the page itself, so that it can draw as soon as its code is there. `version` says which Roam this is, `pack` the version of the file that
 /// has all built-in page code, `me` is as from `/api/people/me`, and `sessions` are the newest chats. When there are more, `all` is false and the page asks for the rest.
 @derive(std.Json)
-struct Beginning { version: str, pack: str, plugins: Vec<plugin.PagePlugin>, me: std.json.Value, sessions: Vec<Seen>, all: bool }
+struct Beginning { version: str, pack: str, plugins: Vec<plugin.PagePlugin>, me: std.json.Value, sessions: Vec<told.Seen>, all: bool }
 
 const FIRST_CHATS: u64 = 60
 

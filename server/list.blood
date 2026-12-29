@@ -1,10 +1,6 @@
 /// The list of chats, as a person sees it.
 namespace server
 
-/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
-@derive(std.Json)
-struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, at: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }
-
 struct Other { c: host.Conversation, facts: host.Facts, state: str }
 
 /// What a session's files say, whoever asks.
@@ -55,8 +51,8 @@ fn waits_for(data: str, by: roam.Who) -> Vec<roam.Request> needs { world.World, 
 }
 
 /// The chats that someone can see, the newest first, or only those of them that are in `only`.
-fn listed(data: str, by: roam.Who, only: Option<Vec<str>>) -> Vec<Seen> needs { world.World, Files, std.sys.Fs } fails { world.No } {
-    let out: Vec<Seen> = []
+fn listed(data: str, by: roam.Who, only: Option<Vec<str>>) -> Vec<told.Seen> needs { world.World, Files, std.sys.Fs } fails { world.No } {
+    let out: Vec<told.Seen> = []
     // Only who may answer is told that a chat needs them.
     let asked: Vec<str> = []
     for r in waits_for(data, by)? { asked.push(r.conversation.clone()) }
@@ -73,7 +69,7 @@ fn listed(data: str, by: roam.Who, only: Option<Vec<str>>) -> Vec<Seen> needs { 
             if its == "needs-you" || its == "working" && state != "needs-you" { state = its.clone() }
             others.push(roam.Conversation { id: c.id.clone(), title: c.title.clone(), created: c.created, parent: c.parent.clone(), call: c.call.clone(), state: its, name: c.name.clone(), touched: if o.facts.touched > 0 { o.facts.touched } else { c.created }, since: o.facts.since, why: o.facts.why.clone(), model: o.facts.model.clone(), cwd: c.cwd.clone(), on: world.computer_name(c.on), forked: c.forked, archived: c.archived })
         }
-        out.push(Seen { state, touched: if f.facts.touched > 0 { f.facts.touched } else { one.made }, answered: f.facts.answered, read: f.reads.lookup(by.id) ?? 0, pinned: f.pins.lookup(by.id) ?? false, archived: one.archived, id: one.id.clone(), title: one.name.clone(), cwd: f.work.cwd.clone(), created: one.made, others, at: one.at.clone(), role: role.clone(), on: world.computer_name(f.work.on) })
+        out.push(told.Seen { state, touched: if f.facts.touched > 0 { f.facts.touched } else { one.made }, answered: f.facts.answered, read: f.reads.lookup(by.id) ?? 0, pinned: f.pins.lookup(by.id) ?? false, archived: one.archived, id: one.id.clone(), title: one.name.clone(), cwd: f.work.cwd.clone(), created: one.made, others, at: one.at.clone(), role: role.clone(), on: world.computer_name(f.work.on) })
     }
     out
 }

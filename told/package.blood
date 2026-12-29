@@ -1,0 +1,7 @@
+/// What the server tells the page of chats: how one looks in the list, and a part of its log. It is a package of its own because the tests of the page use it too.
+/// So they run again only when this changes, and not with every change of the server.
+Package {
+    name: "told"
+    deps: [Dep { name: "roam", caps: [] }]
+    caps: []
+}

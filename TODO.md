@@ -12,7 +12,7 @@ Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam
 
 Good to know:
 
-- A whole run is `blood run tools.check.main`, some 2 to 3 minutes on 4 cores. What is left to win there is mostly Blood itself: `inside` links one large program for the page, and checks all of the source first
+- A whole run is `blood run tools.check.main`, 1.5 to 3 minutes on 4 cores, and longer when the disk of a rented computer is slowed down. What is left there is mostly Blood itself, which checks all of the source first
 - Versions 1 to 5 of what plugins get are frozen. Version 6 is open until the owner's own Roam runs it. That one is off, on his Mac, and has version 5
 - With Blood 0.0.25 the server sides in a `--dev` build are twice as large as before, 199 MB for all. Nobody looked why
 
@@ -29,7 +29,6 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The test "a command that is ended here ends there, with all it started" failed once in a whole run on a busy Mac, and passed 6 of 6 alone. If it comes back, look whether a command can outlive its end on another computer
-- [ ] The test "a role reaches the plugins too, in its place and nowhere else" failed once in five whole runs on Linux, where a participant is refused at first, and passed 6 of 6 alone
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"

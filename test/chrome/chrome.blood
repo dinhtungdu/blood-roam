@@ -151,7 +151,9 @@ pub fn Browser.peek(mut b: Browser, code: str) -> str needs { std.sys.Net } {
 pub fn Browser.until(mut b: Browser, code: str) -> bool needs { Driving } {
     let end = kit.now_ms() + 20_000
     while kit.now_ms() < end {
-        if b.run("Boolean($code)") == "true" { return true }
+        // While the page goes to another address it answers nothing, and then it is asked again.
+        let got = b.asks(b.tab.clone(), "Runtime.evaluate", "{\"returnByValue\":true,\"expression\":${kit.quoted("Boolean($code)")}}")
+        if kit.pick(got, "result.result.value") == "true" { return true }
         std.sys.Clock.sleep(std.time.millis(20))
     }
     std.sys.Clock.sleep(std.time.millis(1))

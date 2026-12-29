@@ -127,6 +127,8 @@ pub fn why_not(root: str, home: str, name: str) -> str needs { std.sys.Fs } {
 /// Asks a plugin's server side for something, in the name of a person or an agent, once Roam lets them.
 pub fn ask(root: str, home: str, name: str, move c: host.Call, seconds: u64) -> host.Reply needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.os.Libc } fails { host.Refused } {
     c.version = roam.member(name).version
+    let why = why_not(root, home, roam.member(name).plugin)
+    if !why.is_empty() { fail host.Refused { message: why } }
     let no = host.refusal("$root/run", roam.member(name).plugin, c)?
     if !no.code.is_empty() { return host.Reply { ok: false, text: no.message.clone(), code: no.code.clone() } }
     pass(root, home, name, move c, seconds)?

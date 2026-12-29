@@ -2,7 +2,7 @@
 namespace real
 
 @tag("real", "long")
-@timeout(secs: 240)
+@timeout(secs: 400)
 test "an agent changes the server, puts it live and goes on, and the way back is there" {
     provide { kit.Real } {
         let r = kit.launched()?
@@ -19,7 +19,7 @@ test "an agent changes the server, puts it live and goes on, and the way back is
         // Its agent waits for the build, and its answer comes from the new server.
         let c = r.new_chat()
         assert r.program().say(c.id, kit.run("control__apply_core", "null")).status == 204
-        assert kit.within(180, { => !c.results().is_empty() })
+        assert kit.within(320, { => !c.results().is_empty() })
         assert c.result().contains("the new Roam is live") && c.is_done() && r.get("/api/sessions").text == "changed by itself"
         // Whoever looks at Roam sees that this is not the shipped one.
         assert kit.soon { => r.ask("roam", "control/core", "null").pick("own") == "true" } && r.ask("roam", "control/list", "null").pick("last.text").contains("the new Roam is live")

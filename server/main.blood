@@ -215,7 +215,7 @@ fn split_ids(text: str) -> Vec<str> {
 
 /// A part of a log, as `log.blood` cuts it.
 priv fn log_part(path: str, which: str, at: u64) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError } {
-    http.Response.bytes(200, std.bytes.Bytes.into_vec(part_of(std.sys.Fs.read(path)?, which, at))).with_content_type("application/x-ndjson")
+    http.Response.bytes(200, std.bytes.Bytes.into_vec(told.part_of(std.sys.Fs.read(path)?, which, at))).with_content_type("application/x-ndjson")
 }
 
 /// Where the page asks from: the session in the header X-Roam-At, or all of Roam. Someone who is let into one session can
@@ -525,6 +525,12 @@ layer Slow(setup: Setup, env: std.sys.EnvMap): http.WorkerHandler needs { world.
                 let name = req.param(0) ?? ""
                 c.version = roam.member(name).version
                 let to = roam.member(name).plugin
+                let up = try {
+                    let why = plugin.why_not(data, setup.home, to)
+                    if !why.is_empty() { fail host.Refused { message: why } }
+                    host.has_said("$data/run", to)?
+                }
+                if up is .Err(host.Refused { message }) { return .Reply(http.Response.text(503, message.clone())) }
                 let about = host.about_of("$data/run", to)
                 (world.look({ t => try t.let_through(to, about, c) })?)?
                 // Before it is asked, so that no change after the answer is missed.

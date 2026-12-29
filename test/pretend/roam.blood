@@ -11,7 +11,7 @@ pub struct Roam {
     /// The plugins with a page side, each with the version of its code.
     pub plugins: Vec<(str, str)> = []
     pub me: roam.Me = roam.Me { id: "1", name: "Owner", owner: true, role: "admin" }
-    pub sessions: Vec<server.Seen> = []
+    pub sessions: Vec<told.Seen> = []
     /// By the conversation, as "5.1".
     pub logs: std.Map<str, str> = std.Map.new()
     /// What is asked by its path or by "PLUGIN/METHOD", also with its input behind a space, and the answer as JSON.
@@ -27,7 +27,7 @@ pub struct Roam {
 struct Listed { name: str, version: str, own: bool = false, packed: bool = false }
 
 @derive(std.Json)
-struct Beginning { version: str, pack: str = "", plugins: Vec<Listed>, me: roam.Me, sessions: Vec<server.Seen>, all: bool = true }
+struct Beginning { version: str, pack: str = "", plugins: Vec<Listed>, me: roam.Me, sessions: Vec<told.Seen>, all: bool = true }
 
 const EVERY: [str; 28] = ["canvas", "changes", "chat", "chats", "commands", "composer", "computers", "context", "control", "debug", "documents", "files", "frame", "home", "inbox", "keys", "mcp", "mentions", "models", "people", "preferences", "prompt", "search", "sidebar", "subagents", "terminals", "things", "widgets"]
 
@@ -50,7 +50,7 @@ pub fn Roam.on_phone(mut r: Roam) {
 /// A chat with an empty log. Its first conversation is "ID.1".
 pub fn Roam.chat(mut r: Roam, id: str, title: str) {
     let at = r.opening.now - 1000
-    r.sessions.push(server.Seen { id: id.clone(), title: title.clone(), cwd: "/work", created: at, others: [], at: "roam", role: "admin", on: "", state: "", touched: at, answered: 0, read: 0, pinned: false, archived: 0 })
+    r.sessions.push(told.Seen { id: id.clone(), title: title.clone(), cwd: "/work", created: at, others: [], at: "roam", role: "admin", on: "", state: "", touched: at, answered: 0, read: 0, pinned: false, archived: 0 })
     r.logs.insert("$id.1", "{\"kind\":\"start\",\"version\":1}\n")
 }
 
@@ -135,12 +135,12 @@ pub fn Roam.answer(mut r: Roam, q: Request) -> Reply {
     if q.path == "/api/people/me" { return Reply { body: std.json.encode(r.me) } }
     if q.path == "/api/sessions" && q.method == "GET" { return Reply { body: std.json.encode(r.sessions) } }
     if q.path.starts_with("/api/sessions?of=") {
-        let only: Vec<server.Seen> = []
+        let only: Vec<told.Seen> = []
         let ids = q.path[17..q.path.len()].clone().split(",")
         for s in r.sessions { if ids.contains(s.id) { only.push(s.clone()) } }
         return Reply { body: std.json.encode(only) }
     }
-    if parts.len() == 7 && parts[4] == "part" { return Reply { body: std.text.from_utf8_lossy(server.part_of(std.bytes.of_str(r.logs.lookup(parts[3]) ?? ""), parts[5], std.num.parse_u64(parts[6]) ?? 0).view_of()) } }
+    if parts.len() == 7 && parts[4] == "part" { return Reply { body: std.text.from_utf8_lossy(told.part_of(std.bytes.of_str(r.logs.lookup(parts[3]) ?? ""), parts[5], std.num.parse_u64(parts[6]) ?? 0).view_of()) } }
     if parts.len() == 6 && parts[4] == "log" {
         let log = r.logs.lookup(parts[3]) ?? ""
         return Reply { body: log[std.num.min(std.num.parse_u64(parts[5]) ?? 0, log.len())..log.len()].clone() }

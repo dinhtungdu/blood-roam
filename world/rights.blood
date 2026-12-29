@@ -27,7 +27,11 @@ pub fn Table.role_through(t: Table, by: roam.Who, thing: str, from: str) -> str 
 pub fn Table.let_through(t: Table, plugin: str, about: roam.About, c: host.Call) fails { No } {
     // Plugins and Roam itself may ask everything, and what the agent asks while it works isn't a method.
     if c.by.kind == "plugin" || c.by.kind == "roam" || c.by.kind == "agent" && about.hooks.contains(c.method) { return }
-    let m = roam.method_for(about, c.method, c.version) ?? return
+    // What isn't known is never let through, because the plugin itself doesn't ask who may. This says why, as the plugin would.
+    let m = roam.method_for(about, c.method, c.version) ?? {
+        let _ = host.entry_for(plugin, about, c) catch { host.No { code, message } => fail No { code, message } }
+        fail No { code: "fit", message: "there is no ${c.method}" }
+    }
     let least = if c.by.kind == "person" { m.people.clone() } else { m.agents.clone() }
     // No role changes this, so it is said first.
     if c.by.kind == "agent" && least.is_empty() { fail No { code: "role", message: "Agents can't use ${m.name}${if m.people_only.is_empty() { "" } else { ": ${m.people_only}" }}." } }
@@ -71,7 +75,7 @@ test "a method is only for those whose role is high enough where it counts" {
         let c = host.Call { method: one.1.clone(), input: if one.2.is_empty() { "null" } else { one.2.clone() }, session: "30", by }
         said.push(match (try t.let_through("x", about, c)) { .Ok(_) => "ok", .Err(e) => e.code.clone() })
     }
-    assert std.text.join(said, " ") == "ok none ok none role ok ok none ok role ok ok ok none"
+    assert std.text.join(said, " ") == "ok none ok none role fit ok none ok role ok ok ok none"
     let main = host.Call { method: "main", session: "30", conversation: "30.1", by: agent.clone() }
     t.let_through("x", about, main)?
     main.conversation = "30.2"
@@ -80,6 +84,16 @@ test "a method is only for those whose role is high enough where it counts" {
     t.set_role("roam", "agent/30", "admin")?
     t.set_role("30", "agent/30", "viewer")?
     assert t.role_of(agent, "roam") == "admin" && t.role_of(agent, "30") == "admin" && t.role_of(agents("5"), "30") == "none"
+}
+
+test "nobody but plugins gets through to a plugin that hasn't said yet what it has" {
+    let t = new_table()
+    t.put(Thing { id: "30", kind: SESSION.clone(), name: "S", at: ROOT.clone() })
+    for by in [person(OWNER), person("5"), agents("30")] {
+        let c = host.Call { method: "list", input: "null", session: "30", by: by.clone() }
+        assert (try t.let_through("files", roam.About {}, c)) is .Err(_)
+    }
+    t.let_through("files", roam.About {}, host.Call { method: "list", by: roam.Who { kind: "plugin", id: "x" } })?
 }
 
 test "a thing is used where it comes down, and changed where it lives" {

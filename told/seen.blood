@@ -1,0 +1,5 @@
+namespace told
+
+/// A session as the page gets it, with the role of whoever asks and what they have read. `on` is the name of the other computer it works on, and `others` its conversations besides the first.
+@derive(std.Json)
+struct Seen { id: str, title: str, cwd: str, created: i64, others: Vec<roam.Conversation>, at: str, role: str, on: str, state: str, touched: i64, answered: i64, read: i64, pinned: bool, archived: i64 }

@@ -246,6 +246,7 @@ priv fn of_roam_at(run: str, method: str, input: str) -> str needs { Reach } fai
 
 /// Whether someone may ask a plugin something. Empty when they may.
 pub fn refusal(run: str, name: str, c: Call) -> No needs { Reach } fails { Refused } {
+    has_said(run, name)?
     let text = of_roam_at(run, "check", std.json.encode(Check { plugin: name.clone(), call: c.clone() }))?
     std.json.decode<No>(text) catch { std.json.Bad { .. } => fail Refused { message: "Roam's answer does not fit" } }
 }

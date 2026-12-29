@@ -19,8 +19,19 @@ pub fn may_use(m: roam.Method, places: [At]) -> bool {
 /// What a running plugin says of itself. Empty when it isn't up, and then the call says so.
 pub fn about_of(run: str, name: str) -> roam.About needs { std.sys.Fs } { std.json.decode<roam.About>(std.sys.Fs.read_text("$run/$name.sock.about") ?? "") ?? roam.About {} }
 
-/// For the plugin's program: the entry that answers a call, for the version its caller was made for. None for what isn't a method.
-fn entry_for(plugin: str, about: roam.About, c: Call) -> Option<roam.Method> fails { No } {
+/// Waits until a plugin that is starting has said what it has. Before that nobody can tell who may do what in it. One that fell over, or doesn't come, is refused.
+pub fn has_said(run: str, name: str) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let until = now_ms() + PATIENCE_MS
+    while !(std.sys.Fs.exists("$run/$name.sock.about") ?? false) {
+        let why = std.sys.Fs.read_text("$run/$name.failed") ?? ""
+        if !why.is_empty() { fail Refused { message: "$name is not running: $why" } }
+        if now_ms() > until { fail Refused { message: "$name is not running. There is no server side with that name, or Roam's server is down" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// The entry that answers a call, for the version its caller was made for. None for what isn't a method. The plugin's program asks it, and Roam for what it doesn't know.
+pub fn entry_for(plugin: str, about: roam.About, c: Call) -> Option<roam.Method> fails { No } {
     if c.by.kind == "agent" && about.hooks.contains(c.method) || c.by.kind == "roam" { return .None }
     let who = if c.by.kind == "plugin" { c.by.id.clone() } else { "What asks" }
     if c.by.kind == "plugin" && c.version == 0 && c.by.id != plugin { fail No { code: "version", message: "$who has to say which version of $plugin it was made for, as in \"$plugin@${if about.version == 0 { 1 } else { about.version }}\"." } }
@@ -42,6 +53,18 @@ fn wrong_answer(m: roam.Method, text: str) -> str {
     if m.answers.is_null() || as_wait(text) is .Some(_) { return "" }
     if as_answer(text) is .Some(a) { return if a.failed { "" } else { roam.misfit(m.answers, a.data) } }
     roam.misfit(m.answers, std.json.Value.parse(text) ?? return "it is not JSON")
+}
+
+test "a question waits until a plugin has said what it has, and not for one that fell over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.write_text("/r/b.failed", "boom")?
+        std.sys.write_text("/r/c.sock.about", "{}")?
+        has_said("/r", "c")?
+        let from = now_ms()
+        assert (try has_said("/r", "b")) is .Err(_) && now_ms() == from
+        assert (try has_said("/r", "a")) is .Err(_) && now_ms() - from > 10_000
+    }
 }
 
 test "whoever was made for another version gets the entry of then, or is told both versions" {

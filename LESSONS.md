@@ -148,6 +148,7 @@ Use what works on both, and don't ask which system it is.
 - **Values and events are two things.** A plugin that was down still gets the newest value (`follows`). It misses an event (`hears`).
 - **One kind of plugin.** There was a second one, a program that printed a page for each request. The agent that built a counter with it couldn't press its button. Now the page and the agent call the same methods.
 - **`read`, `write`, `edit`, `bash` and `wait` stay in the core,** so a broken plugin can't stop the agent from repairing Roam.
+- **What the server doesn't know of a plugin is refused.** It once let a method through that it couldn't find, so that the plugin says no. But a plugin that has just started hasn't said yet what it has, and its program never asks for the role. So for a moment anyone who was signed in could ask it everything. A test that failed once in many runs was right about that. Now such a question waits.
 - **Every request is checked in the server.** A plugin that hides a button is no protection. What a person may not see answers 404.
 - **Anyone who may write to an agent can do what the owner can** on that computer. There is no sandbox. Pi Roam has the same limit.
 - **Only a person trusts another computer's host key.** A chat whose computer was removed is refused, so its work never lands on this one by mistake.
@@ -194,6 +195,10 @@ Start with the cheapest test that can show a rule. Most show in milliseconds.
 - **What takes long is seldom a test.** `blood test --slowest 20` lists them, and `blood --self-profile test ...` says where the rest goes: checking, linking, building. A whole run took 8 minutes, and most of that was for nothing.
 - **Blood compiles a C file each time anew when it could have the date in it,** and it takes QuickJS for one. With `SOURCE_DATE_EPOCH` set it keeps the object: 0.3 seconds in place of 17. The tools set it by themselves.
 - **Blood knows a workspace by its folder, and one that was made anew is a new one,** also at the same place. There it builds from nothing: 26 seconds for the server in place of 0.6. `BLOOD_DB` names a store that stays. One store is for one workspace, so another plugin in it is refused. `kit.start_for("NAME")` does that for a test that builds one plugin. With an older Blood it was slower.
+- **A test runs again whenever something changes that it can reach.** The 68 tests of the page ran with every change of the server, for one struct and one function. Those are in `told/` now, and a change in the server's list takes 24 seconds to test in place of 54. So keep a package that many tests use small, and look with `blood test FILE --list` which tests a file has.
+- Once a test run of a second took 69, with nearly all of it outside of Blood's own steps. It never came back, and tidying the cache wasn't it. `blood --self-profile test` shows it as "unattributed".
+- A rented computer is not always equally fast. The same tests took 67 seconds and, an hour before, 154, with much waiting for the disk. Compare two versions in turn, and look at `iowait` before you look for a reason in the code.
+- Two commands that an agent sends at once run at once. One that breaks the code by hand and one that tests must come one after the other.
 - What a test copies from Roam's source takes `bin` along, so that only what it changes is built.
 - While you break the code by hand, nothing else may test or build in the same folder. A whole run beside it failed for that reason alone.
 - **After an `assert` that fails nothing more runs, also no `defer`.** So what a test starts has to end by itself when the test is gone: the server when its stdin closes, and the stand-in when its parent isn't there. `kit.folder()` removes what an earlier test left.

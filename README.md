@@ -12,7 +12,7 @@ The agent can run any command as you, so keep the link private, and let only peo
 
 - `launch/` is the `roam` command. It keeps the server running, and `roam edit`, `apply` and `undo` let Roam rebuild itself. A version that
   does not come up gives way to the one before it.
-- `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing. `news.blood` hears what changed, `log.blood` cuts a chat's log in parts, and `page.blood` has what a browser loads first.
+- `server/` serves the page and the sessions. It keeps no session in memory, so a restart loses nothing. `news.blood` hears what changed, and `page.blood` has what a browser loads first. `told/` is what it tells the page of chats: how one looks in the list, and a chat's log in parts.
 - `test/` has what the tests share and the tests that start programs. The others are next to what they test. None needs a key. [AGENTS.md](AGENTS.md) says how to run them.
 - `tools/` builds Roam, keeps the libraries of older versions and makes the copy for GitHub. `tools/measure` measures how light the build in `bin/` is and how fast its news comes, and in a Chrome how fast the page is.
 - A session is a chat's place, and in it are conversations, `sessions/SESSION/1`, `2` and so on. `host/sessions.blood` describes the files.

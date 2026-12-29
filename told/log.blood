@@ -3,7 +3,7 @@
 /// A page that reads from the middle has to know how things stood there. So a part begins where that is easy to say: after the end of a turn, when nothing is under way, or in a very long turn
 /// at a reply, before which every call has its result and every message was read. The first line of an answer says it, and the lines of the log follow.
 /// The pieces of an answer that is whole by now are left out, because they are most of a log and nobody sees them again.
-namespace server
+namespace told
 
 /// Where a part begins, by its byte and line, and how things stood there: the time of the event before it, the model, and whether the agent was at work. `to` is the byte after its end,
 /// and `more` says that the log went on there. `skipped` lines of the log are not in it, each time as {"skip": 3}.
