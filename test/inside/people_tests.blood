@@ -17,6 +17,8 @@ test "nobody gets in without a sign-in, from another site or by another name" {
         for path in ["/api/sessions", "/api/ask/keys/save", "/api/uploads/x"] { assert owner.send(kit.Req { method: .Post, path: path.clone(), body: std.bytes.of_str("{}") }).status == 403 }
         assert nobody.send(kit.Req { method: .Post, path: "/api/join", body: std.bytes.of_str("{}") }).status == 403
         assert kit.Person { cookie: owner.cookie.clone(), host: "evil.example" }.get("/api/sessions").status == 421 && kit.Person { cookie: owner.cookie.clone(), host: "roam.example" }.get("/api/sessions").status == 200
+        // A link that is followed from another site signs in too.
+        assert nobody.send(kit.Req { path: "/?token=$TOKEN" }).header("set-cookie").contains("SameSite=Lax")
         // These hold nothing of anyone.
         std.sys.write_text("$HOME/server/web/join.html", "join")?
         assert nobody.get("/signed-in?code=x").status == 200 && nobody.get("/join").status == 200

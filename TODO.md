@@ -27,6 +27,7 @@ The order for all the rest is in `PORTING.md` under "Order of work".
 ## To fix or try
 
 - [ ] The test "a command that is ended here ends there, with all it started" failed once in a whole run on a busy Mac, and passed 6 of 6 alone. If it comes back, look whether a command can outlive its end on another computer
+- [ ] The test "a script waits for a person without a program, also over a restart" failed once in a whole run on a Mac, with "working" where "needs-you" was due, and passed 3 of 3 alone. The list may say a moment late that a chat waits
 - [ ] "Run commands" off in a place leaves the terminals on, and an agent can run commands in those. The switch should say so, or take them along
 - [ ] What a widget's form sends shows as JSON in the chat. A person should read "Monday, Wednesday, Friday"
 - [ ] The agent can't open a view on the page or comment on a change. `PORTING.md` has the list under "What a person can do, can the agent?"

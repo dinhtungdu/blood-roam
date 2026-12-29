@@ -476,7 +476,8 @@ priv fn who(req: http.Request, token: str) -> world.Asker needs { world.World, s
     a
 }
 
-priv fn cookie_of(shown: str) -> str { "roam=$shown; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000" }
+/// Lax, because a sign-in link is mostly followed from a chat or a mail. With Strict the browser leaves the new cookie out of the page that link leads to.
+priv fn cookie_of(shown: str) -> str { "roam=$shown; HttpOnly; SameSite=Lax; Path=/; Max-Age=34560000" }
 
 /// Lets in whoever has an invite or a device link, or the owner's link. `j` is none for the owner's.
 priv fn let_in(setup: Setup, req: http.Request, j: Option<world.Joining>) -> http.Response needs { world.World, std.sys.Clock, std.sys.Fs, std.sys.Random } {
