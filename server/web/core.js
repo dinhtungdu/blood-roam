@@ -260,7 +260,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   function tellCommands() {
     if (!asked.has("commands")) return
     // Under an open dialog it is still what the page can do.
-    const here = new Set([...root.querySelectorAll("[runs]")].filter((el) => !el.disabled && !el.closest("dialog")).map(runsWhat))
+    const here = new Set(those("[runs]").filter((el) => !el.disabled && !el.closest("dialog")).map(runsWhat))
     const now = commands.map((one) => ({ ...one, keys: keysFor(one.id, one.keys).map((k) => ({ ...k, caps: capsOf(k.key) })), here: here.has(one.id) }))
     const text = JSON.stringify(now)
     if (text === known) return
@@ -410,6 +410,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     for (const el of next.content.querySelectorAll("time[at]")) el.textContent = when(Number(el.getAttribute("at")))
     for (const el of next.content.querySelectorAll("iframe[page]")) for (const [name, value] of Object.entries(FRAME)) el.setAttribute(name, value)
     morph(box, next.content)
+    tend(box)
     for (const slot of box.querySelectorAll("roam-slot")) if (slot.closest("roam-part") === box) fill(slot)
   }
 
@@ -477,12 +478,26 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     wrong = Boolean(from) && performance.now() - at < LATE && from.indexOf(key) !== rowsOf(target.closest("[keep-still]")).indexOf(key)
   }, true)
 
+  // Every element that the core does something with after a draw, in the order of the page. They only come with a draw, so each draw looks for them in what it drew.
+  // To look through the whole page is too much for every word of an answer, when a long chat stands there.
+  const TENDED = "dialog, [on-back], [runs], [keep-end], [on-seen], [on-fresh], [high-as], [end-of], .tabs, [keep-current], [picks], [autofocus], [on-size]"
+  let tended = []
+  const drawn = new Set() // the ones of `tended`, and what was drawn since
+  function tend(box) {
+    for (const el of box.querySelectorAll(TENDED)) drawn.add(el)
+  }
+  function sortTended() {
+    for (const el of drawn) if (!el.isConnected || !el.matches(TENDED)) drawn.delete(el)
+    tended = [...drawn].sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1))
+  }
+  const those = (what) => tended.filter((el) => el.isConnected && el.matches(what))
+
   // ---- What lies over the page: a dialog, and an element with `on-back`, such as a list that slid in. Each is a step of the browser's Back,
   // so Back closes it before it leaves the page.
   let steps = 0
   let leaving = false // this page itself goes back, and nobody pressed anything
   let after = null // where to go once it did
-  const layers = () => [...root.querySelectorAll("dialog[open], [on-back]")]
+  const layers = () => those("dialog[open], [on-back]")
   function shut(layer) {
     if (layer.nodeName === "DIALOG") layer.close()
     else happened(layer.closest("roam-part"), { name: layer.getAttribute("on-back") })
@@ -739,7 +754,8 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   // What only the browser can do once everything is drawn.
   function settle() {
     if (revealing) reveal()
-    for (const dialog of root.querySelectorAll("dialog")) {
+    sortTended()
+    for (const dialog of those("dialog")) {
       // One in a hidden place would block the page without being seen.
       let around = dialog.parentElement
       while (getComputedStyle(around).display === "contents") around = around.parentElement
@@ -749,7 +765,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     countLayers()
     tellCommands()
     tendFrames()
-    for (const el of root.querySelectorAll("[keep-end]")) {
+    for (const el of those("[keep-end]")) {
       if (!el.kept) {
         el.kept = new ResizeObserver(() => hold(el))
         el.kept.observe(el)
@@ -758,7 +774,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
       // Also now: what came and what went can be as high as each other, and nothing tells of that.
       hold(el)
     }
-    for (const el of root.querySelectorAll("[on-seen]")) {
+    for (const el of those("[on-seen]")) {
       if (el.watched) continue
       el.watched = true
       const box = el.closest("roam-part")
@@ -771,14 +787,14 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     }
     // Something that came just now, told once for each `key`, so that it can be opened. Not on a phone, where it would take the place of what is read,
     // and not under someone who writes.
-    for (const el of root.querySelectorAll("[on-fresh]")) {
+    for (const el of those("[on-fresh]")) {
       const key = el.getAttribute("key")
       if (fresh.has(key)) continue
       fresh.add(key)
       const writing = document.activeElement?.matches("input, textarea") && document.activeElement.value
       if (Date.now() - Number(el.dataset.at) < FRESH && !phone.matches && !writing && document.visibilityState === "visible") setTimeout(() => el.isConnected && happened(el.closest("roam-part"), { name: el.getAttribute("on-fresh") }))
     }
-    for (const el of root.querySelectorAll("[high-as]")) {
+    for (const el of those("[high-as]")) {
       if (el.measured) continue
       el.measured = new ResizeObserver(() => (el.closest("[of]")?.firstElementChild ?? document.documentElement).style.setProperty(el.getAttribute("high-as"), `${el.offsetHeight}px`))
       el.measured.observe(el)
@@ -786,7 +802,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     showEnds()
     // Once, when it comes. On a phone that would only bring up the keyboard.
     // The open tab stays in sight when there are more than fit.
-    for (const tabs of root.querySelectorAll(".tabs, [keep-current]")) {
+    for (const tabs of those(".tabs, [keep-current]")) {
       const open = tabs.querySelector("[aria-current]")
       if (open && tabs.shown !== open) open.scrollIntoView({ block: "nearest", inline: "nearest" })
       tabs.shown = open
@@ -794,12 +810,12 @@ export function createPage(root, { call, need, report, saved, version: today, ol
     // What rests has no use for the cursor, and a phone's keyboard goes with it.
     if (document.activeElement?.closest("[at-rest]")) document.activeElement.blur()
     // The first is marked until someone goes to another one, also when a better one came in over it.
-    for (const list of root.querySelectorAll("[picks]")) if (!list.moved || !list.querySelector("[aria-selected]")) mark(list, 0)
-    for (const el of root.querySelectorAll("[autofocus]")) {
+    for (const list of those("[picks]")) if (!list.moved || !list.querySelector("[aria-selected]")) mark(list, 0)
+    for (const el of those("[autofocus]")) {
       if (!el.greeted && !matchMedia("(pointer: coarse)").matches) el.focus()
       el.greeted = true
     }
-    for (const el of root.querySelectorAll("[on-size]")) {
+    for (const el of those("[on-size]")) {
       if (el.sized !== undefined) continue
       el.sized = ""
       sizes.observe(el)
@@ -870,7 +886,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   }
   // Before anything is drawn: someone may have scrolled, and the browser tells of it only later.
   function catchUp() {
-    for (const el of root.querySelectorAll("[keep-end]")) {
+    for (const el of those("[keep-end]")) {
       if (!el.kept || Math.abs(el.scrollTop - el.last) <= 1) continue
       el.away = leftOf(el) > NEAR || goesOn(el)
       el.last = el.scrollTop
@@ -902,7 +918,7 @@ export function createPage(root, { call, need, report, saved, version: today, ol
   }, true)
   // A button with `end-of`, the id of something with `keep-end`, goes to its end, and is marked `data-now-shown` while there is more below.
   function showEnds() {
-    for (const button of root.querySelectorAll("[end-of]")) {
+    for (const button of those("[end-of]")) {
       const away = Boolean(byId(button.getAttribute("end-of"), button.closest("[of]"))?.away)
       if (button.hasAttribute("data-now-shown") !== away) button.toggleAttribute("data-now-shown", away)
     }

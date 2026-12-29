@@ -6,9 +6,9 @@
 
 Since 2026-12-28 the work is on Linux, in an Amp Orb. The build and all of `blood test` pass there, on Debian 13 with Chromium.
 
-Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam.view` is there. The other one, to send only what changed, was measured and not built: `LESSONS.md` says why, under "The page in a browser". What the page is really busy with comes in its place:
+Of the two ideas from [blood-web](https://github.com/anomalyco/blood-web), `roam.view` is there. The other one, to send only what changed, was measured and not built: `LESSONS.md` says why, under "The page in a browser". There is less work after each draw now. What is left there:
 
-- [ ] **Less work after each draw.** While an answer comes in, `core.js` searches the whole page again and again (`querySelectorAll`, 351 ms in 5 s on a processor four times slower) and measures the chat to stay at its end (`toEnd`, 265 ms). Comparing the HTML (`morph`) takes 108. When a chat opens, working out the styles takes some 110 of 470 ms
+- [ ] **Opening a chat.** Working out the styles takes some 110 of 470 ms on a processor four times slower. Look which rules in the plugins' `<style>` cost the most
 
 Good to know:
 

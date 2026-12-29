@@ -121,6 +121,16 @@ const DOM: str = r##"(function dom(native) {
       for (let at = other; at; at = at.parentNode) if (at === this) return true
       return false
     }
+    compareDocumentPosition(other) {
+      const path = (at) => { const out = []; for (; at; at = at.parentNode) out.unshift(at); return out }
+      const [a, b] = [path(this), path(other)]
+      let i = 0
+      while (i < a.length && a[i] === b[i]) i++
+      if (i === a.length) return i === b.length ? 0 : 20
+      if (i === b.length) return 10
+      const all = a[i - 1].childNodes
+      return all.indexOf(a[i]) < all.indexOf(b[i]) ? 4 : 2
+    }
     insertBefore(node, before) {
       if (node.nodeType === 11) {
         for (const one of [...node.childNodes]) this.insertBefore(one, before)
